@@ -206,5 +206,21 @@
     "checked_on": "2026-10-04",
     "url": "https://europepmc.org/article/PMC/PMC6410796",
     "use_and_limits": "提供在記憶模型與成本假設下最佳化的研究方向；不把理論最適性套到本產品未校準的規則上。"
+  },
+  {
+    "id": "S27",
+    "title": "ECDICT",
+    "publisher": "skywind3000",
+    "checked_on": "2026-12-18",
+    "url": "https://github.com/skywind3000/ECDICT",
+    "use_and_limits": "候選來源評估。倉庫採 MIT 授權；惟詞形／簡中譯文為混合來源，缺乏逐欄權利證明，暫不直接打包。"
+  },
+  {
+    "id": "S28",
+    "title": "English Wiktionary",
+    "publisher": "Wikimedia",
+    "checked_on": "2026-12-18",
+    "url": "https://en.wiktionary.org/wiki/Wiktionary:Copyrights",
+    "use_and_limits": "候選來源評估。正文通常採 CC BY-SA 4.0／GFDL，須逐條目核查署名與相同方式分享要求；音檔授權另行核查，暫不混入自有詞庫。"
   }
 ]
