@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 @testable import Lexvane
 
 final class PlanningTests: XCTestCase {
@@ -24,6 +25,37 @@ final class PlanningTests: XCTestCase {
                                      seen: [:], at: now, budget: 20, costs: [words[0].id: 1, words[5].id: 12])
         XCTAssertEqual(plan.map(\.id), words.reversed().map(\.id))
         XCTAssertEqual((0...2).map { question(memory, step: $0).mode }, [.card, .choice, .delayed])
+    }
+
+    @MainActor
+    func testBudgetEditsKeepTheFullReviewOrderWithoutAppendingItToHistory() async throws {
+        func edit(count: Int) async throws -> Int {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let words = (0..<count).map {
+                StudyWord(id: "w\($0)", word: "term\($0)", aliases: [], partOfSpeech: "n.",
+                          meaning: "詞義\($0)", example: "", translation: "")
+            }
+            let catalog = Catalog(words: words, version: "review")
+            let study = try StudySession(catalog: catalog, url: url, now: { self.now })
+            try study.add(words)
+            for word in words { study.memory.expose(word.id, at: now.addingTimeInterval(-2 * 86400)) }
+            try study.prepareToday()
+            try await study.updateBudget(.normal(20))
+            let resumed = try StudySession(catalog: catalog, url: url, now: { self.now })
+            XCTAssertEqual(resumed.queue, study.queue)
+            XCTAssertEqual(resumed.todayTarget, study.todayTarget)
+            XCTAssertEqual(resumed.normalMinutes, 20)
+            return try SQLiteFile(fileURL: url, schema: "").read { db in
+                try withStatement(db, sql: "SELECT length(data) FROM events ORDER BY id DESC LIMIT 1") { row in
+                    try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+                    return Int(sqlite3_column_int(row, 0))
+                }
+            }
+        }
+        let small = try await edit(count: 150)
+        let large = try await edit(count: 1500)
+        XCTAssertLessThan(large, 2 * small)
     }
 
     func testSharedExamScopePrioritizesAffordableNearGapAndReleasesExpiredPressure() {

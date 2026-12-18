@@ -218,14 +218,26 @@ struct StudyStore: Sendable {
     func export() throws -> Data {
         var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
-            let rows = "SELECT data FROM events WHERE expires IS NULL OR expires > unixepoch() ORDER BY id"
+            let rows = """
+                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.id = 1 AND p.event = e.id
+                WHERE e.expires IS NULL OR e.expires > unixepoch() ORDER BY e.id
+                """
             try withStatement(db, sql: rows) { statement in
                 while true {
                     let code = sqlite3_step(statement)
                     if code == SQLITE_DONE { break }
                     try check(code, expected: SQLITE_ROW, database: db)
                     guard let bytes = sqlite3_column_blob(statement, 0) else { throw BackupFailure.damaged }
-                    backup.events.append(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0))))
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                    if let ranking = sqlite3_column_blob(statement, 1) {
+                        let order = Data(bytes: ranking, count: Int(sqlite3_column_bytes(statement, 1)))
+                        let event = try JSONDecoder().decode(StudyEvent.self, from: data)
+                        let encoder = JSONEncoder()
+                        encoder.outputFormatting = [.sortedKeys]
+                        backup.events.append(try encoder.encode(event.includingOrder(order)))
+                    } else {
+                        backup.events.append(data)
+                    }
                 }
             }
             let repeats = """

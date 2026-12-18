@@ -11,6 +11,18 @@ struct PracticeView: View {
     @Environment(\.scenePhase) private var phase
     @Binding var path: [PracticeMode]
     @State private var failed = false
+    @State private var pendingEdits: [StudySession.BudgetEdit] = []
+
+    private var minutes: (normal: Int, today: Int?) {
+        var value = (normal: session.normalMinutes, today: session.todayMinutes)
+        for edit in pendingEdits {
+            switch edit {
+            case .normal(let minutes): value.normal = minutes
+            case .today(let minutes): value.today = minutes
+            }
+        }
+        return value
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -28,18 +40,16 @@ struct PracticeView: View {
                     }
                 }
                 Section {
-                    Stepper("平常每天 \(session.normalMinutes) 分鐘", value: Binding(
-                        get: { session.normalMinutes },
-                        set: { minutes in
-                            do { try session.setDailyMinutes(minutes) } catch { failed = true }
-                        }
+                    Stepper("平常每天 \(minutes.normal) 分鐘", value: Binding(
+                        get: { minutes.normal },
+                        set: { enqueue(.normal($0)) }
                     ), in: 1...60)
-                    Stepper("只改今天 \(session.dailyMinutes) 分鐘", value: Binding(
-                        get: { session.dailyMinutes },
-                        set: { setToday($0) }
+                    Stepper("只改今天 \(minutes.today ?? minutes.normal) 分鐘", value: Binding(
+                        get: { minutes.today ?? minutes.normal },
+                        set: { enqueue(.today($0)) }
                     ), in: 1...60)
-                    if session.todayMinutes != nil {
-                        Button("今天恢復平常時間") { setToday(nil) }
+                    if minutes.today != nil {
+                        Button("今天恢復平常時間") { enqueue(.today(nil)) }
                     }
                     if !session.enrolledWords.isEmpty { progress }
                 }
@@ -61,6 +71,7 @@ struct PracticeView: View {
                             Label(action, systemImage: "play.fill").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(!pendingEdits.isEmpty)
                         .controlSize(.large)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
@@ -95,8 +106,20 @@ struct PracticeView: View {
         }
     }
 
-    private func setToday(_ minutes: Int?) {
-        do { try session.setTodayMinutes(minutes) } catch { failed = true }
+    private func enqueue(_ edit: StudySession.BudgetEdit) {
+        pendingEdits.append(edit)
+        guard pendingEdits.count == 1 else { return }
+        Task {
+            do {
+                while let edit = pendingEdits.first {
+                    try await session.updateBudget(edit)
+                    pendingEdits.removeFirst()
+                }
+            } catch {
+                pendingEdits.removeAll()
+                failed = true
+            }
+        }
     }
 
     private var progress: some View {
