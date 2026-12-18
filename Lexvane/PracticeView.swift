@@ -15,6 +15,18 @@ struct PracticeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                let notices = session.correctionNotices
+                if !notices.isEmpty {
+                    Section {
+                        ForEach(notices.indices, id: \.self) { index in
+                            Text(verbatim: notices[index])
+                        }
+                    } header: {
+                        Text("詞庫更正")
+                    } footer: {
+                        Text("受影響的作答不計分，也不算答錯。")
+                    }
+                }
                 Section {
                     Stepper("平常每天 \(session.normalMinutes) 分鐘", value: Binding(
                         get: { session.normalMinutes },

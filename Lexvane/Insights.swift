@@ -147,7 +147,7 @@ extension StudySession {
             let forward = memory.status(id, direction: .englishToChinese, at: date)
             let reverse = memory.status(id, direction: .chineseToEnglish, at: date)
             return (forward.lastExposure, [forward.lastReview, reverse.lastReview].compactMap { $0 }.max())
-        }
+        }.union(pendingCorrections.intersection(enrolled))
     }
 
     var recentUsage: StudyInsights.Usage {
