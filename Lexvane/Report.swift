@@ -345,11 +345,8 @@ struct ReportView: View {
                     reportItem
                 } footer: {
                     if let endpoint = ReportPost.endpoint {
-                        Text("附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
-                        if endpoint.scheme == "http" {
-                            Text("僅供本機測試，不會送到正式服務。")
-                        }
-                        Text("正式回報僅供查核詞庫，保留 90 天後例行清理。")
+                        let notice = endpoint.scheme == "http" ? "僅供本機測試，不會送到正式服務。" : "送至 Lexvane 查核詞庫，滿 90 天後每日清理。"
+                        Text("\(notice)\n附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
                     }
                 }
                 Section {
