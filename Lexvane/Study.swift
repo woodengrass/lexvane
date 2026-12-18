@@ -841,7 +841,7 @@ enum StudyEvent: Codable {
         let wordID = question.entry.id
         let exposure = memory.status(wordID, direction: question.direction, at: date).lastExposure
         let eligible = presentation.version == catalog.version && presentation.day == day && date >= presentation.date
-            && (exposure ?? .distantPast) < presentation.date && !paused.contains(question.questionID)
+            && (exposure ?? .distantPast) < presentation.date
         let evidence = ReviewEvidence(version: 2, day: day, presentedAt: presentation.date, scopeCount: presentation.scopeCount,
                                       eligible: eligible, lastExposure: exposure, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,

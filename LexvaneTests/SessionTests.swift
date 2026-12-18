@@ -710,6 +710,41 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testSuspendingPreviousAnswerKeepsOpenMatchingChoiceInForecastAndReview() throws {
+        let study = try session(catalog: .preview)
+        let word = try XCTUnwrap(study.catalog.words.first { $0.word == "gradually" })
+        try study.open(word)
+        try study.add([word])
+        now.addTimeInterval(2 * 86400)
+        let first = try show(study)
+        try study.answer(word.id, for: first.id)
+        try study.next(first.id)
+        now.addTimeInterval(10)
+        let previous = try show(study)
+        try study.answer(word.id, for: previous.id)
+        try study.next(previous.id)
+
+        now.addTimeInterval(2 * 86400)
+        let resumed = try session(catalog: .preview)
+        let current = try show(resumed)
+        XCTAssertEqual(current.exercise.questionID, previous.exercise.questionID)
+        XCTAssertNotEqual(current.exercise.options, previous.exercise.options)
+        try resumed.pause(previous.id)
+        XCTAssertEqual(resumed.excludedAnswers, [previous.id])
+        let exam = StudyExam(id: UUID(), name: "小考", deadline: now.addingTimeInterval(60),
+                             timeZoneID: "UTC", items: [.init(term: word.word, wordID: word.id)])
+        let progress = try XCTUnwrap(ExamForecast(session: resumed, exam: exam).simulate().first).progress
+        XCTAssertEqual(progress.english.checked + progress.chinese.checked, 2)
+        try resumed.reveal(true, for: current.id)
+        try resumed.answer(word.id, for: current.id)
+        for state in [resumed, try session(catalog: .preview)] {
+            XCTAssertEqual(state.feedback?.evidence?.eligible, true)
+            XCTAssertEqual(state.memory.status(word.id, direction: current.exercise.direction, at: now).lastDelayedCorrect, true)
+        }
+        let regenerated = Exercise.make(entry: word, words: resumed.catalog.words, step: 1, paused: resumed.paused)
+        XCTAssertEqual(regenerated.mode, .card)
+    }
+
     func testSuspendingPreviousAnswerKeepsEarlierIdenticalReviewAndCurrentFeedback() throws {
         let study = try session()
         func answer(_ word: StudyWord, correct: Bool) throws -> Presentation {
