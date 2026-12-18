@@ -16,6 +16,104 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testRemovedDictionaryAnswerAndPreviousSuspensionSurviveBatchedRestore() throws {
+        try roundTripRemovedAnswer(fromExam: false)
+    }
+
+    func testRemovedExamAnswerRemainsInScopeAsAGapAfterRestore() throws {
+        try roundTripRemovedAnswer(fromExam: true)
+    }
+
+    private func roundTripRemovedAnswer(fromExam: Bool) throws {
+        let source = store("source")
+        let old = try source.open()
+        let exam = StudyExam(id: UUID(), name: "期中考", deadline: Date.now.addingTimeInterval(86400), timeZoneID: "UTC",
+                             items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        if fromExam { try old.saveExam(exam) } else { try old.add(words) }
+        try old.prepareNext()
+        try old.present(XCTUnwrap(old.current))
+        let card = try XCTUnwrap(old.presentation)
+        try old.reveal(true, for: card.id)
+        try old.rate(true, for: card.id)
+        try old.present(XCTUnwrap(old.current))
+        let choice = try XCTUnwrap(old.presentation)
+        let removed = choice.exercise.entry
+        try old.answer(removed.id, for: choice.id)
+        try old.next(choice.id)
+        let next = try XCTUnwrap(old.current)
+        let revised = Catalog(words: words.filter { $0 != removed }, version: "revised")
+        let updated = store("source", catalog: revised)
+        let target = store("target", catalog: revised)
+
+        // A different installation still studying this ID must not silently lose it.
+        XCTAssertThrowsError(try target.prepare(StudyBackup(data: source.export()))) {
+            XCTAssertEqual($0 as? BackupFailure, .incompatible)
+        }
+        let reopened = try updated.open()
+        XCTAssertEqual(reopened.current, next)
+        XCTAssertEqual(reopened.answers.map(\.exercise), [choice.exercise])
+        if !fromExam {
+            // Put suspension and the new open question in a later SQLite replay batch.
+            try reopened.file.withDatabase { db in
+                for _ in 0..<1024 {
+                    try StudySession.insert(.activity(day: .distantPast, seconds: 1), into: db)
+                }
+            }
+            try reopened.present(next)
+            try reopened.pause(choice.id)
+        }
+        let backup = try StudyBackup(data: updated.export())
+        let restored = try target.prepare(backup)
+        try target.install(restored, replacing: nil)
+        let result = try target.open()
+        XCTAssertEqual(try StudyBackup(data: target.export()).events, backup.events)
+        XCTAssertEqual(result.answers.map(\.exercise), [choice.exercise])
+        XCTAssertEqual(result.answers.map(\.version), [choice.version])
+        XCTAssertEqual(result.answers.map(\.correct), [true])
+        XCTAssertEqual(result.queue, old.queue.filter { $0 != removed })
+        XCTAssertEqual(result.index, 1)
+        XCTAssertEqual(result.current, next)
+        XCTAssertFalse(result.enrolled.contains(removed.id))
+        if fromExam {
+            XCTAssertEqual(result.exams, [exam])
+            let progress = try XCTUnwrap(result.exams.first).progress(memory: result.memory, at: .now, availableIDs: result.enrolled)
+            XCTAssertEqual(progress.total, words.count)
+            XCTAssertEqual(progress.missing, [ExamItem(term: removed.word, wordID: removed.id)])
+        } else {
+            XCTAssertEqual(result.excludedAnswers, [choice.id])
+            XCTAssertEqual(result.paused, [choice.exercise.questionID])
+            XCTAssertEqual(result.presentation?.id, try XCTUnwrap(reopened.presentation?.id))
+            var invalid = backup
+            invalid.events.append(try JSONEncoder().encode(StudyEvent.suspended(UUID(), Date())))
+            XCTAssertThrowsError(try target.prepare(invalid)) { XCTAssertEqual($0 as? BackupFailure, .replay) }
+        }
+    }
+
+    func testUndoAcrossCatalogRemovalPreservesOrderAndDoesNotAuthorizeLaterPlans() throws {
+        let old = try store("source").open()
+        let removed = words[0]
+        try old.add([removed])
+        try old.prepareToday()
+        try old.undoAddition()
+        let revised = Catalog(words: Array(words.dropFirst()), version: "revised")
+        let updated = store("source", catalog: revised)
+        let reopened = try updated.open()
+        XCTAssertTrue(reopened.enrolled.isEmpty)
+        try reopened.add([words[2], words[1]])
+        let backup = try StudyBackup(data: updated.export())
+        let target = store("target", catalog: revised)
+        try target.install(target.prepare(backup), replacing: nil)
+        let result = try target.open()
+        XCTAssertEqual(try StudyBackup(data: target.export()).events, backup.events)
+        XCTAssertEqual(result.queue, [words[2], words[1]])
+        XCTAssertEqual(result.undoableIDs, [words[2].id, words[1].id])
+        try result.undoAddition()
+        XCTAssertTrue(try target.open().enrolled.isEmpty)
+        var invalid = backup
+        invalid.events.append(try JSONEncoder().encode(StudyEvent.planned(day: Date(), order: [removed.id])))
+        XCTAssertThrowsError(try target.prepare(invalid)) { XCTAssertEqual($0 as? BackupFailure, .replay) }
+    }
+
     func testOpenWALRoundTripPreservesLookupsExamsAndOriginalAnswerAfterCatalogUpdate() throws {
         let source = store("source")
         let session = try source.open()
