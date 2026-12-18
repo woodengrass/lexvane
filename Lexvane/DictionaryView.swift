@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct DictionaryView: View {
     let session: StudySession
+    let showSettings: () -> Void
     @State private var query = ""
     @State private var path: [StudyWord] = []
     @State private var importing = false
@@ -61,8 +62,13 @@ struct DictionaryView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
-                Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
-                    .labelStyle(.titleAndIcon)
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("設定", systemImage: "gearshape", action: showSettings)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
+                        .labelStyle(.titleAndIcon)
+                }
             }
             .navigationDestination(for: StudyWord.self) { EntryView(session: session, entry: $0) }
             .sheet(isPresented: $importing) { BatchView(session: session) }

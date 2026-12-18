@@ -1,0 +1,255 @@
+import CryptoKit
+import Darwin
+import Foundation
+import SQLite3
+
+enum BackupFailure: Error {
+    case wrongFormat, newer, damaged, incompatible, replay, tooLarge, cleanup
+}
+
+/// A logical snapshot. Only data crosses the Files boundary, never SQLite schema,
+/// triggers, freelist pages or sidecars. The checksum detects accidental damage.
+struct StudyBackup: Codable, Sendable {
+    struct Exposure: Codable {
+        let word: String
+        let latest: Double
+    }
+
+    static let signature = Data("Lexvane Backup\n".utf8)
+    static let maximumSize = 256 * 1024 * 1024
+    private static let version: UInt8 = 1
+    let catalogVersion: String
+    var events: [Data] = []
+    var exposures: [Exposure] = []
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let payload = try encoder.encode(self)
+        var data = Self.signature
+        data.append(Self.version)
+        data.append(contentsOf: SHA256.hash(data: payload))
+        guard data.count + payload.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
+        data.append(payload)
+        return data
+    }
+}
+
+extension StudyBackup {
+    init(data: Data) throws {
+        guard data.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
+        guard data.starts(with: Self.signature) else { throw BackupFailure.wrongFormat }
+        let body = data.dropFirst(Self.signature.count)
+        guard let version = body.first else { throw BackupFailure.damaged }
+        guard version <= Self.version else { throw BackupFailure.newer }
+        guard version == Self.version else { throw BackupFailure.incompatible }
+        let digest = body.dropFirst().prefix(SHA256.byteCount)
+        let payload = body.dropFirst(1 + SHA256.byteCount)
+        guard digest.elementsEqual(SHA256.hash(data: payload)) else { throw BackupFailure.damaged }
+        do { self = try JSONDecoder().decode(Self.self, from: payload) }
+        catch { throw BackupFailure.damaged }
+        guard !catalogVersion.isEmpty else { throw BackupFailure.incompatible }
+    }
+
+    fileprivate func populate(_ db: OpaquePointer) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let date = Date(timeIntervalSinceReferenceDate: try decoder.singleValueContainer().decode(Double.self))
+            guard (.distantPast ... Date.distantFuture).contains(date) else { throw BackupFailure.replay }
+            return date
+        }
+        for data in events {
+            let event: StudyEvent
+            do { event = try decoder.decode(StudyEvent.self, from: data) }
+            catch { throw BackupFailure.replay }
+            // Keep the actual question, model and mapping bytes, including legacy fields.
+            // Derive expiration through the same policy as live writes.
+            try StudySession.insert(event, original: data, into: db)
+        }
+        try withStatement(db, sql: "INSERT INTO repeat_exposure (word, latest) VALUES (?, ?)") { statement in
+            var seen = Set<String>()
+            for item in exposures {
+                guard !item.word.isEmpty, !item.word.utf8.contains(0), seen.insert(item.word).inserted,
+                      (Date.distantPast ... Date.distantFuture).contains(Date(timeIntervalSince1970: item.latest))
+                else { throw BackupFailure.replay }
+                try item.word.withCString { word in
+                    defer { sqlite3_clear_bindings(statement) }
+                    try check(sqlite3_bind_text(statement, 1, word, -1, nil), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_bind_double(statement, 2, item.latest), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                    try check(sqlite3_reset(statement), expected: SQLITE_OK, database: db)
+                }
+            }
+        }
+    }
+}
+
+/// Normal replay tolerates obsolete transitions. An import must not silently
+/// drop an enrollment, lose an answer or leave an unusable current question.
+private struct BackupReplay {
+    let available: Set<String>
+    private var shown = Set<UUID>()
+
+    init(catalog: Catalog) { available = Set(catalog.words.map(\.id)) }
+
+    mutating func validate(_ session: StudySession, _ event: StudyEvent) throws {
+        func require(_ condition: Bool) throws {
+            guard condition else { throw BackupFailure.replay }
+        }
+        func checkTarget(_ count: Int?) throws {
+            if let count { try require(count >= 0) }
+        }
+        let current = session.presentation
+        switch event {
+        case .added(let ids, _, let count, _):
+            guard ids.allSatisfy(available.contains) else { throw BackupFailure.incompatible }
+            try checkTarget(count)
+        case .undidAddition(let ids):
+            try require(!ids.isEmpty && Set(ids).isSubset(of: session.undoableIDs))
+        case .exam(let exam):
+            guard exam.items.compactMap(\.wordID).allSatisfy(available.contains) else { throw BackupFailure.incompatible }
+        case .budget(let minutes, _, let count):
+            try require((1...1440).contains(minutes))
+            try checkTarget(count)
+        case .todayBudget(let minutes, _, let count):
+            if let minutes { try require((1...1440).contains(minutes)) }
+            try checkTarget(count)
+        case .planned(_, let order, let count, _, _, _, _):
+            try checkTarget(count)
+            if let order { try require(order.allSatisfy(session.enrolled.contains)) }
+        case .activity(_, let seconds, _):
+            try require((0...86400).contains(seconds))
+        case .shown(let item):
+            let question = item.exercise
+            try require(current == nil && shown.insert(item.id).inserted && !item.version.isEmpty
+                        && session.enrolled.contains(question.entry.id) && (0...30).contains(item.delaySeconds))
+            if question.mode == .card { try require(question.options.isEmpty) }
+            else {
+                try require((2...8).contains(question.options.count) && question.options.contains(question.entry)
+                            && Set(question.options.map(\.id)).count == question.options.count)
+            }
+            if let duration = item.duration {
+                try require(duration.seed > 0 && duration.seconds > 0 && duration.entryID == question.entry.id)
+            }
+        case .slice(let slice):
+            try require(current?.id == slice.id && (0...86400).contains(slice.seconds))
+        case .recognized(let id, let option, _, _, let evidence):
+            try require(current?.id == id && session.revealed && session.feedback == nil
+                        && current?.exercise.options.contains { $0.id == option } == true)
+            if let evidence, !(1...2).contains(evidence.version) { throw BackupFailure.incompatible }
+        case .rated(let id, _, _, _, _):
+            try require(current?.id == id && session.revealed && current?.exercise.mode == .card)
+        case .suspended(let id, _):
+            try require(session.answers.contains { $0.presentationID == id })
+        case .advanced(let id, _, _):
+            try require(current?.id == id && session.feedback != nil)
+        case .revealed(let id, _):
+            try require(current?.id == id && !session.revealed)
+        case .expired(let id, _):
+            try require(current?.id == id && session.feedback == nil)
+        case .phase(let id, _, _), .draft(let id, _, _), .resumedAnswer(let id, _):
+            try require(current?.id == id)
+        default:
+            break
+        }
+    }
+}
+
+struct StudyStore: Sendable {
+    let folder: URL
+    let catalog: Catalog
+    let policy: PracticePolicy
+
+    private var current: URL { folder.appending(path: "Study", directoryHint: .isDirectory) }
+    private var staging: URL { folder.appending(path: "Study.pending", directoryHint: .isDirectory) }
+    private var legacy: URL { folder.appending(path: "practice.sqlite") }
+    private var database: URL {
+        FileManager.default.fileExists(atPath: current.path) ? current.appending(path: "practice.sqlite") : legacy
+    }
+
+    func open() throws -> StudySession {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try cleanup()
+        let url = database
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        }
+        return try StudySession(catalog: catalog, url: url, policy: policy)
+    }
+
+    func export() throws -> Data {
+        let snapshot = try StudySession.database(at: database).withDatabase { db in
+            var backup = StudyBackup(catalogVersion: catalog.version)
+            let rows = "SELECT data FROM events WHERE expires IS NULL OR expires > unixepoch() ORDER BY id"
+            try withStatement(db, sql: rows) { statement in
+                while true {
+                    let code = sqlite3_step(statement)
+                    if code == SQLITE_DONE { break }
+                    try check(code, expected: SQLITE_ROW, database: db)
+                    guard let bytes = sqlite3_column_blob(statement, 0) else { throw BackupFailure.damaged }
+                    backup.events.append(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0))))
+                }
+            }
+            let repeats = """
+                SELECT word, latest FROM repeat_exposure
+                WHERE latest > unixepoch() - 90 * 86400 ORDER BY latest, rowid
+                """
+            try withStatement(db, sql: repeats) { statement in
+                while true {
+                    let code = sqlite3_step(statement)
+                    if code == SQLITE_DONE { break }
+                    try check(code, expected: SQLITE_ROW, database: db)
+                    guard let word = sqlite3_column_text(statement, 0) else { throw BackupFailure.damaged }
+                    backup.exposures.append(.init(word: String(cString: word), latest: sqlite3_column_double(statement, 1)))
+                }
+            }
+            return backup
+        }
+        return try snapshot.encoded()
+    }
+
+    func prepare(_ backup: StudyBackup?) throws -> sending StudySession {
+        try discardStaging()
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.complete])
+        do {
+            var replay = BackupReplay(catalog: catalog)
+            return try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
+                                    populate: { try backup?.populate($0) },
+                                    validateReplay: { try replay.validate($0, $1) })
+        } catch {
+            try discardStaging()
+            throw error
+        }
+    }
+
+    // The app owns one session, with no connection held between operations.
+    // Swap entire directories so even an unreadable DB and its WAL stay together.
+    func install(_ prepared: StudySession, replacing old: StudySession?) throws {
+        guard prepared.file.fileURL == staging.appending(path: "practice.sqlite") else { throw BackupFailure.replay }
+        let flags = FileManager.default.fileExists(atPath: current.path) ? RENAME_SWAP : RENAME_EXCL
+        guard renamex_np(staging.path, current.path, UInt32(flags)) == 0 else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try discardStaging()
+            throw error
+        }
+        old?.file.retired = true
+        prepared.file = StudySession.database(at: current.appending(path: "practice.sqlite"))
+        do { try cleanup() }
+        catch { throw BackupFailure.cleanup }
+    }
+
+    private func discardStaging() throws {
+        if FileManager.default.fileExists(atPath: staging.path) { try FileManager.default.removeItem(at: staging) }
+    }
+
+    private func cleanup() throws {
+        // After an interruption, only the promoted directory is authoritative.
+        try discardStaging()
+        guard FileManager.default.fileExists(atPath: current.path) else { return }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = legacy.path + suffix
+            if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(atPath: path) }
+        }
+    }
+}

@@ -292,7 +292,7 @@ enum StudyEvent: Codable {
 
 @Observable final class StudySession {
     let catalog: Catalog
-    private let file: SQLiteFile
+    @ObservationIgnored var file: SQLiteFile
     private let entries: [String: StudyWord]
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
@@ -430,22 +430,29 @@ enum StudyEvent: Codable {
     var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
+    static func database(at url: URL) -> SQLiteFile {
+        SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+    }
+
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
-         calendar: Calendar = .current, now: @escaping () -> Date = Date.init) throws {
+         calendar: Calendar = .current, populate: ((OpaquePointer) throws -> Void)? = nil,
+         validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
         self.policy = policy
         self.plan = DailyPlan(calendar: calendar)
         self.now = now
-        file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+        file = Self.database(at: url)
         for correction in catalog.corrections {
             paused.formUnion(correction.withdrawnQuestions)
         }
         try file.withDatabase { db in
+            try check(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL)",
+                                   nil, nil, nil), expected: SQLITE_OK, database: db)
+            try populate?(db)
             // Only the latest repeated exposure matters. Keep the original lookup
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
-                CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
@@ -464,12 +471,12 @@ enum StudyEvent: Codable {
                     size += data.count
                     // A single daily plan can be much larger than a typical answer.
                     if rows.count == 1024 || size >= 1_048_576 {
-                        try replay(rows)
+                        try replay(rows, validating: validateReplay)
                         rows.removeAll(keepingCapacity: true)
                         size = 0
                     }
                 }
-                if !rows.isEmpty { try replay(rows) }
+                if !rows.isEmpty { try replay(rows, validating: validateReplay) }
             }
             // Earlier answers already carry their own exposure and spacing facts.
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
@@ -497,7 +504,7 @@ enum StudyEvent: Codable {
         }
     }
 
-    private func replay(_ rows: [Data]) throws {
+    private func replay(_ rows: [Data], validating validate: ((StudySession, StudyEvent) throws -> Void)?) throws {
         // Only decode independent copies in parallel. SQLite and all session
         // mutations stay on the caller, in event ID order, including errors.
         let chunkSize = 256 // At most four decoders per batch.
@@ -511,7 +518,10 @@ enum StudyEvent: Codable {
         }
         let ordered = results.withLock { $0.sorted { $0.index < $1.index } }
         for chunk in ordered {
-            try chunk.events.get().forEach(apply)
+            for event in try chunk.events.get() {
+                try validate?(self, event)
+                apply(event)
+            }
         }
     }
 
@@ -897,15 +907,15 @@ enum StudyEvent: Codable {
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
             for event in events {
-                try insert(event, into: db)
+                try Self.insert(event, into: db)
             }
         }
         events.forEach(apply)
         if activityStart != nil { activityStart = end }
     }
 
-    private func insert(_ event: StudyEvent, into db: OpaquePointer) throws {
-        let data = try JSONEncoder().encode(event)
+    static func insert(_ event: StudyEvent, original: Data? = nil, into db: OpaquePointer) throws {
+        let data = try original ?? JSONEncoder().encode(event)
         try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
             let expiry: Double?
             switch event {

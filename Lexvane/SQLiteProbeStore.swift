@@ -51,10 +51,16 @@ struct SQLiteFile {
 
     let fileURL: URL
     let schema: String
+    var retired = false
 
     func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        guard !retired else { throw CocoaError(.fileNoSuchFile) }
         var handle: OpaquePointer?
-        let result = sqlite3_open(fileURL.path, &handle)
+        var flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE
+        #if os(iOS)
+        flags |= SQLITE_OPEN_FILEPROTECTION_COMPLETE
+        #endif
+        let result = sqlite3_open_v2(fileURL.path, &handle, flags, nil)
         guard let database = handle else {
             throw Failure.sqlite(code: result, message: "SQLite did not return a connection")
         }
