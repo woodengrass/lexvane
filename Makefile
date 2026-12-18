@@ -31,10 +31,16 @@ check-reports:
 	set -o pipefail; npm --prefix services/reports test | awk '{ print } /^# pass [1-9][0-9]*$$/ { ran=1 } \
 		END { if (!ran) { print "No passing Worker tests" > "/dev/stderr"; exit 1 } }'
 
+RELEASE_BUILD := xcodebuild -quiet -scheme Lexvane -configuration Release -destination 'generic/platform=iOS' \
+	'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' \
+	$${LexvanePrivacyPolicyURL:+"LexvanePrivacyPolicyURL=$$LexvanePrivacyPolicyURL"} \
+	$${LexvanePrivacyContact:+"LexvanePrivacyContact=$$LexvanePrivacyContact"}
 RELEASE_APP := .agent/release-preflight/Build/Products/Release-iphoneos/Lexvane.app
+RELEASE_ARCHIVE := .agent/Lexvane.xcarchive
+ARCHIVED_APP := $(RELEASE_ARCHIVE)/Products/Applications/Lexvane.app
 VOCABULARY ?= .agent/vocabulary-release/LexvaneVocabulary.json
 
-.PHONY: check-vocabulary check-release
+.PHONY: check-vocabulary check-release archive-release
 check-vocabulary:
 	@mkdir -p .agent
 	@rm -f .agent/vocabulary-check.jsonl
@@ -48,9 +54,7 @@ check-vocabulary:
 
 check-release:
 	@rm -f .agent/vocabulary-check.jsonl
-	xcodebuild -quiet -scheme Lexvane -configuration Release -destination 'generic/platform=iOS' \
-		-derivedDataPath .agent/release-preflight CODE_SIGNING_ALLOWED=NO \
-		'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' clean build
+	$(RELEASE_BUILD) -derivedDataPath .agent/release-preflight CODE_SIGNING_ALLOWED=NO clean build
 	status=0; \
 	xcrun swift tools/ReleaseCheck/main.swift "$(RELEASE_APP)" || status=1; \
 	if xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
@@ -58,3 +62,11 @@ check-release:
 		make check-vocabulary VOCABULARY="$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \
 	else status=1; fi; \
 	exit $$status
+
+archive-release: check-release
+	@if [[ -e "$(RELEASE_ARCHIVE)" || -L "$(RELEASE_ARCHIVE)" ]]; then \
+		echo "阻塞：拒絕覆寫 $(RELEASE_ARCHIVE)" >&2; exit 1; \
+	fi
+	$(RELEASE_BUILD) -derivedDataPath .agent/release-archive -archivePath "$(RELEASE_ARCHIVE)" archive
+	xcrun swift tools/ReleaseCheck/main.swift "$(ARCHIVED_APP)"
+	cmp "$(RELEASE_APP)/LexvaneVocabulary.json" "$(ARCHIVED_APP)/LexvaneVocabulary.json"
