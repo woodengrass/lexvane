@@ -92,9 +92,22 @@ struct PracticePolicy: Decodable {
     }
 }
 
+struct CatalogCorrection: Sendable {
+    let fromVersion: String
+    let withdrawnQuestions: Set<Exercise.QuestionID>
+    let affectedSenseIDs: Set<String>
+    let explanation: String
+
+    func matches(_ shown: Presentation) -> Bool {
+        fromVersion == shown.version && (affectedSenseIDs.contains(shown.exercise.entry.id)
+            || withdrawnQuestions.contains(shown.exercise.questionID))
+    }
+}
+
 struct Catalog {
     let words: [StudyWord]
     let version: String
+    let corrections: [CatalogCorrection]
     private let headwords: [String: [StudyWord]]
     private let aliases: [String: [StudyWord]]
     let candidates: [String: [StudyWord]]
@@ -103,9 +116,10 @@ struct Catalog {
         text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    init(words: [StudyWord], version: String) {
+    init(words: [StudyWord], version: String, corrections: [CatalogCorrection] = []) {
         self.words = words
         self.version = version
+        self.corrections = corrections
         headwords = Dictionary(grouping: words) { Self.key($0.word) }
         var forms = [String: [StudyWord]]()
         for word in words {
@@ -293,6 +307,22 @@ enum StudyEvent: Codable {
     private(set) var selection: String?
     private(set) var paused: Set<Exercise.QuestionID> = []
     private(set) var excludedAnswers: Set<UUID> = []
+    private var seenCorrections: Set<Int> = []
+    private(set) var pendingCorrections: Set<String> = []
+
+    var correctionNotices: [String] {
+        seenCorrections.sorted().compactMap { index in
+            let correction = catalog.corrections[index]
+            if let exercise = presentation?.exercise, feedback == nil, exercise.mode != .card || !revealed {
+                let visible = exercise.questionID.optionIDs.union([exercise.entry.id])
+                if !correction.affectedSenseIDs.isDisjoint(with: visible) ||
+                    correction.withdrawnQuestions.contains(where: { !$0.optionIDs.isDisjoint(with: visible) }) {
+                    return nil
+                }
+            }
+            return correction.explanation
+        }
+    }
     private var lastOpened: [String: Date] = [:]
     let policy: PracticePolicy
     let plan: DailyPlan
@@ -408,6 +438,9 @@ enum StudyEvent: Codable {
         self.plan = DailyPlan(calendar: calendar)
         self.now = now
         file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+        for correction in catalog.corrections {
+            paused.formUnion(correction.withdrawnQuestions)
+        }
         try file.withDatabase { db in
             // Only the latest repeated exposure matters. Keep the original lookup
             // events and their 60-second prompt window intact.
@@ -454,7 +487,8 @@ enum StudyEvent: Codable {
         rebuildMemory()
         // Replay the full snapshot first so a submitted answer survives withdrawal.
         if let presentation, entries[presentation.exercise.entry.id] == nil ||
-            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) {
+            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
+            catalog.corrections.contains(where: { $0.matches(presentation) }) {
             if feedback == nil {
                 try record(.expired(presentation.id, now()))
             } else {
@@ -735,7 +769,9 @@ enum StudyEvent: Codable {
         let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
         let scope = scope(for: entry.id, at: date)
         var reason = reasons[entry.id] ?? "加入學習"
-        if retries[entry.id] != nil || priority[entry.id] != nil {
+        if pendingCorrections.contains(entry.id) {
+            reason = "詞庫更正後重新確認"
+        } else if retries[entry.id] != nil || priority[entry.id] != nil {
             reason = "不熟，優先補練同方向"
         } else if exercise.mode == .card, Exercise.initialMix(step: step).mode != .card {
             reason += "，缺少可用選項或題目已暫停，改用單字卡"
@@ -942,8 +978,18 @@ enum StudyEvent: Codable {
         nextPriority[word.id] = exercise.direction
     }
 
-    // A suspension blocks future question groups but invalidates only one past answer.
+    private func applyCorrections(to shown: Presentation) {
+        for (index, correction) in catalog.corrections.enumerated() where correction.matches(shown) {
+            seenCorrections.insert(index)
+            if shown.exercise.mode != .card { excludedAnswers.insert(shown.id) }
+            if correction.affectedSenseIDs.contains(shown.exercise.entry.id) {
+                remember(.correction(shown.exercise.entry.id))
+            }
+        }
+    }
+
     private enum Evidence {
+        case correction(String)
         case exposure(String, Date)
         case answer(Int)
         indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
@@ -963,11 +1009,14 @@ enum StudyEvent: Codable {
         memory = MemoryModel()
         durations = DurationModel()
         mistakes.removeAll()
+        pendingCorrections.removeAll()
         for event in history { learn(event) }
     }
 
     private func learn(_ event: Evidence) {
         switch event {
+        case .correction(let id):
+            pendingCorrections.insert(id)
         case .exposure(let id, let date):
             memory.expose(id, at: date)
         case .comparison(let comparison, let day):
@@ -1001,12 +1050,17 @@ enum StudyEvent: Codable {
                exposure != memory.status(id, direction: direction, at: answer.date).lastExposure {
                 memory.expose(id, at: exposure)
             }
+            let prior = pendingCorrections.contains(id)
+                ? memory.status(id, direction: direction, at: answer.date).delayedSuccesses : nil
             memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
                           day: evidence?.day ?? plan.day(containing: answer.date),
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
                           spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load)
+            if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
+                pendingCorrections.remove(id)
+            }
         }
     }
 
@@ -1117,6 +1171,7 @@ enum StudyEvent: Codable {
             if reveal.manual { lastInteraction = reveal.date }
             if presentation.exercise.mode == .card {
                 phase = .reading
+                applyCorrections(to: presentation)
                 remember(.exposure(presentation.exercise.entry.id, reveal.date))
             } else {
                 phase = .choosing
@@ -1138,6 +1193,7 @@ enum StudyEvent: Codable {
             let answer = PracticeAnswer(presentationID: id, exercise: presentation.exercise, version: presentation.version,
                                         reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
+            applyCorrections(to: presentation)
             remember(.answer(answers.count - 1))
             feedback = answer
             phase = answer.correct ? .feedback : .correction
