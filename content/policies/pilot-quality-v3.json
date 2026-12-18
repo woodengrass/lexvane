@@ -2625,10 +2625,648 @@
             "assessment report content/history/question-assessments-slice20/ASSESSMENT.md section health (train)"
           ]
         }
+      },
+      {
+        "question_id": "lx:question:01095653-0f72-4ac8-a8c1-94b2f583317c",
+        "revision": 1,
+        "content_sha256": "5d7a8e9311a23b3e4a7a5bac6758a1b73e9ca6c103899e959396be25f32f356f",
+        "author_session": "independent-author-c-d1a8df41-f770-4d83-aa19-66d90465d419",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "A general rule is a teaching device easily confused with the particular case that supports it.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 stem: a dandelion as an example",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 option-a: a general rule with no particular case"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "The opening how clause frames a science question; a learner might mistake the demonstration for a problem to solve.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 stem: a dandelion as an example",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 option-b: a question left without an answer"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": false,
+              "reason": "A plant shown floating its seeds cannot serve as a command. No instruction to pupils appears even implicitly.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 stem: a dandelion as an example",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 option-c: a command requiring immediate action"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "The teacher uses one plant to explain seed dispersal in general. Only D captures that relation between case and idea.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 stem: a dandelion as an example",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 accepted_answers: option-d (a specific case used to illustrate an idea); compared with a general rule with no particular case, a question left without an answer, a command requiring immediate action"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The repeated word example is the term being tested. The reader must connect the floating seeds to the purpose of the demonstration to select the definition.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 stem: a dandelion as an example",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L4 meaning_recognition, option-d: a specific case used to illustrate an idea; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L929; content/jobs/pilot-230/receipts/check-bank-c.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:0296c5a1-bb21-45e0-b50a-0fff2ab7bd40",
+        "revision": 5,
+        "content_sha256": "a8b4b49aa05d21bda19a35dfb4275255e1af6f185d24d460ec9418e119280a0c",
+        "author_session": "checkfix-r3-a-qiq7fmzt",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "Putting away chess pieces suggests a pocket; going through a pocket also has a familiar physical reading.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 stem: possible next moves kept going through her",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 option-a: pocket"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "A drawer could hold the pieces and can be searched, tempting a reader who misses the change of subject to moves.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 stem: possible next moves kept going through her",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 option-b: drawer"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": false,
+              "reason": "A wallet holds cards or cash; neither the chess pieces nor the projected moves give a reason to search one.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 stem: possible next moves kept going through her",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 option-c: wallet"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "The subject of kept going is possible moves, not the pieces. Only mind accommodates continued mental play after packing up.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 stem: possible next moves kept going through her",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 accepted_answers: option-d (mind); compared with pocket, drawer, wallet"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The contrast between stored pieces and projected moves cues thought without supplying the noun in the idiom.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 stem: possible next moves kept going through her",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L12 contextual_choice, option-d: mind; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1231; content/jobs/pilot-230/receipts/checkfix-r3-a.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:03dd6afe-5dfe-4035-b57f-59ebe06961d6",
+        "revision": 3,
+        "content_sha256": "688cf01afad6d68bdf00c6ee8da8aa0dcc4718dfb7bef691a7171b4995b574e8",
+        "author_session": "S-F3",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "The seat reservation exploits the verb book, a genuine competing reading for learners despite the noun frame.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 stem: written notes in its margins",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 option-b: Call it to reserve two seats."
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": false,
+              "reason": "Adjusting sleeves tests recognition of clothing. There is no wearable object or link between sleeves and marginal writing.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 stem: written notes in its margins",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 option-c: Put it on and adjust the sleeves."
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": false,
+              "reason": "Tuning a broadcast gives access to sound alone; it can be discarded on seeing written notes even if the auction item is unknown.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 stem: written notes in its margins",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 option-d: Tune it to the evening broadcast."
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Only opening the volume exposes the page edges where the poet wrote. Reserving seats, dressing and tuning cannot reveal handwriting.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 stem: written notes in its margins",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 accepted_answers: option-a (Open it and look through its pages.); compared with Call it to reserve two seats., Put it on and adjust the sleeves., Tune it to the evening broadcast."
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The stem identifies a book and the location of notes but leaves the action of opening and examining pages to be inferred.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 stem: written notes in its margins",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L17 meaning_recognition, option-a: Open it and look through its pages.; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1085; content/jobs/pilot-50/receipts/check-fix2.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:0b2a6ab4-8d05-479d-92e9-0c39290ead92",
+        "revision": 1,
+        "content_sha256": "bc337ac69023c8c625701109a09832874b19798958f5ecf5c8d77522157826bd",
+        "author_session": "independent-author-c-d1a8df41-f770-4d83-aa19-66d90465d419",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": false,
+              "reason": "An audience watches a display; there is no performance here and spectators are not a body employing shipyard staff.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 stem: employs welders, designers, and sales staff across twelve companies",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 option-b: audience"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": false,
+              "reason": "A household could own a boat, but boat-building household has no credible role as a town-wide employer across companies.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 stem: employs welders, designers, and sales staff across twelve companies",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 option-c: household"
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": true,
+              "reason": "A town could appoint a boat-building committee to coordinate work, so a municipal body is a credible rival to an economic sector.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 stem: employs welders, designers, and sales staff across twelve companies",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 option-d: committee"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "The list spans trades and sales at twelve firms. Industry covers that shared activity; a committee would require a separate governing body absent from the account.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 stem: employs welders, designers, and sales staff across twelve companies",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 accepted_answers: option-a (industry); compared with audience, household, committee"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "Boat-building names the activity. The missing term for the sector is never given in the list of occupations.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 stem: employs welders, designers, and sales staff across twelve companies",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L39 contextual_choice, option-a: industry; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L986; content/jobs/pilot-230/receipts/check-bank-c.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:0e114db5-6c90-4a90-80a6-0e62ad7d8733",
+        "revision": 1,
+        "content_sha256": "10a2e342d4d6f8c034566d5c1f7e02ec1e5ecbb50ec7becb9e690d9da6cb7867",
+        "author_session": "independent-author-c-d1a8df41-f770-4d83-aa19-66d90465d419",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "Seeing a diagram could lead to a visual judgment, tempting a reader who focuses on seeing rather than explaining.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 stem: could explain why the valve stopped the flow",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 option-a: to admire the appearance of something"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "Learning the name of a valve from a diagram is a realistic confusion between recall and comprehension.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 stem: could explain why the valve stopped the flow",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 option-b: to memorize the name of something"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": false,
+              "reason": "Buying a replacement is unrelated to explaining a mechanism. The valve is functioning and no repair or sale is mentioned.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 stem: could explain why the valve stopped the flow",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 option-c: to purchase a replacement for something"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Explaining why the flow stops demonstrates a grasp of the operating principle; recognizing a name or appearance cannot explain causation.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 stem: could explain why the valve stopped the flow",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 accepted_answers: option-d (to grasp the meaning or principle of something); compared with to admire the appearance of something, to memorize the name of something, to purchase a replacement for something"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "How it worked supplies the object of understand. The learner still has to map explanatory ability to the paraphrase about principles.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 stem: could explain why the valve stopped the flow",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L45 meaning_recognition, option-d: to grasp the meaning or principle of something; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L935; content/jobs/pilot-230/receipts/check-bank-c.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:1f387fa1-7b59-44c8-a60b-ba45266201df",
+        "revision": 2,
+        "content_sha256": "333748402e5e6b6678656272b2328ec15c1eed9f23610d221570a82d4c34beee",
+        "author_session": "S-F2",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "A factory can issue a shutdown notice affecting several sites. The distinction is between production equipment and machines handling deposits or withdrawals.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 stem: Our branches and cash machines cannot process withdrawals",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 option-b: factory"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": true,
+              "reason": "A cinema chain could post a payment outage to customers at its branches, making the direction of the transaction important.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 stem: Our branches and cash machines cannot process withdrawals",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 option-c: cinema"
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": true,
+              "reason": "A museum can issue visitor notices about unavailable facilities, including an on-site cash machine; ownership of accounts distinguishes the issuer.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 stem: Our branches and cash machines cannot process withdrawals",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 option-d: museum"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Only a bank normally operates both branches and cash machines for withdrawals while maintaining customer balances. Hosting a machine does not confer that role.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 stem: Our branches and cash machines cannot process withdrawals",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 accepted_answers: option-a (bank); compared with factory, cinema, museum"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The notice gives services and balances without naming the institution. All four nouns fit the article and can issue notices.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 stem: Our branches and cash machines cannot process withdrawals",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L81 contextual_choice, option-a: bank; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1086; content/jobs/pilot-50/receipts/check-rewrite.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:20ec737f-e78e-45fa-8c4d-9b4b19f27843",
+        "revision": 11,
+        "content_sha256": "946c971fd303ca60cef0416a1d1f6767616522e7fbda6b27fac112f60c1a1455",
+        "author_session": "checkfix-r6-fresh-independent-checkfix-r6-fresh-c8wue1o_",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "A curator could conceal transport risks from a lender; the temptation is to read the decision as a negotiation.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 stem: To reach a balanced decision",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 option-a: conceal"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "Dismissing risks as negligible is a natural decision-making action, but dismissing both sides would remove the basis for comparison.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 stem: To reach a balanced decision",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 option-b: dismiss"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": true,
+              "reason": "Exaggerating the benefits of a loan is plausible advocacy; the reader must distinguish advocacy from balanced judgment.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 stem: To reach a balanced decision",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 option-c: exaggerate"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Balancing damage against exhibition benefits requires taking both into account. Concealing, discarding or distorting them defeats that purpose.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 stem: To reach a balanced decision",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 accepted_answers: option-d (consider); compared with conceal, dismiss, exaggerate"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The parallel risks and benefits specify what to weigh without repeating consider or a related form.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 stem: To reach a balanced decision",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L87 contextual_choice, option-d: consider; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1227; content/jobs/pilot-230/receipts/checkfix-r6.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:2593e014-8275-4f80-b3a7-215aaf20c933",
+        "revision": 1,
+        "content_sha256": "c6600acb559e2b6738549d49fadfbf030c57ca8bd118545e03a0b49f62b83915",
+        "author_session": "independent-author-c-d1a8df41-f770-4d83-aa19-66d90465d419",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "Museums preserve the past, so a reader could confuse the time being documented with the time of listening.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 stem: stored today's recordings",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 option-a: the time already gone"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "Today anchors the recording in the present and could be mistaken for the time of the intended audience.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 stem: stored today's recordings",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 option-b: the moment happening now"
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": true,
+              "reason": "People in can introduce a location, and distant listeners could also hear a recording of the town. This tests place versus time.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 stem: stored today's recordings",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 option-c: the place far from here"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Future places the listeners after the recording date. Neither distance from town nor the present or past expresses that temporal direction.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 stem: stored today's recordings",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 accepted_answers: option-d (the time still to come); compared with the time already gone, the moment happening now, the place far from here"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "Today marks the recording date, not the answer. No phrase such as still to come is copied into the prompt.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 stem: stored today's recordings",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L105 meaning_recognition, option-d: the time still to come; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L960; content/jobs/pilot-230/receipts/check-bank-c.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:2a1e1c40-601a-4383-ab37-0d5a6ef51a8c",
+        "revision": 1,
+        "content_sha256": "fd1bbb0abfa5999d13d639609c252c77b6f224dc2d97db30c9af35d1b2a2283a",
+        "author_session": "independent-author-c-d1a8df41-f770-4d83-aa19-66d90465d419",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "Both sentences describe seats exposed to sunlight; a reader attending to the shared setting could infer agreement.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 stem: the wooden seat stayed comfortable to touch",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 option-a: in agreement with the first statement"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "B treats the connective as a time marker, a plausible misreading of two adjacent past-tense descriptions.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 stem: the wooden seat stayed comfortable to touch",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 option-b: before the previously mentioned event"
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": true,
+              "reason": "The sun causes heating, inviting a causal reading that wrongly treats the metal seat as the cause of the wooden seat’s condition.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 stem: the wooden seat stayed comfortable to touch",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 option-d: as a consequence of the first event"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "Hot metal and comfortable wood have different outcomes under the same conditions. Only C relates them by difference, without imposing time order or causation.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 stem: the wooden seat stayed comfortable to touch",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 accepted_answers: option-c (by comparison, showing a difference); compared with in agreement with the first statement, before the previously mentioned event, as a consequence of the first event"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The stem names the connective under test and shows two outcomes; it never labels their relationship as comparison or difference.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 stem: the wooden seat stayed comfortable to touch",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L119 meaning_recognition, option-c: by comparison, showing a difference; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L977; content/jobs/pilot-230/receipts/check-bank-c.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:2d0d37ba-94cd-4d71-ac96-3f8d3d67825a",
+        "revision": 4,
+        "content_sha256": "1b1dc2c7f6a67f440dce5906ab45315cc98613ce6899cd7e593f224dd3e9e690",
+        "author_session": "fresh-independent-rewrite4-a",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "Repeated attempts can suggest a cycle to a reader who confuses the frequency of planting with that of success.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 stem: After several failed planting attempts",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 option-b: Something happens at regular intervals."
+              ]
+            }
+          },
+          {
+            "option_id": "option-c",
+            "plausibility": {
+              "passed": true,
+              "reason": "An excited exclamation can signal unexpected speed, making an early result a plausible rival to relief after delay.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 stem: After several failed planting attempts",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 option-c: Something happened sooner than expected."
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": true,
+              "reason": "Brief duration is a possible time qualification of a sprout’s appearance; it tests duration versus the wait before emergence.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 stem: After several failed planting attempts",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 option-d: Something will happen only briefly."
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": true,
+          "reason": "The gardener celebrates the first success after failures. At last marks the end of the wait and says nothing about recurrence or how long the shoot survives.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 stem: After several failed planting attempts",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 accepted_answers: option-a (Something hoped for has finally happened.); compared with Something happens at regular intervals., Something happened sooner than expected., Something will happen only briefly."
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "The failures and exclamation establish relief without supplying finally. The repeated phrase at last is the expression to interpret.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 stem: After several failed planting attempts",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L128 meaning_recognition, option-a: Something hoped for has finally happened.; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1201; content/jobs/pilot-230/receipts/check-rewrite4-a.json"
+          ]
+        }
+      },
+      {
+        "question_id": "lx:question:2fca1260-a9ba-474a-9e16-a97ecc5c2e1c",
+        "revision": 4,
+        "content_sha256": "7e0eac34d9be36aa18088fb1b02d3d58dd004d5e39aa57f7ea8471380341b074",
+        "author_session": "fresh-independent-rewrite4-a",
+        "evaluator_session": "ses_d79902b38ffeJ76iWPYBqJOVgC",
+        "distractors": [
+          {
+            "option_id": "option-a",
+            "plausibility": {
+              "passed": true,
+              "reason": "Currency is an aspect of an ancient economy that oral accounts of trading could document.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 stem: its songs and legends reveal much about its",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 option-a: currency"
+              ]
+            }
+          },
+          {
+            "option_id": "option-b",
+            "plausibility": {
+              "passed": true,
+              "reason": "Legends about settlement or borders can preserve the extent of a community’s territory, a strong competing interpretation.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 stem: its songs and legends reveal much about its",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 option-b: territory"
+              ]
+            }
+          },
+          {
+            "option_id": "option-d",
+            "plausibility": {
+              "passed": true,
+              "reason": "Harvest songs are a real oral tradition that can convey information about crops and yields.",
+              "evidence": [
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 stem: its songs and legends reveal much about its",
+                "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 option-d: harvest"
+              ]
+            }
+          }
+        ],
+        "unique_answer": {
+          "passed": false,
+          "reason": "Culture is the broadest inference, but legends can reveal territory and songs can document a harvest. No content of the traditions is specified to exclude those readings.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 stem: its songs and legends reveal much about its",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 accepted_answers: option-c (culture); compared with currency, territory, harvest"
+          ]
+        },
+        "no_leakage": {
+          "passed": true,
+          "reason": "Songs and legends are examples of cultural evidence. The passage does not give the word culture or repeat its stem in an adjective.",
+          "evidence": [
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 stem: its songs and legends reveal much about its",
+            "content/records/pilot-230/merged/pilot-230-question.jsonl#L138 contextual_choice, option-c: culture; content/records/pilot-230/merged/pilot-230-provenance.jsonl#L1237; content/jobs/pilot-230/receipts/check-rewrite4-a.json"
+          ]
+        }
       }
     ]
   },
-  "quality_note": "Three independent v3 semantic assessments have been supplied for 3 revised questions; all other empty assessments means PENDING, never passed. Current content is not rewritten, quarantined or promoted. Census intent is not completed human review. Four options is only a structural gate. Binary train practice requires an explicit current independent contrast assessment; binary check and all three-option serving are denied. First-batch linguistic assessments for 3 revised questions recorded in content/policies/question-assessments-first-batch.json (author session ses_e9bb16cadffeuVCQNDBplNY1xX, evaluator session ses_e9bc60208ffegwAOliKMGqzTpX; proposal/reviewer evidence bound to current revision/hash). These are not full current reviews, independent family evidence, or human approval; full v3 gates still apply and the items may stay ineligible. Full evidence closure remains pending. Slice-20 semantic assessments for 40 more questions recorded in content/policies/question-assessments-slice20.json (evaluator claude-code:session_01EynPmDmZZcntYrnq6Y1gGn; 37 pass, 3 fail distractor plausibility). Same limits: not full review, family evidence or human approval.",
+  "quality_note": "Three independent v3 semantic assessments have been supplied for 3 revised questions; all other empty assessments means PENDING, never passed. Current content is not rewritten, quarantined or promoted. Census intent is not completed human review. Four options is only a structural gate. Binary train practice requires an explicit current independent contrast assessment; binary check and all three-option serving are denied. First-batch linguistic assessments for 3 revised questions recorded in content/policies/question-assessments-first-batch.json (author session ses_e9bb16cadffeuVCQNDBplNY1xX, evaluator session ses_e9bc60208ffegwAOliKMGqzTpX; proposal/reviewer evidence bound to current revision/hash). These are not full current reviews, independent family evidence, or human approval; full v3 gates still apply and the items may stay ineligible. Full evidence closure remains pending. Slice-20 semantic assessments for 40 more questions recorded in content/policies/question-assessments-slice20.json (evaluator claude-code:session_01EynPmDmZZcntYrnq6Y1gGn; 37 pass, 3 fail distractor plausibility). Same limits: not full review, family evidence or human approval. OpenCode evaluator ses_d79902b38ffeJ76iWPYBqJOVgC examined the first 20 four-option CHECK items missing only independent semantic assessment in pilot-audit order. Recorded 11 revision- and hash-bound assessments with identifiable authors: 5 pass, 5 fail distractor plausibility and 1 fails answer uniqueness. Nine remain pending because checkfix-r5-a and check-rewrite3-c receipts lack author sessions. External provenance, rights, family independence and human approval remain unresolved.",
   "release_eligible": false,
   "human_review_pending": true
 }

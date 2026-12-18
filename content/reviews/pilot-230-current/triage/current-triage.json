@@ -161,11 +161,11 @@
     },
     {
       "path" : "../../../reports/question-quality-current.json",
-      "sha256" : "ea72145843c7a2c56ef7dffbf5eb30e7efbc2d1dec16e1153dc14e4914149e19"
+      "sha256" : "f34b650dda42209eef4c56c1ddfc51a4533b31f5ab7f910f3d5d2c2864f8eb9f"
     },
     {
       "path" : "../../../policies/pilot-quality-v3.json",
-      "sha256" : "47eaa227f84a6353d6224a283d5fdfdaf9122034858ab4136a32a38bcd58a60e"
+      "sha256" : "88068719b5450c1de5563466d8e7813a9a740e0ed2118ef4ce1304ebe2d9ef07"
     }
   ],
   "issues" : [
@@ -224,6 +224,34 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "1720a9d0b39746a814ba069588cda2932ee470ce79317bb1110d80a39d38172c"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:01095653-0f72-4ac8-a8c1-94b2f583317c r1).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 4,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:01095653-0f72-4ac8-a8c1-94b2f583317c",
+      "subject_kind" : "question",
+      "subject_revision" : 1,
+      "subject_sha256" : "5d7a8e9311a23b3e4a7a5bac6758a1b73e9ca6c103899e959396be25f32f356f"
     },
     {
       "action" : "author-revision-needed",
@@ -371,6 +399,34 @@
       "human_decision" : null,
       "human_status" : "pending",
       "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:0296c5a1-bb21-45e0-b50a-0fff2ab7bd40 r5).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 12,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:0296c5a1-bb21-45e0-b50a-0fff2ab7bd40",
+      "subject_kind" : "question",
+      "subject_revision" : 5,
+      "subject_sha256" : "a8b4b49aa05d21bda19a35dfb4275255e1af6f185d24d460ec9418e119280a0c"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
       "missing_work" : "requires_four_options",
       "priority" : "high",
       "quality_state" : "rejected",
@@ -448,6 +504,34 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "6463f4b04d8032bd32425d23d0b97fe8ddad7a801c15ab230b1a65800c37a8b7"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:03dd6afe-5dfe-4035-b57f-59ebe06961d6 r3).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 17,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:03dd6afe-5dfe-4035-b57f-59ebe06961d6",
+      "subject_kind" : "question",
+      "subject_revision" : 3,
+      "subject_sha256" : "688cf01afad6d68bdf00c6ee8da8aa0dcc4718dfb7bef691a7171b4995b574e8"
     },
     {
       "action" : "author-revision-needed",
@@ -875,6 +959,34 @@
       "human_decision" : null,
       "human_status" : "pending",
       "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:0b2a6ab4-8d05-479d-92e9-0c39290ead92 r1).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 39,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:0b2a6ab4-8d05-479d-92e9-0c39290ead92",
+      "subject_kind" : "question",
+      "subject_revision" : 1,
+      "subject_sha256" : "bc337ac69023c8c625701109a09832874b19798958f5ecf5c8d77522157826bd"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
       "missing_work" : "requires_four_options",
       "priority" : "high",
       "quality_state" : "rejected",
@@ -952,6 +1064,34 @@
       "subject_kind" : "question",
       "subject_revision" : 3,
       "subject_sha256" : "f266b7c3affbac6b82b76b6c3568fd98dc75f4fd498643ccd6ad1ef853063d5e"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:0e114db5-6c90-4a90-80a6-0e62ad7d8733 r1).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 45,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:0e114db5-6c90-4a90-80a6-0e62ad7d8733",
+      "subject_kind" : "question",
+      "subject_revision" : 1,
+      "subject_sha256" : "10a2e342d4d6f8c034566d5c1f7e02ec1e5ecbb50ec7becb9e690d9da6cb7867"
     },
     {
       "action" : "author-revision-needed",
@@ -2606,6 +2746,34 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "4bcc255f519d0bf098b474ece047ab55f22c26f0272bb76d94d35e3a0816506c"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:2fca1260-a9ba-474a-9e16-a97ecc5c2e1c r4).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 138,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:2fca1260-a9ba-474a-9e16-a97ecc5c2e1c",
+      "subject_kind" : "question",
+      "subject_revision" : 4,
+      "subject_sha256" : "7e0eac34d9be36aa18088fb1b02d3d58dd004d5e39aa57f7ea8471380341b074"
     },
     {
       "action" : "author-revision-needed",
@@ -7623,6 +7791,34 @@
       "human_decision" : null,
       "human_status" : "pending",
       "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:8e73bbfc-4af2-4b3b-b9eb-78bf4308c49b r2).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 430,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:8e73bbfc-4af2-4b3b-b9eb-78bf4308c49b",
+      "subject_kind" : "question",
+      "subject_revision" : 2,
+      "subject_sha256" : "3ce3a8540b9d21ca4b9dee45b31e616b7652730107598d0a6013e065e9d31cf7"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
       "missing_work" : "requires_four_options",
       "priority" : "high",
       "quality_state" : "rejected",
@@ -8997,6 +9193,34 @@
       "human_decision" : null,
       "human_status" : "pending",
       "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:afecd769-4823-49d5-a519-1ba202128b9c r9).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 515,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:afecd769-4823-49d5-a519-1ba202128b9c",
+      "subject_kind" : "question",
+      "subject_revision" : 9,
+      "subject_sha256" : "4c958b6f53e0adc9166c23b38aa9cdfc3cef830c03f4d54c0ba2c78943158135"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
       "missing_work" : "requires_four_options",
       "priority" : "high",
       "quality_state" : "rejected",
@@ -10334,6 +10558,34 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "78ba55f40185b5967fbb5973de26095cde9e21354b4f0b6efaa4cc69db4c61e1"
+    },
+    {
+      "action" : "author-revision-needed",
+      "bucket" : "machine",
+      "human_decision" : null,
+      "human_status" : "pending",
+      "issue_kind" : "author-revision-needed",
+      "missing_work" : "semantic_assessment_failed",
+      "priority" : "high",
+      "quality_state" : "rejected",
+      "reason" : "Quality audit (rejected): semantic_assessment_failed (current binding lx:question:d2e48691-5eb9-4d04-9f10-f8ee05862b2b r2).",
+      "release_eligible" : false,
+      "severity" : "major",
+      "source_count" : 2,
+      "source_refs" : [
+        {
+          "line" : 613,
+          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
+        },
+        {
+          "detail" : "quality-audit-item",
+          "source" : "../../../reports/question-quality-current.json"
+        }
+      ],
+      "subject_id" : "lx:question:d2e48691-5eb9-4d04-9f10-f8ee05862b2b",
+      "subject_kind" : "question",
+      "subject_revision" : 2,
+      "subject_sha256" : "ffe852cb0de170c4574fbe2f8d9cf4fde5981ce56830e1fa0c7021dcbc9f1d8c"
     },
     {
       "action" : "author-revision-needed",
@@ -76324,34 +76576,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:01095653-0f72-4ac8-a8c1-94b2f583317c r1).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 4,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:01095653-0f72-4ac8-a8c1-94b2f583317c",
-      "subject_kind" : "question",
-      "subject_revision" : 1,
-      "subject_sha256" : "5d7a8e9311a23b3e4a7a5bac6758a1b73e9ca6c103899e959396be25f32f356f"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:018b8963-756e-4980-a60f-d2f94f361181 r6).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -76670,34 +76894,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:0296c5a1-bb21-45e0-b50a-0fff2ab7bd40 r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 12,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:0296c5a1-bb21-45e0-b50a-0fff2ab7bd40",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "a8b4b49aa05d21bda19a35dfb4275255e1af6f185d24d460ec9418e119280a0c"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:02fbacd5-d0d4-4968-ac20-65bd610d14a9 r1).",
@@ -76904,34 +77100,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:03dd6afe-5dfe-4035-b57f-59ebe06961d6 r3).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 17,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:03dd6afe-5dfe-4035-b57f-59ebe06961d6",
-      "subject_kind" : "question",
-      "subject_revision" : 3,
-      "subject_sha256" : "688cf01afad6d68bdf00c6ee8da8aa0dcc4718dfb7bef691a7171b4995b574e8"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:048d43c3-04b1-42d9-9d26-6f4babe39a55 r1).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -76950,34 +77118,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "db51e3b9cf55b2f4ea413f245f79146fea633cc82f296801bba0689d0924fbfa"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:04b5aa2f-f0f4-47e9-b32b-3f36dfe6cc36 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 19,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:04b5aa2f-f0f4-47e9-b32b-3f36dfe6cc36",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "ada3d4aa92e5c193b73f2cc14f437d25097f30357b6660a8f01ef111ab297f60"
     },
     {
       "action" : "independent-review-needed",
@@ -77442,34 +77582,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:0a1c63dd-7b85-463e-8d04-e477ac8de58e r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 33,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:0a1c63dd-7b85-463e-8d04-e477ac8de58e",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "552a1d8f4ed6b62af13290bb1f6271575dea36894350d5d90710ca1db4efd46b"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:0a37fb39-53f2-41f5-9164-f61b1a3961f9 r2).",
@@ -77702,34 +77814,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:0b2a6ab4-8d05-479d-92e9-0c39290ead92 r1).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 39,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:0b2a6ab4-8d05-479d-92e9-0c39290ead92",
-      "subject_kind" : "question",
-      "subject_revision" : 1,
-      "subject_sha256" : "bc337ac69023c8c625701109a09832874b19798958f5ecf5c8d77522157826bd"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:0ba3b385-c128-426a-aaaa-6dedfd122201 r1).",
@@ -77750,34 +77834,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "229b59e42285f3ab205498b3e0d203152a5c2641cffd674c628e5b94988ec940"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:0cc4903f-f0f0-44f7-8100-0959c63cb7e7 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 41,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:0cc4903f-f0f0-44f7-8100-0959c63cb7e7",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "652a744078156004dfa1475031b3bac0eac006f50054cf411b7d9ec53c71f25e"
     },
     {
       "action" : "independent-review-needed",
@@ -77954,34 +78010,6 @@
       "subject_kind" : "question",
       "subject_revision" : 3,
       "subject_sha256" : "f266b7c3affbac6b82b76b6c3568fd98dc75f4fd498643ccd6ad1ef853063d5e"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:0e114db5-6c90-4a90-80a6-0e62ad7d8733 r1).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 45,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:0e114db5-6c90-4a90-80a6-0e62ad7d8733",
-      "subject_kind" : "question",
-      "subject_revision" : 1,
-      "subject_sha256" : "10a2e342d4d6f8c034566d5c1f7e02ec1e5ecbb50ec7becb9e690d9da6cb7867"
     },
     {
       "action" : "independent-review-needed",
@@ -78421,34 +78449,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:13f1b7f1-792a-4cc1-9fc5-30bbc73899d3 r6).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 57,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:13f1b7f1-792a-4cc1-9fc5-30bbc73899d3",
-      "subject_kind" : "question",
-      "subject_revision" : 6,
-      "subject_sha256" : "61da7b54645c507cff53e8edef397018971ca8741455cf0c5a4366512758d0fd"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:14023aa0-48bd-4922-889b-563d8004d459 r1).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -78775,34 +78775,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "e41c27bc9ae803890659b9ddb6bbdc9fe52be34253f71ccbf97fc75a4824d8e5"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:17f16e2b-36bc-42ae-b04d-bc292d86346b r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 70,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:17f16e2b-36bc-42ae-b04d-bc292d86346b",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "18b2f4cbe2869aead50e5c4f2b037c294efd3a164f1d51c8b16176525a19454c"
     },
     {
       "action" : "independent-review-needed",
@@ -79212,34 +79184,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:1f387fa1-7b59-44c8-a60b-ba45266201df r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 81,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:1f387fa1-7b59-44c8-a60b-ba45266201df",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "333748402e5e6b6678656272b2328ec15c1eed9f23610d221570a82d4c34beee"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:1f5ce102-2868-447f-b66a-9899224cfebb r8).",
@@ -79472,34 +79416,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:20ec737f-e78e-45fa-8c4d-9b4b19f27843 r11).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 87,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:20ec737f-e78e-45fa-8c4d-9b4b19f27843",
-      "subject_kind" : "question",
-      "subject_revision" : 11,
-      "subject_sha256" : "946c971fd303ca60cef0416a1d1f6767616522e7fbda6b27fac112f60c1a1455"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:212691f8-894c-427b-b748-255410e79dd1 r2).",
@@ -79696,62 +79612,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:23003285-3da0-47fb-b84f-4a6ac70849fe r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 95,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:23003285-3da0-47fb-b84f-4a6ac70849fe",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "91b92aba0b9420a1bb0aeed21ffac6e72dab5659d68c954d262a171ceafdebc6"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2324b8cf-27f9-451f-a8bf-f57da5ea4844 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 96,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:2324b8cf-27f9-451f-a8bf-f57da5ea4844",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "221f55ef468b4ca9ea3ebadcef1cdd433fa1eb86d212fdefc34c24224b5579f9"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:234158e2-3454-485f-bf1e-8add973a78b6 r1).",
@@ -79940,62 +79800,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "16d006fecf2646a51ae98ea884c48dceafc5386e02388adb8be1469e39564dc5"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:257df3e6-8aba-4ebe-af7a-3aab642e1b2b r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 104,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:257df3e6-8aba-4ebe-af7a-3aab642e1b2b",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "f2196af1eca8c5feafed55567ee53ee3f080cc5abac199456f4a3fdce8cedf10"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2593e014-8275-4f80-b3a7-215aaf20c933 r1).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 105,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:2593e014-8275-4f80-b3a7-215aaf20c933",
-      "subject_kind" : "question",
-      "subject_revision" : 1,
-      "subject_sha256" : "c6600acb559e2b6738549d49fadfbf030c57ca8bd118545e03a0b49f62b83915"
     },
     {
       "action" : "independent-review-needed",
@@ -80379,34 +80183,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:286a2493-4fa2-48f6-836e-c2ca7ffac2a1 r3).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 115,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:286a2493-4fa2-48f6-836e-c2ca7ffac2a1",
-      "subject_kind" : "question",
-      "subject_revision" : 3,
-      "subject_sha256" : "6b2d682221bf4c743a22af27ae6f99e18bb7153f9b1d54475644bf0ccc32c664"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2935a8d3-70c1-478d-a144-af24aca875bc r1).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -80481,34 +80257,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "69104e0cc5d626abbfa56a293c089654f114d9bb359a832f509cf0dd78568ee9"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2a1e1c40-601a-4383-ab37-0d5a6ef51a8c r1).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 119,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:2a1e1c40-601a-4383-ab37-0d5a6ef51a8c",
-      "subject_kind" : "question",
-      "subject_revision" : 1,
-      "subject_sha256" : "fd1bbb0abfa5999d13d639609c252c77b6f224dc2d97db30c9af35d1b2a2283a"
     },
     {
       "action" : "independent-review-needed",
@@ -80826,34 +80574,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "fdffe9c25f8eee0a1b85872d8d987956ccd15f2db6094efff6763e86f504c601"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2d0d37ba-94cd-4d71-ac96-3f8d3d67825a r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 128,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:2d0d37ba-94cd-4d71-ac96-3f8d3d67825a",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "1b1dc2c7f6a67f440dce5906ab45315cc98613ce6899cd7e593f224dd3e9e690"
     },
     {
       "action" : "independent-review-needed",
@@ -81235,34 +80955,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:2fca1260-a9ba-474a-9e16-a97ecc5c2e1c r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 138,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:2fca1260-a9ba-474a-9e16-a97ecc5c2e1c",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "7e0eac34d9be36aa18088fb1b02d3d58dd004d5e39aa57f7ea8471380341b074"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:2ff71a8c-875a-47f0-94f2-e308e8dc896d r1).",
@@ -81479,34 +81171,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "b57462d2f7fadb5f896e594550b9237610d2b66a5e5b328ebdaa50a2bef08008"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:32331447-9db8-4d16-a491-6558eea443c2 r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 147,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:32331447-9db8-4d16-a491-6558eea443c2",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "92f6488f775d3d4f959f0f23328582897c531b93a08deafb3286af2167722137"
     },
     {
       "action" : "independent-review-needed",
@@ -82364,34 +82028,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:39927719-6821-4b14-a3ee-0afc98f81be9 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 175,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:39927719-6821-4b14-a3ee-0afc98f81be9",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "691cacb5b78d64b51a9b5c3959dcb4af0cdd7984f4edd4037e3223b54c2b4884"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:3a3db22d-f5bb-4178-9876-aba4e1baad19 r2).",
@@ -82954,34 +82590,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:40953897-6bc3-4ff7-a0c5-b573f29f0634 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 196,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:40953897-6bc3-4ff7-a0c5-b573f29f0634",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "994335274145aa255e91188d1894572c06841696d9f5272edbff7e7246afe1b0"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:40ecba2e-aa65-410e-b63a-9955ce844744 r1).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -83530,34 +83138,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:43e7fdc6-57e6-4088-883d-be532a1a2742 r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 208,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:43e7fdc6-57e6-4088-883d-be532a1a2742",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "a777e720ad16fcbace1cebd45b30b0a5ab0037243ea526af0413e39e2c469cf2"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:43ea6a9c-379a-4215-b9b0-4f3f75fd48a1 r4).",
@@ -83903,34 +83483,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:46a50a14-b7bd-43ea-befd-93c0b0486790 r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 218,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:46a50a14-b7bd-43ea-befd-93c0b0486790",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "6f7f4da0e600d0118ade0e7f47a9c0d5c40acd6d2cba3751fdc7c8b4a710bc9b"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:47090695-aa38-4261-92f5-e3ea2e840111 r3).",
@@ -84007,34 +83559,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "1368aaf45c9dac4079a1a87725c2a51c3c696171bdd6a08065a86934d21a356b"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:481aa81a-2490-446a-b4ab-00d4628d2ccf r10).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 222,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:481aa81a-2490-446a-b4ab-00d4628d2ccf",
-      "subject_kind" : "question",
-      "subject_revision" : 10,
-      "subject_sha256" : "987e26f6482b33fe24049ea93352426a6cbc2604403bc098db576491b03a96eb"
     },
     {
       "action" : "independent-review-needed",
@@ -84207,34 +83731,6 @@
       "subject_kind" : "question",
       "subject_revision" : 6,
       "subject_sha256" : "df1534e4bfbf38a9dc1814e4efc4c90906cc23130f1e93ca7ed4668ca9a3a311"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:4b5bedbf-92dc-4e2c-aa1c-62e1508ecd31 r6).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 228,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:4b5bedbf-92dc-4e2c-aa1c-62e1508ecd31",
-      "subject_kind" : "question",
-      "subject_revision" : 6,
-      "subject_sha256" : "af3221b21bee493a9fcd9616fd66297b71d649c699a85a29245eb1a2d38987b8"
     },
     {
       "action" : "independent-review-needed",
@@ -84840,34 +84336,6 @@
       "subject_kind" : "question",
       "subject_revision" : 7,
       "subject_sha256" : "6f93297d0fdd92963e502db152aa15b61e95df38424f149cf4e295851313917f"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:4f9b7f34-17d4-4024-a874-1e0e17e3e24a r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 243,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:4f9b7f34-17d4-4024-a874-1e0e17e3e24a",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "d274b1d4f623bacc45b0053adca68da6f4609e6af326ba2c06a08085c89959a5"
     },
     {
       "action" : "independent-review-needed",
@@ -86216,34 +85684,6 @@
       "subject_kind" : "question",
       "subject_revision" : 7,
       "subject_sha256" : "3d02145edb84288654205f7dcc37f51323a04a356768f85ab621659f3bdb84a4"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:5ca33009-0859-4c2e-a5cc-750d5675078c r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 280,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:5ca33009-0859-4c2e-a5cc-750d5675078c",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "ade4de21493bbb20d21d9cfd6b9a5cd86023004eef3c01eadf96a9a43618f2d2"
     },
     {
       "action" : "independent-review-needed",
@@ -87731,34 +87171,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "1f45400a3eea98e8b2ca91836df5257beec04220dc9ce7b9dc5dbabc0555826e"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:6a8dff44-26b2-43aa-99d8-a4d297a1092e r7).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 320,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:6a8dff44-26b2-43aa-99d8-a4d297a1092e",
-      "subject_kind" : "question",
-      "subject_revision" : 7,
-      "subject_sha256" : "d0c88020bbf2fe32070a5f16bf4a67a6cf36521694ca39e09886dfd469cb4010"
     },
     {
       "action" : "independent-review-needed",
@@ -89277,34 +88689,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:7b2e4d2b-3d9b-4950-91c6-304d49637cd8 r6).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 364,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:7b2e4d2b-3d9b-4950-91c6-304d49637cd8",
-      "subject_kind" : "question",
-      "subject_revision" : 6,
-      "subject_sha256" : "3787cfdeae203b9dc798415e7621db849df927dfb11dc1604f58e6978c6d279f"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:7b7751e6-5bd0-4f82-9d9f-cee502bd31c5 r2).",
@@ -89950,34 +89334,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:7d4deea2-bbec-4f9c-a795-6bf368984735 r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 375,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:7d4deea2-bbec-4f9c-a795-6bf368984735",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "0a97c46d43efe073250f5f444ff20226a69b5ddd6ef58c7fe195eb0d0ef1f4de"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:7d756f03-3b7e-4d50-93cc-8e12fed9e558 r8).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -90173,34 +89529,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "e5b92bea00b36d2a2cd01debe1fcfa2cc93612a41cc5703fbe0a0915eee0e13d"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:7e3b09f3-64b5-426d-b2eb-3514cde3a480 r3).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 379,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:7e3b09f3-64b5-426d-b2eb-3514cde3a480",
-      "subject_kind" : "question",
-      "subject_revision" : 3,
-      "subject_sha256" : "f13c8ee6c86c32fe3ea4782ec9b980dfbff54c39658232f2e92976f002c527a2"
     },
     {
       "action" : "independent-review-needed",
@@ -90872,34 +90200,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "bed020f181dd504d6be1446b3a671e6dd2884fe04a7debe9d2b34de2bac6bbc4"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:8110d6c0-5583-4b1e-a388-78bdf9369425 r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 391,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:8110d6c0-5583-4b1e-a388-78bdf9369425",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "bbe3ba8c87958a2a2d8bc180f090cd668c06b0f74bbbc903a0bd81896bb2aba8"
     },
     {
       "action" : "independent-review-needed",
@@ -92337,62 +91637,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:8e73bbfc-4af2-4b3b-b9eb-78bf4308c49b r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 430,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:8e73bbfc-4af2-4b3b-b9eb-78bf4308c49b",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "3ce3a8540b9d21ca4b9dee45b31e616b7652730107598d0a6013e065e9d31cf7"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:8f433bea-17e3-4852-b5dd-0fda0ccee31f r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 431,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:8f433bea-17e3-4852-b5dd-0fda0ccee31f",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "e54f352acf884742a24e2609ce6fe2de174310d42f9d8a0511fe714b30d75083"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:8f4f8279-66fa-4796-b0b1-5c9ca738cfc5 r2).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -93322,34 +92566,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:96634db5-a510-4a10-b9f4-03f4afb1d9c9 r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 449,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:96634db5-a510-4a10-b9f4-03f4afb1d9c9",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "a85f6334afec587345332b70218d34f66e298847d6af0656fd3686a687f58da1"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:9691fd86-ff78-4533-b774-381cee838c43 r1).",
@@ -93510,34 +92726,6 @@
       "subject_kind" : "question",
       "subject_revision" : 1,
       "subject_sha256" : "638ba3dd1857d48fa5b3ab7988cf12cc283ac5344052f9fc563ba95d33903fd6"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:9915cf55-1418-4246-a2dc-939e779de499 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 456,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:9915cf55-1418-4246-a2dc-939e779de499",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "4c1352a7210cb80e0ad51ff0c05b892efadd171465824c13b704fb0d500c6d8d"
     },
     {
       "action" : "independent-review-needed",
@@ -93818,34 +93006,6 @@
       "subject_kind" : "question",
       "subject_revision" : 3,
       "subject_sha256" : "1f692d660bf20f9778f99140041668005aaa04353bab669df5ae53fe7238e0c0"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:9c77b333-de91-4847-82d1-432a6759c7dc r3).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 467,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:9c77b333-de91-4847-82d1-432a6759c7dc",
-      "subject_kind" : "question",
-      "subject_revision" : 3,
-      "subject_sha256" : "76a1af90b682a028f8ca631de927092d9eb3bc81c4231340f751d182eb623842"
     },
     {
       "action" : "independent-review-needed",
@@ -95177,34 +94337,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:a63621bb-7594-42d7-b594-704fcc6ca1e2 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 499,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:a63621bb-7594-42d7-b594-704fcc6ca1e2",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "daa76cb5245e23bc2ebebee60548b90108f8f6bc50032f5271c4ef3ced813c2b"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:a6e06894-b561-48a2-b21a-5bcc54d76149 r2).",
@@ -95599,34 +94731,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:afecd769-4823-49d5-a519-1ba202128b9c r9).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 515,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:afecd769-4823-49d5-a519-1ba202128b9c",
-      "subject_kind" : "question",
-      "subject_revision" : 9,
-      "subject_sha256" : "4c958b6f53e0adc9166c23b38aa9cdfc3cef830c03f4d54c0ba2c78943158135"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:b0d03049-ab9e-457c-8517-011dca7b808b r2).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -95645,34 +94749,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "4fc9220d3bd4014d195c3e041bcffc5251107be04460c2b44fc1a0637885eaaa"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:b128b18a-c7a1-48a8-99fa-ac88884dc0e5 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 517,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:b128b18a-c7a1-48a8-99fa-ac88884dc0e5",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "3fc1f5b38bf156dfdae68db38b6d349a52a247ed8bf5950c400fea20a0a1f176"
     },
     {
       "action" : "independent-review-needed",
@@ -95941,34 +95017,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:b3c8c6bd-0e1e-40f9-90b7-764421a2654a r6).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 524,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:b3c8c6bd-0e1e-40f9-90b7-764421a2654a",
-      "subject_kind" : "question",
-      "subject_revision" : 6,
-      "subject_sha256" : "6581d85e311ac98bc3d47896d24b516d1a21d22f5ae40d09f1554bd85140a4bc"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:b3ef04be-14df-42ef-97d0-1e70aa7798b6 r2).",
@@ -95989,34 +95037,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "f0c902f2cb6c5633ef8c8e27c823ee604089a04546e2ba0c6918834ef7363fcc"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:b425e032-b16b-4a5a-8713-a0a94255d436 r4).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 526,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:b425e032-b16b-4a5a-8713-a0a94255d436",
-      "subject_kind" : "question",
-      "subject_revision" : 4,
-      "subject_sha256" : "d5ad15539ad175602b2305c32b80713221566fee57a8ad157a1f8565a16c3c3a"
     },
     {
       "action" : "independent-review-needed",
@@ -98058,34 +97078,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:c8da43d4-e5a9-463e-a98f-c4afd36db7c6 r5).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 581,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:c8da43d4-e5a9-463e-a98f-c4afd36db7c6",
-      "subject_kind" : "question",
-      "subject_revision" : 5,
-      "subject_sha256" : "36cccb81a88a80b710c8be51469bc2c6733f0c704103369fd9baad99dda3609f"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:c90d0313-6544-49b4-b693-db9931f217e7 r2).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -98196,34 +97188,6 @@
       "human_status" : "pending",
       "issue_kind" : "assessment-pending",
       "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:ca5dba38-5a71-4965-8a90-fa90c1ee1ae9 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 586,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:ca5dba38-5a71-4965-8a90-fa90c1ee1ae9",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "dcdf9c5607e653bae40ca5ba7d7bf1d50f7a93abe60d29aa4070757fcfd0e434"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "high",
       "quality_state" : "rejected",
       "reason" : "Quality audit (rejected): independent_semantic_assessment_missing (current binding lx:question:ca5ffe2c-7618-47cd-a106-afb44b614495 r4).",
@@ -98244,34 +97208,6 @@
       "subject_kind" : "question",
       "subject_revision" : 4,
       "subject_sha256" : "a168f195ef514542e83e98329c2addcfe007547c8ceb3bc75485575cec74f4de"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:ca7391b0-e011-409e-856a-86d7fc33d465 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 588,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:ca7391b0-e011-409e-856a-86d7fc33d465",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "660cc5057abd37da0c60bc89a50058719cedd2462bd772d956c9a6cc1e06c78b"
     },
     {
       "action" : "independent-review-needed",
@@ -98388,34 +97324,6 @@
       "subject_kind" : "question",
       "subject_revision" : 4,
       "subject_sha256" : "acc2c1804446fd2fad1a6288a0e1a7bb1f7acc138a531b63f874918847879861"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:cc009b68-552b-4550-992a-af994b1c7d97 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 592,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:cc009b68-552b-4550-992a-af994b1c7d97",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "841f64a84de303e30f861626f71613174185db512f56076889c59c126dd29042"
     },
     {
       "action" : "independent-review-needed",
@@ -98986,34 +97894,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:d2e48691-5eb9-4d04-9f10-f8ee05862b2b r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 613,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:d2e48691-5eb9-4d04-9f10-f8ee05862b2b",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "ffe852cb0de170c4574fbe2f8d9cf4fde5981ce56830e1fa0c7021dcbc9f1d8c"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:d32b7db8-1172-4744-9eac-7eeacca11b9d r5).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -99434,34 +98314,6 @@
       "missing_work" : "independent_semantic_assessment_missing",
       "priority" : "medium",
       "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:da532e6d-8034-4d73-a22f-5733409699e4 r3).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 629,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:da532e6d-8034-4d73-a22f-5733409699e4",
-      "subject_kind" : "question",
-      "subject_revision" : 3,
-      "subject_sha256" : "ea256bf5cef56659aeb7c4d9907c0ae99708dcdb2c665b04abf7146f4e162a80"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
       "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:db53a917-c7fd-49da-931c-18e4c94cc6ff r1).",
       "release_eligible" : false,
       "severity" : "minor",
@@ -99564,34 +98416,6 @@
       "subject_kind" : "question",
       "subject_revision" : 2,
       "subject_sha256" : "ecc5e22849df63031749ec37a64f042c0f0b95368b5d14c96da28aedaae02b8f"
-    },
-    {
-      "action" : "independent-review-needed",
-      "bucket" : "human",
-      "human_decision" : null,
-      "human_status" : "pending",
-      "issue_kind" : "assessment-pending",
-      "missing_work" : "independent_semantic_assessment_missing",
-      "priority" : "medium",
-      "quality_state" : "pending",
-      "reason" : "Quality audit (pending): independent_semantic_assessment_missing (current binding lx:question:dcb82b2b-7299-431d-9169-bb1bc5bf2282 r2).",
-      "release_eligible" : false,
-      "severity" : "minor",
-      "source_count" : 2,
-      "source_refs" : [
-        {
-          "line" : 634,
-          "source" : "../../../records/pilot-230/merged/pilot-230-question.jsonl"
-        },
-        {
-          "detail" : "quality-audit-item",
-          "source" : "../../../reports/question-quality-current.json"
-        }
-      ],
-      "subject_id" : "lx:question:dcb82b2b-7299-431d-9169-bb1bc5bf2282",
-      "subject_kind" : "question",
-      "subject_revision" : 2,
-      "subject_sha256" : "e6f351a669936f70f16586588fbe7be721beb0ad07547011f6a0ff7484c9c53b"
     },
     {
       "action" : "independent-review-needed",
@@ -281138,8 +279962,8 @@
   "policy" : {
     "candidate_questions" : 716,
     "dataset_match" : true,
-    "needs_review" : 716,
-    "pending_questions" : 292,
+    "needs_review" : 674,
+    "pending_questions" : 241,
     "policy_checked" : true,
     "policy_fresh" : true,
     "policy_path" : "../../../reports/question-quality-current.json",
@@ -281152,20 +279976,20 @@
   "release_eligible" : false,
   "summary" : {
     "by_action" : {
-      "author-revision-needed" : 418,
+      "author-revision-needed" : 427,
       "excluded-from-supply" : 4,
-      "independent-review-needed" : 1619,
+      "independent-review-needed" : 1568,
       "machine-fix" : 1590,
       "monitor-context" : 5087
     },
     "by_bucket" : {
       "historical" : 5087,
-      "human" : 1129,
-      "machine" : 2502
+      "human" : 1078,
+      "machine" : 2511
     },
     "by_kind" : {
-      "assessment-pending" : 717,
-      "author-revision-needed" : 418,
+      "assessment-pending" : 666,
+      "author-revision-needed" : 427,
       "historical-disagreement" : 923,
       "historical-fixed-error" : 410,
       "historical-unresolved-stale" : 3754,
@@ -281176,11 +280000,11 @@
       "unresolved-provenance" : 1590
     },
     "by_priority" : {
-      "high" : 7063,
+      "high" : 7072,
       "low" : 1337,
-      "medium" : 318
+      "medium" : 267
     },
-    "issue_count" : 8718,
+    "issue_count" : 8676,
     "subject_count" : 4370
   }
 }
