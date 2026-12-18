@@ -34,6 +34,24 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat]), expected)
     }
 
+    func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {
+        let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
+        let kept = [ExamItem(term: "take", wordID: "ride"), ExamItem(term: "took", wordID: nil),
+                    ExamItem(term: "unknown", wordID: nil)]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+    }
+
+    func testAddingUniqueAliasLeavesAmbiguousHeadwordUnresolved() {
+        let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
+                              meaning: "拿", example: "", translation: "")
+        let scope = ExamScope(catalog: Catalog(words: [word, other], version: "new"))
+        let take = ExamItem(term: "take", wordID: nil)
+        let unknown = ExamItem(term: "unknown", wordID: nil)
+        let kept = [take, ExamItem(term: "took", wordID: nil), unknown]
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept),
+                       [take, ExamItem(term: "take", wordID: "ride"), unknown])
+    }
+
     func testEditedExamAndSharedEnrollmentSurviveDeadlineAndRemoval() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
