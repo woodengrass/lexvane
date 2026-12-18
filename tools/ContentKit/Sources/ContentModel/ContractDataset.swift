@@ -1,5 +1,20 @@
 import Foundation
 
+package struct RecordOverlay {
+    private var revisions: [String: Set<Int>] = [:]
+    package private(set) var latest: [String: ContractRecord] = [:]
+
+    package init() {}
+
+    package mutating func insert(_ record: ContractRecord) -> Bool {
+        let key = "\(record.document.kind.rawValue)|\(record.recordId)"
+        let revision = record.document.revision
+        guard revisions[key, default: []].insert(revision).inserted else { return false }
+        if revision > (latest[key]?.document.revision ?? 0) { latest[key] = record }
+        return true
+    }
+}
+
 public struct ContractValidationReport: Encodable {
     public let valid: Bool
     public let stage: String

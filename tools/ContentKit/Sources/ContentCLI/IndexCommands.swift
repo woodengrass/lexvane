@@ -32,7 +32,7 @@ enum IndexBuild {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "jsonl" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !files.isEmpty else { throw IndexFailure(reason: "empty_dataset") }
-        var overlay: [String: ContractRecord] = [:]
+        var overlay = RecordOverlay()
         for file in files {
             let bytes = try Data(contentsOf: file)
             guard let text = String(data: bytes, encoding: .utf8),
@@ -44,19 +44,13 @@ enum IndexBuild {
                 do { record = try ContractJSON.decode(Data(line.utf8)) } catch {
                     throw IndexFailure(reason: "invalid_record:\(file.lastPathComponent):\(error)")
                 }
-                let key = "\(record.document.kind.rawValue)|\(record.recordId)"
-                if let prior = overlay[key] {
-                    guard record.document.revision != prior.document.revision else {
-                        throw IndexFailure(reason: "duplicate_record:\(record.recordId)")
-                    }
-                    if record.document.revision > prior.document.revision { overlay[key] = record }
-                } else {
-                    overlay[key] = record
+                guard overlay.insert(record) else {
+                    throw IndexFailure(reason: "duplicate_record:\(record.recordId)")
                 }
             }
         }
-        guard !overlay.isEmpty else { throw IndexFailure(reason: "empty_dataset") }
-        return (files, Array(overlay.values))
+        guard !overlay.latest.isEmpty else { throw IndexFailure(reason: "empty_dataset") }
+        return (files, Array(overlay.latest.values))
     }
 }
 
