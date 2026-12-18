@@ -53,6 +53,23 @@ final class VocabularyCommandsTests: XCTestCase {
         blocked()
     }
 
+    func testSampleReceiptsCannotOmitRiskOrReuseStaleOrIncorrectBlindAnswers() throws {
+        try VocabularyFixture.records(root, auditChange: { $0["riskReviews"] = [] })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root))
+        try VocabularyFixture.records(root, auditChange: { $0["inputsSHA256"] = String(repeating: "0", count: 64) })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root))
+        try VocabularyFixture.records(root, auditChange: { $0["blindSolves"] = [] })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root))
+        try VocabularyFixture.records(root, auditChange: { audit in
+            var answers = audit["blindSolves"] as! [[String: Any]]
+            answers[0]["selectedIndex"] = 0
+            audit["blindSolves"] = answers
+        })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root))
+        try VocabularyFixture.records(root, auditChange: { $0["kind"] = "human" })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root))
+    }
+
     func testRelabeledAncestorOperationInvalidatesTheReviewedPack() throws {
         XCTAssertEqual(CKCLI.run(build), 0)
         try VocabularyFixture.registry(root, denied: ("BASE", .extract, .rejected), ancestor: .reference)

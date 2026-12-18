@@ -97,7 +97,8 @@ enum VocabularyFixture {
 
     static func records(_ root: URL, status: String = "approved", revision: Int = 1,
                         extra: [String: Any] = [:], version: String = "local-1.12", variant: Variant = .standard,
-                        reviewerModel: String = "human") throws {
+                        reviewerModel: String = "simulated-human",
+                        auditChange: (inout [String: Any]) -> Void = { _ in }) throws {
         try release(root, version: version, count: variant.count)
         let versions = try SourceRegistry.validate(at: root.appendingPathComponent("sources/registry.jsonl")).sourceVersions
         let sources = try SourceRegistry.read(at: root.appendingPathComponent("sources/registry.jsonl"))
@@ -110,6 +111,7 @@ enum VocabularyFixture {
         let ledger = root.appendingPathComponent("ids/ledger.jsonl")
         let releaseHash = try CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("vocabulary/release.json"))
         var documents = Data(), lessons = Data(), reviews = Data()
+        var bindings: [Int: [String: String]] = [:]
         var registrations: [IdentityRegistration] = []
         func document(_ kind: String, _ id: String, _ payload: [String: Any]) throws -> ContractRecord {
             try ContractJSON.seal(json(["schema": "lexvane.content.v1", "kind": kind, "record_id": id,
@@ -154,22 +156,50 @@ enum VocabularyFixture {
                 }
                 let data = try json(lesson.merging(extra) { _, new in new })
                 lessons.append(data); lessons.append(10)
-                var binding = ["entry": word.contentSha256, "sense": topic.contentSha256, "ancestry": ancestry,
-                               "lesson": CKHash.sha256Hex(of: data), receipt: CKHash.sha256Hex(of: Data(evidence.utf8))]
-                var checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
-                if i <= 2 {
-                    checks.append(i == 1 ? "high-risk" : "random-sample")
-                    binding["release"] = releaseHash
-                }
-                let review = try document("review", "review/\(i)", [
-                    "subject_id": sense(i), "subject_kind": "sense", "subject_revision": revision,
-                    "subject_content_sha256": topic.contentSha256, "reviewer_session": "local-reviewer",
-                    "reviewer_model": reviewerModel, "verdict": "passed", "findings": [], "receipt_refs": [receipt],
-                    "prompt_hash": CKHash.sha256Hex(of: Data("simulated-checklist".utf8)),
-                    "input_hash": CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(binding).utf8)),
-                    "checklist": checks.map { ["item": $0, "result": "passed", "reason": "已逐項比對", "source_evidence": ["AUTH"]] }])
-                reviews.append(try ContractJSON.line(review))
+                bindings[i] = ["entry": word.contentSha256, "sense": topic.contentSha256,
+                               "ancestry": ancestry, "lesson": CKHash.sha256Hex(of: data)]
             }
+        }
+        let auditRef = "vocabulary/audit.json"
+        var inputs = ["release": releaseHash]
+        for (i, binding) in bindings {
+            inputs[sense(i)] = CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(binding).utf8))
+        }
+        let solves: [[String: Any]] = try ["englishToChinese", "chineseToEnglish"].map { direction in
+            let ids = [3, 2, 4, 5]
+            let forward = direction == "englishToChinese"
+            let display = [forward ? terms[1] : meanings[1]] + ids.map { (forward ? meanings : terms)[$0 - 1] }
+            return ["senseID": sense(2), "reviewerSession": "local-reviewer", "direction": direction,
+                    "optionIDs": ids.map(sense), "selectedIndex": 1, "verdict": "passed",
+                    "blindInputSHA256": try CKHash.sha256Hex(of: encoder.encode(display))]
+        }
+        var audit: [String: Any] = [
+            "kind": "simulation", "sampleSeed": 7, "blindSolves": solves,
+            "inputsSHA256": CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(inputs).utf8)),
+            "riskReviews": [["senseID": sense(1), "reviewerSession": "local-reviewer", "verdict": "passed",
+                             "reason": "模擬覆核多義與搭配"]]]
+        auditChange(&audit)
+        let auditData = try json(audit)
+        try auditData.write(to: root.appendingPathComponent(auditRef))
+        for i in bindings.keys.sorted() {
+            var binding = bindings[i]!
+            binding[receipt] = CKHash.sha256Hex(of: Data(evidence.utf8))
+            var checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
+            var receipts = [receipt]
+            if i <= 2 {
+                checks.append(i == 1 ? "high-risk" : "random-sample")
+                binding["release"] = releaseHash
+                binding[auditRef] = CKHash.sha256Hex(of: auditData)
+                receipts.append(auditRef)
+            }
+            let review = try document("review", "review/\(i)", [
+                "subject_id": sense(i), "subject_kind": "sense", "subject_revision": revision,
+                "subject_content_sha256": binding["sense"]!, "reviewer_session": "local-reviewer",
+                "reviewer_model": reviewerModel, "verdict": "passed", "findings": [], "receipt_refs": receipts,
+                "prompt_hash": CKHash.sha256Hex(of: Data("simulated-checklist".utf8)),
+                "input_hash": CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(binding).utf8)),
+                "checklist": checks.map { ["item": $0, "result": "passed", "reason": "已逐項比對", "source_evidence": ["AUTH"]] }])
+            reviews.append(try ContractJSON.line(review))
         }
         if !FileManager.default.fileExists(atPath: ledger.path) {
             let old = try document("sense", sense(8), [
