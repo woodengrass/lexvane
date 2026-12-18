@@ -8,6 +8,24 @@
 /* Begin PBXBuildFile section */
 		A00000000000000000000066 = {isa = PBXBuildFile; fileRef = A00000000000000000000067 /* DailyPlan.swift */; };
 		A00000000000000000000068 = {isa = PBXBuildFile; fileRef = A00000000000000000000069 /* DailyPlanTests.swift */; };
+		A00000000000000000000070 = {isa = PBXBuildFile; fileRef = A00000000000000000000071 /* Memory.swift */; };
+		A00000000000000000000072 = {isa = PBXBuildFile; fileRef = A00000000000000000000073 /* Personalization.swift */; };
+		A00000000000000000000074 = {isa = PBXBuildFile; fileRef = A00000000000000000000075 /* Duration.swift */; };
+		A00000000000000000000076 = {isa = PBXBuildFile; fileRef = A00000000000000000000077 /* Planning.swift */; };
+		A00000000000000000000078 = {isa = PBXBuildFile; fileRef = A00000000000000000000079 /* Exams.swift */; };
+		A0000000000000000000007A = {isa = PBXBuildFile; fileRef = A0000000000000000000007B /* ExamView.swift */; };
+		A0000000000000000000007C = {isa = PBXBuildFile; fileRef = A0000000000000000000007D /* Forecast.swift */; };
+		A0000000000000000000007E = {isa = PBXBuildFile; fileRef = A0000000000000000000007F /* Insights.swift */; };
+		A00000000000000000000080 = {isa = PBXBuildFile; fileRef = A00000000000000000000081 /* SessionTests.swift */; };
+		A00000000000000000000082 = {isa = PBXBuildFile; fileRef = A00000000000000000000083 /* MemoryTests.swift */; };
+		A00000000000000000000084 = {isa = PBXBuildFile; fileRef = A00000000000000000000085 /* PersonalizationTests.swift */; };
+		A00000000000000000000086 = {isa = PBXBuildFile; fileRef = A00000000000000000000087 /* DurationTests.swift */; };
+		A00000000000000000000088 = {isa = PBXBuildFile; fileRef = A00000000000000000000089 /* PlanningTests.swift */; };
+		A0000000000000000000008A = {isa = PBXBuildFile; fileRef = A0000000000000000000008B /* ExamTests.swift */; };
+		A0000000000000000000008C = {isa = PBXBuildFile; fileRef = A0000000000000000000008D /* InsightsTests.swift */; };
+		A0000000000000000000008E = {isa = PBXBuildFile; fileRef = A0000000000000000000008F /* SimulationTests.swift */; };
+		A00000000000000000000090 = {isa = PBXBuildFile; fileRef = A00000000000000000000091 /* Simulation.swift */; };
+		A00000000000000000000092 = {isa = PBXBuildFile; fileRef = A00000000000000000000093 /* FSRS-LICENSE.txt */; };
 		A00000000000000000000060 = {isa = PBXBuildFile; fileRef = A00000000000000000000061 /* Exercise.swift */; };
 		A00000000000000000000062 = {isa = PBXBuildFile; fileRef = A00000000000000000000063 /* ExerciseView.swift */; };
 		A00000000000000000000064 = {isa = PBXBuildFile; fileRef = A00000000000000000000065 /* policy-v1.json */; };
@@ -34,6 +52,24 @@
 /* Begin PBXFileReference section */
 		A00000000000000000000067 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyPlan.swift; sourceTree = "<group>"; };
 		A00000000000000000000069 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyPlanTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000071 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Memory.swift; sourceTree = "<group>"; };
+		A00000000000000000000073 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Personalization.swift; sourceTree = "<group>"; };
+		A00000000000000000000075 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Duration.swift; sourceTree = "<group>"; };
+		A00000000000000000000077 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Planning.swift; sourceTree = "<group>"; };
+		A00000000000000000000079 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Exams.swift; sourceTree = "<group>"; };
+		A0000000000000000000007B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExamView.swift; sourceTree = "<group>"; };
+		A0000000000000000000007D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Forecast.swift; sourceTree = "<group>"; };
+		A0000000000000000000007F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Insights.swift; sourceTree = "<group>"; };
+		A00000000000000000000081 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000083 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000085 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalizationTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000087 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DurationTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000089 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanningTests.swift; sourceTree = "<group>"; };
+		A0000000000000000000008B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExamTests.swift; sourceTree = "<group>"; };
+		A0000000000000000000008D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsTests.swift; sourceTree = "<group>"; };
+		A0000000000000000000008F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimulationTests.swift; sourceTree = "<group>"; };
+		A00000000000000000000091 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Simulation.swift; sourceTree = "<group>"; };
+		A00000000000000000000093 = {isa = PBXFileReference; lastKnownFileType = text; path = FSRS-LICENSE.txt; sourceTree = "<group>"; };
 		A00000000000000000000061 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Exercise.swift; sourceTree = "<group>"; };
 		A00000000000000000000063 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExerciseView.swift; sourceTree = "<group>"; };
 		A00000000000000000000065 = {isa = PBXFileReference; lastKnownFileType = text.json; path = planning/v1/contracts/policy-v1.json; sourceTree = SOURCE_ROOT; };
@@ -57,11 +93,11 @@
 /* Begin PBXGroup section */
 		A0000000000000000000000A = {
 			isa = PBXGroup;
-			children = (A0000000000000000000000B, A0000000000000000000000C, A0000000000000000000000D, A00000000000000000000065);
+			children = (A0000000000000000000000B, A0000000000000000000000C, A0000000000000000000000D, A00000000000000000000065, A00000000000000000000093);
 			sourceTree = "<group>";
 		};
-		A0000000000000000000000B = {isa = PBXGroup; children = (A00000000000000000000003, A00000000000000000000041, A00000000000000000000051, A00000000000000000000053, A00000000000000000000055, A00000000000000000000057, A00000000000000000000059, A00000000000000000000061, A00000000000000000000063, A00000000000000000000067); path = Lexvane; sourceTree = "<group>"; };
-		A0000000000000000000000C = {isa = PBXGroup; children = (A00000000000000000000004, A00000000000000000000069); path = LexvaneTests; sourceTree = "<group>"; };
+		A0000000000000000000000B = {isa = PBXGroup; children = (A00000000000000000000003, A00000000000000000000041, A00000000000000000000051, A00000000000000000000053, A00000000000000000000055, A00000000000000000000057, A00000000000000000000059, A00000000000000000000061, A00000000000000000000063, A00000000000000000000067, A00000000000000000000071, A00000000000000000000073, A00000000000000000000075, A00000000000000000000077, A00000000000000000000079, A0000000000000000000007B, A0000000000000000000007D, A0000000000000000000007F); path = Lexvane; sourceTree = "<group>"; };
+		A0000000000000000000000C = {isa = PBXGroup; children = (A00000000000000000000004, A00000000000000000000069, A00000000000000000000081, A00000000000000000000083, A00000000000000000000085, A00000000000000000000087, A00000000000000000000089, A0000000000000000000008B, A0000000000000000000008D, A0000000000000000000008F, A00000000000000000000091); path = LexvaneTests; sourceTree = "<group>"; };
 		A0000000000000000000000D = {isa = PBXGroup; children = (A00000000000000000000006, A00000000000000000000007); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -116,13 +152,13 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A00000000000000000000015 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000064); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000015 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000064, A00000000000000000000092); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A00000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001, A00000000000000000000040, A00000000000000000000050, A00000000000000000000052, A00000000000000000000054, A00000000000000000000056, A00000000000000000000058, A00000000000000000000060, A00000000000000000000062, A00000000000000000000066); runOnlyForDeploymentPostprocessing = 0; };
-		A00000000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000002, A00000000000000000000068); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001, A00000000000000000000040, A00000000000000000000050, A00000000000000000000052, A00000000000000000000054, A00000000000000000000056, A00000000000000000000058, A00000000000000000000060, A00000000000000000000062, A00000000000000000000066, A00000000000000000000070, A00000000000000000000072, A00000000000000000000074, A00000000000000000000076, A00000000000000000000078, A0000000000000000000007A, A0000000000000000000007C, A0000000000000000000007E); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000002, A00000000000000000000068, A00000000000000000000080, A00000000000000000000082, A00000000000000000000084, A00000000000000000000086, A00000000000000000000088, A0000000000000000000008A, A0000000000000000000008C, A0000000000000000000008E, A00000000000000000000090); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */

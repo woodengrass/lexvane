@@ -1,6 +1,10 @@
 import SwiftUI
 
-enum PracticeMode: Hashable { case today, extra }
+enum PracticeMode: Hashable { case today, extra(Date) }
+
+private extension StudySession {
+    var regularCompleted: Int { todayCompleted - todayExtraCompleted }
+}
 
 struct PracticeView: View {
     let session: StudySession
@@ -12,20 +16,20 @@ struct PracticeView: View {
         NavigationStack(path: $path) {
             List {
                 Section {
-                    Stepper("每天 \(session.dailyMinutes) 分鐘", value: Binding(
-                        get: { session.dailyMinutes },
+                    Stepper("平常每天 \(session.normalMinutes) 分鐘", value: Binding(
+                        get: { session.normalMinutes },
                         set: { minutes in
                             do { try session.setDailyMinutes(minutes) } catch { failed = true }
                         }
                     ), in: 1...60)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("今日預計 \(session.todayTarget) 題，已完成 \(session.todayCompleted) 題")
-                            .font(.subheadline.monospacedDigit())
-                        ProgressView(value: Double(min(session.todayCompleted, session.todayTarget)),
-                                     total: Double(session.todayTarget))
-                            .accessibilityHidden(true)
-                        if finished { Label("已完成今天的安排", systemImage: "checkmark.circle") }
+                    Stepper("只改今天 \(session.dailyMinutes) 分鐘", value: Binding(
+                        get: { session.dailyMinutes },
+                        set: { setToday($0) }
+                    ), in: 1...60)
+                    if session.todayMinutes != nil {
+                        Button("今天恢復平常時間") { setToday(nil) }
                     }
+                    if !session.enrolledWords.isEmpty { progress }
                 }
                 if session.enrolledWords.isEmpty {
                     ContentUnavailableView("還沒有學習單字",
@@ -36,10 +40,10 @@ struct PracticeView: View {
                     Section {
                         Button {
                             do {
-                                let optedIn = finished
-                                try session.prepareNext(extraPractice: optedIn)
-                                guard !finished || optedIn else { return }
-                                path = [finished ? .extra : .today]
+                                let extraDay = pendingExtraDay ?? (finished ? studyDay : nil)
+                                try session.prepareNext(extraPractice: extraDay == studyDay)
+                                guard !finished || extraDay != nil else { return }
+                                path = [extraDay.map(PracticeMode.extra) ?? .today]
                             } catch { failed = true }
                         } label: {
                             Label(action, systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -49,8 +53,20 @@ struct PracticeView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     }
+                    UnderuseSection(session: session)
                     Section("已加入") {
-                        ForEach(session.enrolledWords) { WordLabel(entry: $0) }
+                        ForEach(session.enrolledWords) { entry in
+                            NavigationLink {
+                                List {
+                                    WordLabel(entry: entry)
+                                    WordMasteryView(session: session, entry: entry)
+                                }
+                                .navigationTitle("學習進度")
+                                .navigationBarTitleDisplayMode(.inline)
+                            } label: {
+                                WordLabel(entry: entry)
+                            }
+                        }
                     }
                 }
             }
@@ -66,13 +82,46 @@ struct PracticeView: View {
         }
     }
 
+    private func setToday(_ minutes: Int?) {
+        do { try session.setTodayMinutes(minutes) } catch { failed = true }
+    }
+
+    private var progress: some View {
+        let target = session.todayTarget
+        let completed = session.regularCompleted
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("今日預計 \(target) 題，已完成 \(completed) 題")
+                .font(.subheadline.monospacedDigit())
+            if session.todayExtraCompleted > 0 {
+                Text("另已加練 \(session.todayExtraCompleted) 題")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if target > 0 {
+                ProgressView(value: Double(min(completed, target)), total: Double(target))
+                    .accessibilityHidden(true)
+                if finished { Label("已完成今天的安排", systemImage: "checkmark.circle") }
+            } else if finished {
+                Text("今天沒有安排題目，可自行加練。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var studyDay: Date { session.plan.day(containing: session.now()) }
+    private var pendingExtraDay: Date? {
+        guard let shown = session.presentation, shown.extra == true else { return nil }
+        return shown.day ?? session.plan.day(containing: shown.date)
+    }
+
     private var finished: Bool {
         session.presentation == nil && session.todayFinished
     }
 
     private var action: String {
-        if finished { return "繼續加練" }
-        return session.todayCompleted > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
+        if finished || pendingExtraDay != nil { return "繼續加練" }
+        return session.regularCompleted > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
     }
 }
 
@@ -87,11 +136,16 @@ private struct QuizView: View {
     @State private var pauseID: UUID?
     @State private var report: Report?
     @State private var failed = false
-    @State private var extraPractice = false
+    @State private var optedInDay: Date?
     @State private var needsRetry = false
 
-    private var isExtra: Bool { mode == .extra || extraPractice }
-    private var number: Int { session.todayCompleted + 1 }
+    private var studyDay: Date { session.plan.day(containing: session.now()) }
+    private var extraDay: Date? {
+        if case .extra(let day) = mode { return day }
+        return optedInDay
+    }
+    private var isExtra: Bool { extraDay != nil }
+    private var number: Int { (isExtra ? session.todayExtraCompleted : session.regularCompleted) + 1 }
     private var showTotal: Bool { !isExtra && number <= session.todayTarget }
     private var finished: Bool { !isExtra && session.presentation == nil && session.todayFinished }
 
@@ -119,9 +173,10 @@ private struct QuizView: View {
                         .accessibilityHidden(true)
                 }
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
-                             cardDetail: session.cardDetail,
+                             cardDetail: session.cardDetail, phase: session.phase, studying: studying,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
+                             cardPhase: { phase in save { try session.cardPhase(phase, for: shown.id) } },
                              rate: { familiar in
                                  save {
                                      try session.rate(familiar, for: shown.id, extraPractice: isExtra)
@@ -129,12 +184,12 @@ private struct QuizView: View {
                                  }
                              },
                              advance: { advance(shown.id) },
-                             delay: .seconds(shown.delaySeconds))
+                             delay: .seconds(max(0, Double(shown.delaySeconds) - session.waitedSeconds)))
                 .id(shown.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if session.feedback?.correct == true && automaticAdvance == nil {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let last = !isExtra && (number >= session.todayTarget || session.todayFinished)
+                        let last = isExtra ? extraDay != studyDay : (number >= session.todayTarget || session.todayFinished)
                         Button(last ? "完成練習" : "下一題") { advance(shown.id) }
                     }
                     .buttonStyle(.borderedProminent)
@@ -145,13 +200,13 @@ private struct QuizView: View {
                 ContentUnavailableView {
                     Label("已完成今天的安排", systemImage: "checkmark.circle")
                 } description: {
-                    Text("今日已完成 \(session.todayCompleted) 題。單字卡不計分。")
+                    Text("今日已完成 \(session.regularCompleted) 題。單字卡不計分。")
                 } actions: {
                     Button("完成") { dismiss() }
                     .buttonStyle(.borderedProminent)
                     Button("繼續加練") {
                         save {
-                            extraPractice = true
+                            optedInDay = studyDay
                             try prepareQuestion()
                         }
                     }
@@ -174,10 +229,11 @@ private struct QuizView: View {
             if session.presentation != nil {
                 ToolbarItem(placement: .principal) {
                     let prefix = session.isRetry ? "再練一次 · " : ""
-                    Text(prefix + (showTotal ? "\(number) / \(session.todayTarget)" : "加練 · 第 \(number) 題"))
+                    let title = isExtra ? "加練 · 第 \(number) 題" : "今日第 \(number) 題"
+                    Text(prefix + (showTotal ? "\(number) / \(session.todayTarget)" : title))
                         .font(.headline.monospacedDigit())
                         .accessibilityLabel(prefix + (showTotal ? "今日第 \(number) 題，共 \(session.todayTarget) 題"
-                                                                : "加練，今日第 \(number) 題"))
+                                                                : title))
                 }
             }
             if session.presentation != nil || previous != nil {
@@ -195,6 +251,11 @@ private struct QuizView: View {
             Button("取消", role: .cancel) {}
         } message: { _ in
             Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
+        }
+        .onAppear {
+            if studying, session.feedback?.correct == true, !voiceOver {
+                automaticAdvance = session.presentation?.id
+            }
         }
         .onChange(of: studying, initial: true) {
             save {
@@ -282,7 +343,16 @@ private struct QuizView: View {
     }
 
     private func prepareQuestion() throws {
-        try session.prepareNext(extraPractice: isExtra)
+        if let extraDay, extraDay != studyDay {
+            try session.prepareToday()
+            if session.presentation == nil {
+                try session.stopActivity()
+                dismiss()
+                return
+            }
+        } else {
+            try session.prepareNext(extraPractice: isExtra)
+        }
         guard studying, !finished else {
             try session.stopActivity()
             return

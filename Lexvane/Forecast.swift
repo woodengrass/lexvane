@@ -1,0 +1,195 @@
+import Foundation
+
+/// Snapshot on the UI thread; the worker never reads or writes a live session.
+struct ExamForecast: Sendable {
+    struct Scenario: Sendable {
+        let title: String
+        let seconds: Double
+        let progress: ExamProgress
+        let truncated: Bool
+
+        var dailyTime: String {
+            let (minutes, remainder) = Int(seconds.rounded()).quotientAndRemainder(dividingBy: 60)
+            if minutes == 0 { return "\(remainder) 秒" }
+            if remainder == 0 { return "\(minutes) 分鐘" }
+            return "\(minutes) 分鐘 \(remainder) 秒"
+        }
+    }
+
+    private let start: Date
+    private let exam: StudyExam
+    private let exams: [StudyExam]
+    private let words: [StudyWord]
+    private let catalog: Catalog
+    private let policy: PracticePolicy
+    private let plan: DailyPlan
+    private let memory: MemoryModel
+    private let durations: DurationModel
+    private let step: Int
+    private let lastStep: [String: Int]
+    private let paused: Set<Exercise.QuestionID>
+    private let diagnostics: Set<String>
+    private let today: Double
+    private let spent: Double
+    private let remainingCount: Int
+    private let normal: Double
+    private let recent: Double?
+
+    init(session: StudySession, exam: StudyExam) {
+        start = session.now()
+        self.exam = exam
+        exams = session.exams
+        words = session.enrolledWords
+        catalog = session.catalog
+        policy = session.policy
+        plan = session.plan
+        memory = session.memory
+        durations = session.durations
+        step = session.step
+        lastStep = session.lastRegularStep
+        paused = session.paused
+        diagnostics = session.diagnosticIDs
+        today = Double(session.dailyMinutes) * 60
+        spent = session.spentSeconds
+        remainingCount = session.todayFinished ? 0 : session.todayTarget - session.todayCompleted + session.todayExtraCompleted
+        normal = Double(session.normalMinutes) * 60
+        recent = session.recentDailySeconds
+    }
+
+    func run() async throws -> [Scenario] {
+        let worker = Task.detached(priority: .utility) { try simulate() }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    func simulate() throws -> [Scenario] {
+        try Task.checkCancellation()
+        let entries = Dictionary(uniqueKeysWithValues: words.map { ($0.id, $0) })
+        // StudySession stores exams in deadline order. A later exam can take over mid-session.
+        var deadlines: [String: [Date]] = [:]
+        for exam in exams where exam.isActive(at: start) {
+            for item in exam.items {
+                try Task.checkCancellation()
+                if let id = item.wordID { deadlines[id, default: []].append(exam.deadline) }
+            }
+        }
+        let planner = LearningPlanner()
+        let pace = min(normal, recent ?? normal * 0.5)
+        let scenarios = [("平常設定", normal, 1.0),
+                         (recent == nil ? "假設只用一半時間" : "近期投入（以設定為限）", pace, 1.0),
+                         ("保守估計", pace * 0.5, 1.25)]
+        return try scenarios.map { title, seconds, slowdown in
+            var model = memory
+            model.simulation = true
+            var last = lastStep
+            var index = step
+            var date = start
+            var day = plan.day(containing: date)
+            let offset = min(start.timeIntervalSince(day), 14 * 3600)
+            var seed: UInt64 = 42
+            var diagnostic = diagnostics
+            var recentWords: [String] = []
+            for number in 0..<90 {
+                guard date < exam.deadline, !words.isEmpty else { break }
+                try Task.checkCancellation()
+                let nextDay = plan.day(containing: day.addingTimeInterval(26 * 3600))
+                let allowance = number == 0 ? today * (seconds / normal) - spent : seconds
+                var budget = min(allowance, min(exam.deadline, nextDay).timeIntervalSince(date))
+                var quota = number == 0 ? remainingCount : Int.max
+                var continuing = false
+                func question(_ word: StudyWord, step: Int) -> Exercise {
+                    planner.exercise(entry: word, catalog: catalog, step: step, policy: policy,
+                                     paused: paused, memory: model, at: date, diagnostic: diagnostic.contains(word.id))
+                }
+                while budget > 0 && quota > 0 {
+                    var costs: [String: Double] = [:]
+                    for (position, word) in words.enumerated() {
+                        try Task.checkCancellation()
+                        costs[word.id] = cost(question(word, step: index + position), first: last[word.id] == nil)
+                    }
+                    let decisions = planner.decisions(words: words, memory: model, exams: exams, diagnostics: diagnostic,
+                                                      seen: last.mapValues { index - $0 }, at: date, budget: budget, costs: costs)
+                    let load = decisions.first?.load ?? 0
+                    var order = decisions.map(\.id)
+                    if continuing { plan.spaceReviews(&order, priority: [], recentWords: recentWords) }
+                    continuing = true
+                    if quota == Int.max {
+                        // Freeze the day's planned mix before simulating any responses, as in StudySession.
+                        quota = 0
+                        var remaining = budget
+                        while !order.isEmpty {
+                            try Task.checkCancellation()
+                            let id = order[quota % order.count]
+                            guard let word = entries[id] else { break }
+                            let activity = question(word, step: index + quota)
+                            let estimate = cost(activity, first: quota < order.count && last[id] == nil)
+                            guard plan.canBegin(remainingSeconds: remaining, estimatedSeconds: estimate) else { break }
+                            remaining -= estimate
+                            quota += 1
+                        }
+                    }
+                    let before = index
+                    for id in order {
+                        try Task.checkCancellation()
+                        guard quota > 0, let entry = entries[id] else { break }
+                        let activity = question(entry, step: index)
+                        let duration = cost(activity, first: last[id] == nil) * slowdown
+                        guard plan.canBegin(remainingSeconds: budget, estimatedSeconds: duration) else {
+                            budget = 0
+                            break
+                        }
+                        let presentedAt = date
+                        date.addTimeInterval(duration)
+                        budget -= duration
+                        quota -= 1
+                        index += 1
+                        last[id] = index
+                        diagnostic.remove(id)
+                        recentWords.removeAll { $0 == id }
+                        recentWords.append(id)
+                        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
+                        if activity.mode == .card {
+                            model.expose(id, at: date)
+                        } else {
+                            // Fixed draws keep scenario differences reproducible. Untested choices start at chance.
+                            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                            let draw = Double(seed >> 11) / 9_007_199_254_740_992
+                            let status = model.status(id, direction: activity.direction, at: presentedAt)
+                            let probability = status.probability ?? 1 / Double(activity.options.count)
+                            let daysLeft = deadlines[id]?.first(where: { $0 > presentedAt }).map {
+                                Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
+                            }
+                            model.review(id, direction: activity.direction, correct: draw < probability,
+                                         at: date, day: day, eligible: true, daysLeft: daysLeft,
+                                         presentedAt: presentedAt, load: load)
+                        }
+                    }
+                    if before == index { break }
+                }
+                day = nextDay
+                date = day.addingTimeInterval(offset)
+            }
+            return Scenario(title: title, seconds: seconds,
+                            progress: exam.progress(memory: model, at: min(date, exam.deadline),
+                                                    availableIDs: Set(entries.keys)),
+                            truncated: date < exam.deadline && !words.isEmpty)
+        }
+    }
+
+    private func cost(_ exercise: Exercise, first: Bool) -> Double {
+        var detail = CardDetail.standard
+        if first, exercise.mode == .card {
+            let word = exercise.entry
+            switch word.firstUsage {
+            case .example: detail = .usage(english: word.example, translation: word.translation)
+            case .phrase(let phrase, let translation): detail = .usage(english: phrase, translation: translation)
+            case nil: break
+            }
+        }
+        return durations.predict(exercise, first: first, detail: detail, delay: policy.choiceDelaySeconds,
+                                 feedbackMS: policy.correctFeedbackMilliseconds).seconds
+    }
+}

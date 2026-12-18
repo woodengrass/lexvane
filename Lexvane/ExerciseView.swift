@@ -5,17 +5,17 @@ struct ExerciseView: View {
     let revealed: Bool
     let feedback: PracticeAnswer?
     let cardDetail: CardDetail
+    let phase: StudyPhase?
+    let studying: Bool
     let select: (String) -> Void
     let reveal: (Bool) -> Void
+    let cardPhase: (StudyPhase) -> Void
     let rate: (Bool) -> Void
     let advance: () -> Void
     let delay: Duration
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .largeTitle) private var promptSize: CGFloat = 46
-    @State private var returnedToFront = false
-    @State private var elapsed: Duration = .zero
 
     var body: some View {
         Group {
@@ -42,9 +42,10 @@ struct ExerciseView: View {
         .multilineTextAlignment(.center)
     }
 
+    private var back: Bool { phase == .reading || phase == .example }
+
     private var flashcard: some View {
-        let back = revealed && !returnedToFront
-        return VStack(spacing: 16) {
+        VStack(spacing: 16) {
             TurningCard(angle: back ? 180 : 0) { showingBack in
                 GeometryReader { card in
                     ScrollView {
@@ -96,7 +97,7 @@ struct ExerciseView: View {
 
     private func flip() {
         if revealed {
-            returnedToFront.toggle()
+            cardPhase(back ? .recall : .reading)
         } else {
             reveal(true)
         }
@@ -119,7 +120,7 @@ struct ExerciseView: View {
             .buttonStyle(.plain)
             .accessibilityHint("翻回正面")
             if case let .usage(english, translation) = cardDetail {
-                CardUsage(english: english, translation: translation)
+                CardUsage(english: english, translation: translation, expanded: phase == .example, cardPhase: cardPhase)
             }
         }
         .multilineTextAlignment(.center)
@@ -243,15 +244,10 @@ struct ExerciseView: View {
         Button("立即顯示選項") { reveal(true) }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                let start = ContinuousClock.now
-                do {
-                    try await Task.sleep(for: delay - elapsed)
-                } catch {
-                    elapsed += start.duration(to: .now)
-                    return
-                }
+            .task(id: studying) {
+                guard studying else { return }
+                do { try await Task.sleep(for: delay) }
+                catch { return }
                 guard !Task.isCancelled else { return }
                 reveal(false)
             }
@@ -261,7 +257,8 @@ struct ExerciseView: View {
 private struct CardUsage: View {
     let english: String
     let translation: String?
-    @State private var expanded = false
+    let expanded: Bool
+    let cardPhase: (StudyPhase) -> Void
 
     var body: some View {
         let usage = Text(english)
@@ -272,7 +269,7 @@ private struct CardUsage: View {
         if let translation, !translation.isEmpty {
             VStack(spacing: 12) {
                 Button {
-                    expanded.toggle()
+                    cardPhase(expanded ? .reading : .example)
                 } label: {
                     HStack(spacing: 8) {
                         usage

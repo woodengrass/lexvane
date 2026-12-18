@@ -1,0 +1,120 @@
+import XCTest
+@testable import Lexvane
+
+final class ExamTests: XCTestCase {
+    private let word = StudyWord(id: "ride", word: "take", aliases: ["took"], partOfSpeech: "v.",
+                                 meaning: "搭乘", example: "", translation: "")
+    private let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func exam(_ items: [ExamItem], days: Int = 1) -> StudyExam {
+        StudyExam(id: UUID(), name: "段考", deadline: date.addingTimeInterval(Double(days) * 86400),
+                  timeZoneID: "Asia/Taipei", items: items)
+    }
+
+    func testConfirmationKeepsMissingAndExplicitSecondSenseButCollapsesAliases() {
+        let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
+                              meaning: "拿", example: "", translation: "")
+        let scope = ExamScope(catalog: Catalog(words: [word, other], version: "test"))
+        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:])
+        XCTAssertEqual(items, [.init(term: "take", wordID: "ride"), .init(term: "café", wordID: nil)])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.wordID),
+                       ["carry", "ride"])
+    }
+
+    func testEditedExamAndSharedEnrollmentSurviveDeadlineAndRemoval() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let catalog = Catalog(words: [word], version: "test")
+        let session = try StudySession(catalog: catalog, url: url, now: { self.date })
+        let a = exam([.init(term: word.word, wordID: word.id)])
+        let b = exam(a.items, days: 2)
+        try session.saveExam(a)
+        try session.saveExam(b)
+        XCTAssertEqual(session.enrolledWords, [word])
+        let edited = StudyExam(id: a.id, name: a.name, deadline: b.deadline, timeZoneID: a.timeZoneID,
+                               items: a.items + [.init(term: "unknown", wordID: nil)])
+        try session.saveExam(edited)
+        try session.removeExam(b.id)
+        let restored = try StudySession(catalog: catalog, url: url, now: { b.deadline })
+        XCTAssertEqual(restored.exams, [edited])
+        XCTAssertEqual(restored.enrolledWords, [word])
+        XCTAssertFalse(edited.isActive(at: b.deadline))
+    }
+
+    func testDelayedFailureIsEvidenceButNotSuccessAndMissingStaysInDenominator() {
+        let scope = exam([.init(term: word.word, wordID: word.id), .init(term: "unknown", wordID: nil)])
+        var memory = MemoryModel()
+        memory.expose(word.id, at: date)
+        let later = date.addingTimeInterval(172800)
+        memory.review(word.id, direction: .englishToChinese, correct: true, at: later, day: later, eligible: true)
+        let first = scope.progress(memory: memory, at: later)
+        XCTAssertEqual(first.total, 2)
+        XCTAssertEqual(first.english.correct, 1)
+        XCTAssertEqual(first.chinese.checked, 0)
+        XCTAssertEqual(first.both, 0)
+        let last = later.addingTimeInterval(172800)
+        memory.review(word.id, direction: .chineseToEnglish, correct: false, at: last, day: last, eligible: true)
+        let progress = scope.progress(memory: memory, at: last)
+        XCTAssertEqual(progress.both, 1)
+        XCTAssertEqual(progress.chinese.correct, 0)
+        XCTAssertEqual(progress.atRisk.map(\.wordID), [word.id])
+        XCTAssertEqual(progress.missing.map(\.term), ["unknown"])
+    }
+
+    func testForecastMeasuresDelayWhenTheQuestionAppears() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let words = StudyWord.previewWords
+        let session = try StudySession(catalog: Catalog(words: words, version: "test"), url: url, now: { now })
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86460),
+                              timeZoneID: "Asia/Taipei", items: [.init(term: words[0].word, wordID: words[0].id)])
+        try session.saveExam(scope)
+        try session.prepareNext()
+        try session.present(words[0])
+        let card = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: card.id)
+        try session.rate(true, for: card.id)
+
+        func checked() throws -> Int {
+            let result = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first)
+            return result.progress.english.checked + result.progress.chinese.checked
+        }
+        now = date.addingTimeInterval(86399)
+        XCTAssertEqual(try checked(), 0)
+        now = date.addingTimeInterval(86400)
+        XCTAssertEqual(try checked(), 1)
+    }
+
+    func testOneMinuteForecastKeepsHalfAndQuarterMinuteLabelsDistinct() {
+        let labels = [60.0, 30, 15, 0, 90].map { seconds in
+            ExamForecast.Scenario(title: "小考", seconds: seconds, progress: ExamProgress(total: 1),
+                                  truncated: false).dailyTime
+        }
+        XCTAssertEqual(labels, ["1 分鐘", "30 秒", "15 秒", "0 秒", "1 分鐘 30 秒"])
+    }
+
+    func testForecastUsesRemainingTimeAndNeverGradesCardOnlyCatalog() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let words = [word] + StudyWord.previewWords.prefix(2)
+        let session = try StudySession(catalog: .init(words: words, version: "test"), url: url,
+                                       calendar: calendar, now: { self.date })
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
+                              timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) }
+                                  + [.init(term: "unknown", wordID: nil)])
+        try session.saveExam(scope)
+        try session.setTodayMinutes(1)
+        let result = try ExamForecast(session: session, exam: scope).simulate()
+        XCTAssertEqual(result.map(\.progress.total), [4, 4, 4])
+        XCTAssertEqual(result.first?.progress.reached, 3)
+        XCTAssertEqual(result.last?.progress.reached, 0)
+        XCTAssertEqual(result.map(\.progress.both), [0, 0, 0])
+        XCTAssertEqual(scope.progress(memory: session.memory, at: date).unseen.count, 3)
+        let close = StudyExam(id: scope.id, name: scope.name, deadline: date.addingTimeInterval(1),
+                              timeZoneID: scope.timeZoneID, items: scope.items)
+        XCTAssertEqual(try ExamForecast(session: session, exam: close).simulate().first?.progress.unseen.count, 3)
+    }
+}

@@ -1,0 +1,251 @@
+import XCTest
+@testable import Lexvane
+
+final class PersonalizationTests: XCTestCase {
+    private let direction = Exercise.Direction.englishToChinese
+
+    private func date(_ day: Int) -> Date {
+        Date(timeIntervalSince1970: 1_800_000_000 + Double(day) * 86400)
+    }
+
+    // Fresh senses each time: predictions for the second review only depend on
+    // the initial stability, so switching the future labels reverses the gain.
+    private func batch(_ memory: inout MemoryModel, _ index: Int, correct: Bool) {
+        for day in [2 * index, 2 * index + 1] {
+            for i in 0..<16 {
+                memory.review("\(index):\(i)", direction: direction, correct: day == 2 * index || correct,
+                              at: date(day), day: date(day), eligible: true)
+            }
+        }
+    }
+
+    func testFitFreezesBeforeFutureValidationAndFallsBackWhenItStopsWinning() throws {
+        var memory = MemoryModel()
+        for index in 0..<4 { batch(&memory, index, correct: false) }
+        let frozen = memory.snapshot
+        XCTAssertEqual(frozen.fit.reason, .awaitingValidation)
+        XCTAssertEqual(frozen.fit.frozenAt, date(7))
+        XCTAssertEqual(frozen.fit.validationCount, 0)
+        XCTAssertEqual(frozen.parameters, FSRS6.baseline.weights)
+        var opposite = memory
+        var forecast = memory
+        forecast.simulation = true
+        let oldDue = memory.status("0:0", direction: direction, at: date(7)).due
+        for index in 4..<6 {
+            batch(&memory, index, correct: false)
+            batch(&opposite, index, correct: true)
+            batch(&forecast, index, correct: false)
+        }
+        XCTAssertEqual(forecast.snapshot, frozen)
+        XCTAssertEqual(memory.snapshot.fit.candidate, frozen.fit.candidate)
+        XCTAssertEqual(opposite.snapshot.fit.candidate, frozen.fit.candidate)
+        XCTAssertEqual(opposite.snapshot.fit.reason, .noGain)
+        XCTAssertEqual(opposite.snapshot.parameters, frozen.parameters)
+        let adopted = memory.snapshot
+        XCTAssertEqual(adopted.fit.reason, .adopted)
+        XCTAssertEqual(adopted.fit.validationCount, 32)
+        XCTAssertLessThan(adopted.fit.candidateError, adopted.fit.baselineError)
+        XCTAssertLessThan(adopted.parameters[2], frozen.parameters[2])
+        XCTAssertEqual(oldDue, memory.status("0:0", direction: direction, at: date(11)).due)
+        XCTAssertEqual(adopted.retention.reason, .insufficientData)
+        XCTAssertEqual(memory.target("0:0", direction: direction, at: date(11), daysLeft: 1, load: 2), 0.9)
+        let data = try JSONEncoder().encode(adopted)
+        XCTAssertEqual(try JSONDecoder().decode(MemorySnapshot.self, from: data), adopted)
+        let expiry = try XCTUnwrap(adopted.fit.validUntil)
+        XCTAssertEqual(memory.snapshot(at: expiry), adopted)
+        let expired = memory.snapshot(at: expiry.addingTimeInterval(1))
+        XCTAssertEqual(expired.fit.reason, .insufficientData)
+        XCTAssertEqual(expired.parameters, frozen.parameters)
+        XCTAssertEqual(memory.snapshot, adopted)
+        var stale = memory
+        stale.review("new", direction: direction, correct: true, at: date(120), day: date(120), eligible: true)
+        XCTAssertEqual(stale.snapshot.fit.reason, .insufficientData)
+        XCTAssertEqual(stale.snapshot.parameters, frozen.parameters)
+        for index in 6..<12 { batch(&memory, index, correct: index >= 10) }
+        XCTAssertEqual(memory.snapshot.fit.reason, .noGain)
+        XCTAssertEqual(memory.snapshot.parameters, frozen.parameters)
+        XCTAssertEqual(memory.status("11:0", direction: direction, at: date(24)).lastReview, date(23))
+    }
+
+    func testScheduleChangesCheckMeanAndOutliersSeparately() {
+        var changes = ScheduleChange()
+        for _ in 0..<5 { changes.add(old: 10, proposed: 10.5) }
+        XCTAssertTrue(changes.stable)
+        changes.add(old: 10, proposed: 7.9)
+        XCTAssertFalse(changes.stable)
+        var broad = ScheduleChange()
+        broad.add(old: 10, proposed: 11.1)
+        XCTAssertFalse(broad.stable)
+    }
+
+    func testFitRejectsAPredictiveGainThatWouldMoveExistingIntervalsTooFar() {
+        var memory = MemoryModel()
+        for index in [0, 1, 4, 10, 24, 44, 80] {
+            for i in 0..<16 {
+                memory.review(String(i), direction: direction, correct: true,
+                              at: date(index), day: date(index), eligible: true)
+            }
+        }
+        let result = memory.snapshot
+        XCTAssertLessThan(result.fit.candidateError, result.fit.baselineError)
+        XCTAssertFalse(result.fit.change.stable)
+        XCTAssertEqual(result.fit.reason, .unstable)
+        XCTAssertEqual(result.parameters, FSRS6.baseline.weights)
+    }
+
+    private func entries(_ start: Int) -> [StudyWord] {
+        (0..<32).map { i in
+            StudyWord(id: "w\(start):\(i)", word: "w\(i)", aliases: [], partOfSpeech: "n.",
+                      meaning: "\(i)", example: "", translation: "")
+        }
+    }
+
+    func testExtremeLoadCannotAbruptlyThinMaintenance() {
+        var memory = MemoryModel()
+        for day in 0..<10 {
+            let words = entries(day / 5)
+            if day % 5 == 3 {
+                let costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 10.0) })
+                let plan = RetentionPlan.make(words: words, memory: memory, exams: [], diagnostics: [],
+                                              seen: [:], at: date(day), budget: 32, costs: costs)
+                memory.beginComparison(plan, day: date(day))
+            }
+            for word in words {
+                memory.review(word.id, direction: direction, correct: true,
+                              at: date(day), day: date(day), eligible: true)
+                if day % 5 == 3 {
+                    memory.finishActivity(word.id, direction: direction, at: date(day), day: date(day), seconds: 10)
+                }
+            }
+        }
+        let result = memory.snapshot.retention
+        XCTAssertGreaterThan(result.change.maximum, 0.2)
+        XCTAssertEqual(result.reason, .unstable)
+        XCTAssertEqual(memory.target("w1:0", direction: direction, at: date(10), daysLeft: nil, load: 10), 0.9)
+    }
+
+    // The older group is just above the planner's 80% failure threshold.
+    // With both directions tested, the candidate raises that threshold enough
+    // to outrank the first group's two extra intervening steps.
+    private func comparison(_ memory: inout MemoryModel, start: Int, win: Bool, identical: Bool = false,
+                            oneSided: Bool = false, allCorrect: Bool = false, missingCost: Bool = false) {
+        let words = entries(start)
+        let day = date(start + 29)
+        let later = date(start + 30)
+        var seen: [String: Int] = [:]
+        var items = (0..<8).map { ExamItem(term: "missing\($0)", wordID: nil) }
+        let scale = memory.snapshot(at: day).parameters[2] / FSRS6.baseline.weights[2]
+        if identical {
+            items += words.suffix(16).map { ExamItem(term: $0.word, wordID: $0.id) }
+            for (i, word) in words.enumerated() {
+                let first = date(start + i / 16)
+                memory.review(word.id, direction: direction, correct: true, at: first, day: first, eligible: true)
+            }
+        } else {
+            for i in words.indices.reversed() {
+                let first = day.addingTimeInterval(-(i >= 16 ? 7.6 : 5) * scale * 86400)
+                memory.review(words[i].id, direction: direction, correct: true, at: first, day: first, eligible: true)
+                seen[words[i].id] = i >= 16 ? 0 : 2
+            }
+            for word in words {
+                memory.review(word.id, direction: .chineseToEnglish, correct: true,
+                              at: date(start + 27), day: date(start + 27), eligible: true)
+            }
+        }
+        let exam = StudyExam(id: UUID(), name: "quiz", deadline: date(start + 31), timeZoneID: "UTC", items: items)
+        let costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 9.0) })
+        func order(_ fixed: Bool) -> [String] {
+            var planner = LearningPlanner()
+            planner.fixedTarget = fixed
+            planner.candidateTarget = !fixed
+            return planner.order(words: words, memory: memory, exams: [exam], diagnostics: [],
+                                 seen: seen, at: day, budget: 320, costs: costs)
+        }
+        let fixed = order(true), candidate = order(false)
+        if identical {
+            XCTAssertEqual(fixed.prefix(16), candidate.prefix(16))
+        } else {
+            XCTAssertEqual(Set(fixed.prefix(16)), Set(words.prefix(16).map(\.id)))
+            XCTAssertEqual(Set(candidate.prefix(16)), Set(words.suffix(16).map(\.id)))
+        }
+        let plan = RetentionPlan.make(words: words, memory: memory, exams: [exam], diagnostics: [],
+                                      seen: seen, at: day, budget: 320, costs: costs)
+        memory.beginComparison(plan, day: day)
+        for (i, word) in words.enumerated() {
+            memory.review(word.id, direction: direction, correct: true, at: day, day: day, eligible: true,
+                          seconds: 6, budget: 320, load: plan.load)
+            if !missingCost || i != 0 {
+                memory.finishActivity(word.id, direction: direction, at: day, day: day, seconds: 10)
+            }
+        }
+        for (i, word) in words.enumerated() where !oneSided || i >= 16 {
+            memory.review(word.id, direction: direction, correct: allCorrect || (i >= 16) == win,
+                          at: later, day: later, eligible: true)
+        }
+    }
+
+    func testIdenticalPlannerPrefixesCannotWinFromDifferentShadowScoring() {
+        var memory = MemoryModel()
+        comparison(&memory, start: 0, win: true, identical: true)
+        comparison(&memory, start: 31, win: true, identical: true)
+        XCTAssertEqual(memory.snapshot.retention.reason, .noGain)
+        XCTAssertEqual(memory.snapshot.retention.fixed.correct, memory.snapshot.retention.dynamic.correct)
+    }
+
+    func testOneSidedFollowUpCannotWinWhenEveryObservedAnswerIsCorrect() {
+        var memory = MemoryModel()
+        for batch in 0..<4 {
+            comparison(&memory, start: batch * 31, win: true, oneSided: batch < 2, allCorrect: true)
+        }
+        let summary = memory.snapshot.retention
+        XCTAssertEqual(summary.days, 2)
+        XCTAssertEqual(summary.fixed.covered, summary.dynamic.covered)
+        XCTAssertEqual(summary.reason, .noGain)
+    }
+
+    func testMissingCompletionCostInvalidatesThePair() {
+        var memory = MemoryModel()
+        comparison(&memory, start: 0, win: true, missingCost: true)
+        comparison(&memory, start: 31, win: true, missingCost: true)
+        XCTAssertEqual(memory.snapshot.retention.reason, .insufficientData)
+        XCTAssertEqual(memory.snapshot.retention.days, 0)
+    }
+
+    func testDynamicRetentionComparesSameTimedScopeAndLaterProbesIndependentlyOfFit() {
+        var memory = MemoryModel()
+        comparison(&memory, start: 0, win: true)
+        XCTAssertEqual(memory.target("w0:20", direction: direction, at: date(30), daysLeft: 1, load: 1), 0.9)
+        comparison(&memory, start: 31, win: true)
+        let comparisonResult = memory.snapshot.retention
+        XCTAssertEqual(comparisonResult.reason, .adopted)
+        XCTAssertEqual(comparisonResult.scope, 80)
+        XCTAssertEqual(comparisonResult.fixed.seconds, 320)
+        XCTAssertEqual(comparisonResult.dynamic.seconds, comparisonResult.fixed.seconds)
+        XCTAssertEqual(comparisonResult.dynamic.covered, 32)
+        XCTAssertEqual(comparisonResult.fixed.covered, 32)
+        XCTAssertEqual(comparisonResult.fixed.correct, 0)
+        XCTAssertEqual(comparisonResult.dynamic.correct, 32)
+        XCTAssertGreaterThan(comparisonResult.fixed.dailyLoad, 0)
+        XCTAssertLessThanOrEqual(comparisonResult.dynamic.dailyLoad, comparisonResult.fixed.dailyLoad * 1.1)
+        XCTAssertLessThanOrEqual(comparisonResult.change.mean, 0.1)
+        XCTAssertLessThanOrEqual(comparisonResult.change.maximum, 0.2)
+        XCTAssertGreaterThan(memory.target("w31:20", direction: direction, at: date(61), daysLeft: 1, load: 1), 0.9)
+        XCTAssertLessThan(memory.target("w31:20", direction: direction, at: date(61), daysLeft: nil, load: 2), 0.9)
+        XCTAssertGreaterThanOrEqual(memory.target("w31:20", direction: .chineseToEnglish, at: date(61),
+                                                  daysLeft: nil, load: 2), 0.9)
+        XCTAssertEqual(memory.target("w31:20", direction: direction, at: date(160), daysLeft: 1, load: 1), 0.9)
+        XCTAssertEqual(memory.snapshot(at: date(160)).retention.reason, .insufficientData)
+        XCTAssertEqual(memory.snapshot(at: date(61)).retention, comparisonResult)
+        func due(load: Double) -> Date? {
+            var copy = memory
+            copy.review("w31:20", direction: direction, correct: true, at: date(62), day: date(62),
+                        eligible: true, load: load)
+            return copy.status("w31:20", direction: direction, at: date(62)).due
+        }
+        XCTAssertLessThan(due(load: 1) ?? .distantFuture, due(load: 2) ?? .distantPast)
+        comparison(&memory, start: 62, win: false)
+        comparison(&memory, start: 93, win: false)
+        XCTAssertEqual(memory.snapshot.retention.reason, .noGain)
+        XCTAssertEqual(memory.target("w93:20", direction: direction, at: date(123), daysLeft: 1, load: 1), 0.9)
+    }
+}

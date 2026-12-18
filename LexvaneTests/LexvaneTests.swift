@@ -24,11 +24,14 @@ final class StudyTests: XCTestCase {
         let session = try StudySession(catalog: catalog, url: url)
         try session.prepareNext()
         XCTAssertNil(session.current)
-        XCTAssertEqual(session.todayTarget, 112)
+        XCTAssertEqual(session.todayTarget, 0)
         try session.add(words)
+        let normalTarget = session.todayTarget
         try session.setDailyMinutes(1)
-        XCTAssertEqual(session.todayTarget, 7)
-        for i in 0..<7 {
+        let target = session.todayTarget
+        XCTAssertLessThan(target, normalTarget)
+        XCTAssertGreaterThan(target, words.count)
+        for i in 0..<target {
             try session.prepareNext()
             let word = try XCTUnwrap(session.current)
             XCTAssertEqual(word, words[i % 2])
@@ -41,7 +44,8 @@ final class StudyTests: XCTestCase {
         XCTAssertNil(session.current)
         let resumed = try StudySession(catalog: catalog, url: url)
         try resumed.prepareNext()
-        XCTAssertEqual(resumed.todayCompleted, 7)
+        XCTAssertEqual(resumed.todayCompleted, target)
+        XCTAssertEqual(resumed.todayTarget, target)
         XCTAssertTrue(resumed.todayFinished)
         XCTAssertNil(resumed.current)
         try resumed.setDailyMinutes(2)
@@ -58,17 +62,19 @@ final class StudyTests: XCTestCase {
         let extra = try XCTUnwrap(resumed.presentation).id
         try resumed.reveal(true, for: extra)
         try resumed.rate(true, for: extra, extraPractice: true)
-        XCTAssertEqual(try StudySession(catalog: catalog, url: url).todayCompleted, 9)
+        XCTAssertEqual(try StudySession(catalog: catalog, url: url).todayCompleted, target + 2)
     }
 
     func testUnfamiliarLastCardWaitsForThreeDistinctWordsAndCountsTowardTarget() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         let words = Array(StudyWord.previewWords.prefix(4))
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
         let session = try StudySession(catalog: Catalog(words: words, version: "test"), url: url,
-                                       policy: PracticePolicy(choiceCount: 5, choiceDelaySeconds: 4))
+                                       policy: PracticePolicy(choiceCount: 5, choiceDelaySeconds: 4), now: { now })
         try session.add(words)
-        try session.setDailyMinutes(1)
+        try session.setDailyMinutes(2)
+        try session.startActivity()
         var original: Exercise?
         var intervening = Set<StudyWord>()
         for i in 0..<7 {
@@ -78,13 +84,16 @@ final class StudyTests: XCTestCase {
             let shown = try XCTUnwrap(session.presentation)
             if i == 3 { original = shown.exercise }
             if i > 3 { intervening.insert(word) }
+            // Exhaust the two minutes after the third intervening word, regardless of the cost model.
+            if i == 6 { now.addTimeInterval(60) }
             try session.reveal(true, for: shown.id)
+            if i == 6 { now.addTimeInterval(60) }
             try session.rate(i != 3, for: shown.id)
         }
         XCTAssertEqual(intervening, Set(words.prefix(3)))
         try session.prepareNext()
         XCTAssertNil(session.current)
-        try session.setDailyMinutes(2)
+        try session.setDailyMinutes(3)
         try session.prepareNext()
         try session.present(XCTUnwrap(session.current))
         let retry = try XCTUnwrap(session.presentation)
@@ -366,7 +375,10 @@ final class StudyTests: XCTestCase {
             }
         }
         try resumed.restart()
-        XCTAssertEqual(resumed.queue.first, words[2])
+        // Recent exposures wait their turn, including the ungraded question carried across days.
+        XCTAssertEqual(resumed.queue, [words[3], words[2], words[0], words[1]])
+        XCTAssertEqual(resumed.memory.status(words[2].id, direction: .englishToChinese, at: now).lastDelayedCorrect, false)
+        XCTAssertNil(resumed.memory.status(words[1].id, direction: .chineseToEnglish, at: now).lastReview)
     }
 
     @MainActor
@@ -416,16 +428,20 @@ final class StudyTests: XCTestCase {
         try session.setDailyMinutes(1)
         try session.startActivity()
         let target = words[5]
+        let planned = min(session.todayTarget, 60 / 12)
         var seen: [StudyWord] = []
         while let word = session.current {
-            XCTAssertEqual(session.todayFinished, seen.count >= 5)
+            let extra = seen.count >= planned
+            XCTAssertEqual(session.todayFinished, extra)
+            try session.prepareNext(extraPractice: extra)
             seen.append(word)
             try session.present(word)
             let shown = try XCTUnwrap(session.presentation)
+            XCTAssertEqual(shown.extra, extra)
             now.addTimeInterval(12)
             try session.reveal(true, for: shown.id)
             if shown.exercise.mode == .card {
-                try session.rate(word != target, for: shown.id, extraPractice: seen.count > 5)
+                try session.rate(word != target, for: shown.id, extraPractice: extra)
             } else {
                 try session.answer(word.id, for: shown.id)
                 try session.next(shown.id)

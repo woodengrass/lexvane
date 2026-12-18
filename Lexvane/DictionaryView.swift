@@ -52,7 +52,7 @@ struct DictionaryView: View {
         }
         .onChange(of: path) { old, new in
             if new.count > old.count, let word = new.last {
-                do { try session.open(word) } catch { failed = true }
+                do { try session.open(word, at: session.now()) } catch { failed = true }
             }
         }
         .modifier(SaveFailure(showing: $failed))
@@ -92,6 +92,7 @@ private struct EntryView: View {
 
     var body: some View {
         let added = session.enrolled.contains(entry.id)
+        let day = session.plan.day(containing: session.now())
         List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
@@ -103,6 +104,9 @@ private struct EntryView: View {
                 }
                 .padding(.vertical, 6)
             }
+            if added {
+                WordMasteryView(session: session, entry: entry)
+            }
             Section("例句") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(entry.example).font(.title3).lineSpacing(3)
@@ -111,6 +115,16 @@ private struct EntryView: View {
                 .padding(.vertical, 6)
             }
             Section {
+                if !added && session.insights.shouldSuggest(entry.id, on: day) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("最近常查這個字，要加入學習嗎？")
+                        Button("先不用") {
+                            do { try session.record(.insight(.dismissLookup(entry.id, day))) }
+                            catch { failed = true }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
                 Button {
                     do { try session.add([entry]) } catch { failed = true }
                 } label: {
@@ -134,6 +148,64 @@ private struct EntryView: View {
             }
         }
         .modifier(SaveFailure(showing: $failed))
+    }
+}
+
+struct WordMasteryView: View {
+    let session: StudySession
+    let entry: StudyWord
+
+    var body: some View {
+        let date = session.now()
+        Section("掌握狀態") {
+            LabeledContent("英選中", value: label(.englishToChinese, at: date))
+            LabeledContent("中選英", value: label(.chineseToEnglish, at: date))
+        }
+    }
+
+    private func label(_ direction: Exercise.Direction, at date: Date) -> String {
+        let status = session.memory.status(self.entry.id, direction: direction, at: date)
+        if status.lastReview == nil && session.paused.contains(where: {
+            $0.entryID == entry.id && $0.direction == direction
+        }) { return "已暫停" }
+        return status.label
+    }
+}
+
+struct UnderuseSection: View {
+    let session: StudySession
+    @State private var failed = false
+
+    var body: some View {
+        let date = session.now()
+        let day = session.plan.day(containing: date)
+        let usage = session.recentUsage
+        if usage.remind, !session.todayFinished {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("近兩週的練習時間比預計少，可隨時調整平常時間。")
+                    if session.exams.contains(where: { exam in
+                        guard exam.isActive(at: date) else { return false }
+                        let progress = exam.progress(memory: session.memory, at: date)
+                        return progress.both < progress.total || !progress.atRisk.isEmpty
+                    }) {
+                        Text("照近期進度，考前可能練不完。可到「考試」查看預估。")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("四週後再提醒") { save(.deferred(day)) }
+                        .buttonStyle(.borderless)
+                }
+                .font(.subheadline)
+                .onAppear {
+                    if session.insights.reminded != day { save(.reminded(day)) }
+                }
+            }
+            .modifier(SaveFailure(showing: $failed))
+        }
+    }
+
+    private func save(_ event: InsightEvent) {
+        do { try session.record(.insight(event)) } catch { failed = true }
     }
 }
 

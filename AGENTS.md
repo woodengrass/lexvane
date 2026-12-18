@@ -14,3 +14,5 @@
 - 初次開啟：字典與範例詞即 ready
 - 測試 ContentKit：`xcrun swift test --package-path tools/ContentKit`
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
+- 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
+- 執行固定種子等時對照：`.agent/learning-simulation`

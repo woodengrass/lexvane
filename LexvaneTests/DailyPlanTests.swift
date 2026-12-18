@@ -27,6 +27,74 @@ final class DailyPlanTests: XCTestCase {
         XCTAssertFalse(plan.canBegin(remainingSeconds: 0, estimatedSeconds: 0))
     }
 
+    func testDailyTargetStaysFixedDuringPracticeAndReflectsPersonalPaceAfterReopening() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
+
+        func practice(seconds: TimeInterval) throws -> (initial: Int, nextDay: Int) {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var clock = now
+            func open() throws -> StudySession {
+                try StudySession(catalog: catalog, url: url, calendar: calendar, now: { clock })
+            }
+
+            let initial: Int
+            do {
+                let session = try open()
+                try session.add(catalog.words)
+                try session.setDailyMinutes(5)
+                try session.startActivity()
+                initial = session.todayTarget
+                for day in 1...4 {
+                    let target = session.todayTarget
+                    for _ in 0..<9 {
+                        try session.prepareNext()
+                        let word = try XCTUnwrap(session.current)
+                        try session.present(word)
+                        let shown = try XCTUnwrap(session.presentation)
+                        if shown.exercise.mode == .card {
+                            clock.addTimeInterval(seconds / 2)
+                            try session.reveal(true, for: shown.id)
+                            clock.addTimeInterval(seconds / 2)
+                            try session.rate(true, for: shown.id)
+                        } else {
+                            if shown.exercise.mode == .delayed {
+                                clock.addTimeInterval(Double(shown.delaySeconds))
+                                try session.reveal(false, for: shown.id)
+                            }
+                            clock.addTimeInterval(seconds)
+                            try session.answer(word.id, for: shown.id)
+                            clock.addTimeInterval(Double(session.correctFeedbackMilliseconds) / 1000)
+                            try session.next(shown.id)
+                        }
+                        XCTAssertEqual(session.todayTarget, target)
+                    }
+                    XCTAssertEqual(session.todayCompleted, 9)
+                    try session.stopActivity()
+                    clock = now.addingTimeInterval(Double(day) * 86_400)
+                    if day < 4 { try session.startActivity() }
+                }
+                XCTAssertFalse(session.answers.isEmpty)
+                XCTAssertTrue(session.answers.allSatisfy(\.correct))
+            }
+
+            let resumed = try open()
+            try resumed.prepareNext()
+            XCTAssertEqual(resumed.dailyMinutes, 5)
+            XCTAssertEqual(resumed.todayCompleted, 0)
+            XCTAssertNotNil(resumed.current)
+            return (initial, resumed.todayTarget)
+        }
+
+        let fast = try practice(seconds: 3)
+        let slow = try practice(seconds: 18)
+        print("Next-day targets (5 minutes): fast=\(fast.nextDay), slow=\(slow.nextDay)")
+        XCTAssertEqual(fast.initial, slow.initial)
+        XCTAssertGreaterThan(fast.nextDay, slow.nextDay)
+    }
+
     func testPriorityThenAlternatingReviewsAndNewWordsPreservesInputTies() {
         let attempts = [answer("due", daysAgo: 2), answer("miss", daysAgo: 0, correct: false),
                         answer("easy", daysAgo: 0), answer("flag", daysAgo: 0)]

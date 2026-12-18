@@ -1,0 +1,271 @@
+import Foundation
+
+struct LearningPlanner: Sendable {
+    var fixedTarget = false
+    var candidateTarget = false
+    private let options = Exercise.OptionCache()
+
+    struct Decision {
+        let id: String
+        let reason: String
+        let load: Double
+    }
+
+    private struct Recall {
+        let forward: MemoryStatus
+        let reverse: MemoryStatus
+
+        init(_ id: String, memory: MemoryModel, at date: Date) {
+            forward = memory.status(id, direction: .englishToChinese, at: date)
+            reverse = memory.status(id, direction: .chineseToEnglish, at: date)
+        }
+
+        var gaps: Int {
+            (forward.lastDelayedCorrect == true ? 0 : 1) + (reverse.lastDelayedCorrect == true ? 0 : 1)
+        }
+
+        func recent(at date: Date) -> Bool {
+            guard let exposure = forward.lastExposure else { return false }
+            return date.timeIntervalSince(exposure) < 86400
+        }
+
+        func weaker(tie: Exercise.Direction) -> Exercise.Direction {
+            // After a delayed miss, obtain the missing independent check before
+            // returning to remediation. A first miss still gets its own retry.
+            if forward.lastDelayedCorrect == false && reverse.lastDelayedCorrect == nil { return .chineseToEnglish }
+            if reverse.lastDelayedCorrect == false && forward.lastDelayedCorrect == nil { return .englishToChinese }
+            func priority(_ status: MemoryStatus) -> Double {
+                if status.lastDelayedCorrect == false { return 3 }
+                guard let p = status.probability else { return 2 }
+                if p < 0.8 { return 3 - p }
+                return (status.lastDelayedCorrect == nil ? 1 : 0) + 1 - p
+            }
+            let a = priority(forward), b = priority(reverse)
+            if a != b { return a > b ? .englishToChinese : .chineseToEnglish }
+            if forward.lastReview != reverse.lastReview {
+                return (forward.lastReview ?? .distantPast) < (reverse.lastReview ?? .distantPast)
+                    ? .englishToChinese : .chineseToEnglish
+            }
+            return tie
+        }
+    }
+
+    func exercise(entry: StudyWord, catalog: Catalog, step: Int, policy: PracticePolicy,
+                  paused: Set<Exercise.QuestionID>, memory: MemoryModel, at date: Date,
+                  diagnostic: Bool) -> Exercise {
+        let recall = Recall(entry.id, memory: memory, at: date)
+        var (mode, direction) = Exercise.initialMix(step: step)
+        if recall.recent(at: date) {
+            if diagnostic { mode = .card }
+        } else if diagnostic || recall.forward.lastExposure != nil {
+            direction = recall.weaker(tie: direction)
+            let status = direction == .englishToChinese ? recall.forward : recall.reverse
+            if diagnostic || status.probability == nil {
+                mode = .choice
+            } else if status.lastDelayedCorrect == false || (status.probability ?? 1) < 0.8 {
+                mode = .delayed
+            } else if status.delayedSuccesses < 2 || (status.due ?? .distantFuture) <= date {
+                mode = mode == .delayed ? .delayed : .choice
+            }
+        }
+        return Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
+                             paused: paused, mode: mode, direction: direction, cache: options)
+    }
+
+    func order(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
+               seen: [String: Int], at: Date, budget: Double, costs: [String: Double]) -> [String] {
+        decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
+                  seen: seen, at: at, budget: budget, costs: costs).map(\.id)
+    }
+
+    private enum Goal: Int, CaseIterable {
+        case examReview, examNew, review, new, diagnostic, later
+
+        var name: String {
+            switch self {
+            case .examReview: "考前維持"
+            case .examNew: "考前新字"
+            case .review: "一般複習"
+            case .new: "一般新字"
+            case .diagnostic: "查詢診斷"
+            case .later: "間隔檢查"
+            }
+        }
+    }
+
+    private struct Candidate {
+        let id: String
+        let cost: Double
+        let score: Double
+        let reason: String
+    }
+
+    /// The tail stays available for a changed budget or voluntary extra practice.
+    func decisions(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
+                   seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> [Decision] {
+        let active = exams.filter { $0.deadline > date }
+        var recall: [String: Recall] = [:]
+        var load = Array(repeating: 0.0, count: 15)
+        var ids: [String] = []
+        var unique = Set<String>()
+        let fallback = costs.values.max() ?? budget / Double(max(words.count, 1))
+        func cost(_ id: String) -> Double { costs[id] ?? fallback }
+        for word in words where unique.insert(word.id).inserted {
+            let id = word.id
+            ids.append(id)
+            let state = Recall(id, memory: memory, at: date)
+            guard seen[id] != nil || state.forward.lastExposure != nil || diagnostics.contains(id) else { continue }
+            recall[id] = state
+            // Count one presentation per direction, not one per presentation mode.
+            for status in [state.forward, state.reverse] {
+                let due = status.due ?? status.lastExposure?.addingTimeInterval(86400) ?? date
+                let day = max(0, ceil(due.timeIntervalSince(date) / 86400))
+                if day < Double(load.count) { load[Int(day)] += cost(id) }
+            }
+        }
+        // Moving a cheaper later word into the first pass would change its mode
+        // and invalidate the cost that made it fit.
+        if active.isEmpty && recall.isEmpty {
+            var remaining = budget
+            return ids.map { id in
+                remaining -= cost(id)
+                return Decision(id: id, reason: remaining >= 0 ? "依加入順序學新字" : "時間不足，延後新字", load: 0)
+            }
+        }
+
+        var deadlines: [String: Int] = [:]
+        var pressure: [String: Double] = [:]
+        let capacity = max(budget, 1)
+        for exam in active {
+            let days = Int(ceil(exam.deadline.timeIntervalSince(date) / 86400))
+            let scope = exam.items.compactMap(\.wordID).filter { unique.contains($0) }
+            let gap = scope.reduce(0.0) { $0 + Double(recall[$1]?.gaps ?? 2) * cost($1) }
+            let urgency = 1 / Double(days) + min(1, gap / (Double(days) * capacity))
+            for id in scope {
+                deadlines[id] = min(days, deadlines[id] ?? days)
+                pressure[id] = max(pressure[id] ?? 0, urgency)
+            }
+        }
+
+        let peak = (load.dropFirst().max() ?? 0) / capacity
+        let reviewLoad = max(peak, load[0] / capacity)
+        var queues: [Goal: [Candidate]] = [:]
+        var examPace = 0.0
+        for id in ids {
+            let seconds = cost(id)
+            let days = deadlines[id]
+            let urgency = pressure[id] ?? 0
+            var goal: Goal
+            var reason: String
+            var score = urgency
+            if let state = recall[id] {
+                let direction = state.weaker(tie: .englishToChinese)
+                let weak = direction == .englishToChinese ? state.forward : state.reverse
+                let target: Double
+                if candidateTarget {
+                    target = DynamicRetention.proposal(probability: weak.probability, successes: weak.delayedSuccesses,
+                                                       daysLeft: days, load: reviewLoad)
+                } else if fixedTarget {
+                    target = 0.9
+                } else {
+                    target = memory.target(id, direction: direction, at: date, daysLeft: days, load: reviewLoad)
+                }
+                let deficit = target - (weak.probability ?? target)
+                let wait = Double(seen[id] ?? 0) / Double(ids.count)
+                let failure = weak.lastDelayedCorrect == false || deficit > 0.1
+                goal = days == nil ? .review : .examReview
+                if state.recent(at: date) {
+                    goal = .later
+                    reason = "近期已曝光，延後獨立檢查"
+                } else if diagnostics.contains(id) {
+                    goal = .diagnostic
+                    reason = failure ? "查詢後診斷，補強弱方向" : "查詢後診斷"
+                } else if failure {
+                    reason = "補強弱方向"
+                } else if state.gaps > 0 {
+                    reason = "確認未驗證方向"
+                } else if deficit >= 0 || min(state.forward.delayedSuccesses, state.reverse.delayedSuccesses) < 2 {
+                    reason = "維持到期或證據有限的方向"
+                } else {
+                    goal = .later
+                    reason = "雙向已有證據，延後維持"
+                }
+                if failure && goal != .later { score += 2 }
+                score += deficit + wait + Double(state.gaps) * urgency / 2
+                if let p = weak.probability, goal != .later {
+                    reason += "（估計 \(Int(p * 100))%，目標 \(Int(target * 100))%）"
+                }
+            } else {
+                goal = days == nil ? .new : .examNew
+                reason = "新字"
+                if let days { examPace += seconds / Double(days) }
+            }
+            if let days { reason = "考前剩 \(days) 天：" + reason }
+            queues[goal, default: []].append(Candidate(id: id, cost: seconds, score: score, reason: reason))
+        }
+
+        // Allocate by seconds served, so an early exit still sees competing goals.
+        // Each admission needs room for a later check; protect a small share under overload.
+        let ordinary = max(0.1, min(0.5, 0.85 - peak))
+        let newShare = examPace > 0 ? max(0.3, min(0.7, examPace / capacity)) : ordinary
+        let weights: [Goal: Double] = [
+            .examReview: 1 - newShare, .examNew: newShare,
+            .review: (1 - newShare) * (queues[.examReview] == nil ? 1 : 0.25),
+            .new: newShare * (queues[.examNew] == nil ? 1 : 0.25),
+            .diagnostic: 0.1
+        ]
+        for goal in Goal.allCases where goal != .new {
+            queues[goal]?.sort {
+                if $0.score != $1.score { return $0.score > $1.score }
+                return $0.cost < $1.cost
+            }
+        }
+        let goals = Goal.allCases.filter { queues[$0] != nil }
+        var spent = Array(repeating: 0.0, count: Goal.allCases.count)
+        var positions = Array(repeating: 0, count: Goal.allCases.count)
+        var remaining = budget
+        var result: [Decision] = []
+        var deferred: [Decision] = []
+        var omitted: Set<Goal> = []
+        // A fractional share can be smaller than one question. Protect one
+        // affordable check, then apply the regular share to further checks.
+        let reserve = queues[.diagnostic]?.first { $0.cost <= budget }?.cost ?? 0
+        while true {
+            var next: Goal?
+            var least = Double.infinity
+            for goal in goals {
+                let position = positions[goal.rawValue]
+                guard let queue = queues[goal], position < queue.count else { continue }
+                let used = spent[goal.rawValue]
+                let lowPriority = goal == .later ||
+                    (goal == .diagnostic && used > 0 && used + queue[position].cost > budget * 0.1)
+                let service = lowPriority ? Double.greatestFiniteMagnitude : used / (weights[goal] ?? 1)
+                if service < least {
+                    next = goal
+                    least = service
+                }
+            }
+            guard var goal = next else { break }
+            if reserve > 0, spent[Goal.diagnostic.rawValue] == 0,
+               remaining - queues[goal]![positions[goal.rawValue]].cost < reserve {
+                goal = .diagnostic
+            }
+            let item = queues[goal]![positions[goal.rawValue]]
+            positions[goal.rawValue] += 1
+            if item.cost <= remaining {
+                remaining -= item.cost
+                spent[goal.rawValue] += item.cost
+                result.append(Decision(id: item.id, reason: item.reason, load: reviewLoad))
+            } else {
+                omitted.insert(goal)
+                let tradeoff = peak >= 0.85 && goal == .new ? "未來複習負荷高" : "今日剩餘時間不足"
+                deferred.append(Decision(id: item.id, reason: "\(tradeoff)，延後\(item.reason)", load: reviewLoad))
+            }
+        }
+        guard !omitted.isEmpty else { return result }
+        let tradeoff = goals.filter(omitted.contains).map(\.name).joined(separator: "、")
+        return result.map {
+            Decision(id: $0.id, reason: "\($0.reason)；時間有限，延後部分\(tradeoff)", load: reviewLoad)
+        } + deferred
+    }
+}

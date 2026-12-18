@@ -10,7 +10,7 @@ struct LexvaneApp: App {
 }
 
 private struct StudyRoot: View {
-    private enum Page: Hashable { case dictionary, study }
+    private enum Page: Hashable { case dictionary, study, exams }
     @State private var page = Page.dictionary
     @State private var practicePath: [PracticeMode] = []
     @State private var session: StudySession?
@@ -25,6 +25,9 @@ private struct StudyRoot: View {
                 Tab("字典", systemImage: "book", value: Page.dictionary) { DictionaryView(session: session) }
                 Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
                     PracticeView(session: session, path: $practicePath)
+                }
+                Tab("考試", systemImage: "calendar", value: Page.exams) {
+                    ExamListView(session: session)
                 }
             }
             .onChange(of: page) {
@@ -55,11 +58,12 @@ private struct StudyRoot: View {
             let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
             let loaded = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
                                           policy: PracticePolicy.bundled())
+            let wasExtra = loaded.presentation?.extra == true
             if loaded.feedback?.correct == true, let shown = loaded.presentation {
                 try loaded.next(shown.id)
             }
             try loaded.prepareNext()
-            if !loaded.enrolledWords.isEmpty, loaded.current != nil,
+            if !wasExtra, !loaded.enrolledWords.isEmpty, loaded.current != nil,
                loaded.presentation != nil || !loaded.todayFinished {
                 page = .study
                 practicePath = [.today]
