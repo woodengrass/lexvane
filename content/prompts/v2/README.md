@@ -2,10 +2,8 @@
 
 For V1 (plan 1.9), use `planning/v1/docs/05-content-pipeline.md`. Prepare reviewed word senses and translations for cards and bilingual choices. Do not run the sentence authoring or check-bank prompts below for this release.
 
-v1 stays frozen as history. v2 replaces `author.md`, `check-author.md` and
-`question-review.md` for all new authoring and revision work; the other v1
-prompts (`blind-solve`, `family-review`, `language-review`) are unchanged and
-still current.
+For the historical pilot, v2 replaced `author.md`, `check-author.md` and
+`question-review.md` and retained the v1 blind, family and language reviews.
 
 Why: `content/reports/PASS-RATE-ANALYSIS.md`. In short, v1 asked for "at least
 two options" while the v3 policy serves only four-option questions, so 418 of
