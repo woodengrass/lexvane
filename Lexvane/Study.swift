@@ -188,9 +188,10 @@ enum StudyEvent: Codable {
     case expired(UUID, Date)
     case newRound
     case planned(day: Date, order: [String]?, target: Int? = nil, reasons: [String: String]? = nil,
-                 load: Double? = nil, comparison: RetentionPlan? = nil)
+                 load: Double? = nil, comparison: RetentionPlan? = nil, keepProgress: Bool? = nil)
+    case cancelComparison(Date)
     case budget(minutes: Int, day: Date? = nil, target: Int? = nil)
-    case todayBudget(minutes: Int?, day: Date, target: Int)
+    case todayBudget(minutes: Int?, day: Date, target: Int?)
     case activity(day: Date, seconds: TimeInterval, extra: Bool? = nil)
     case phase(UUID, StudyPhase, Date)
     case slice(TimeSlice)
@@ -362,18 +363,25 @@ enum StudyEvent: Codable {
 
     func setDailyMinutes(_ value: Int) throws {
         guard value > 0, value != normalMinutes else { return }
-        let count = todayMinutes == nil ? adjustedCount(minutes: value) : todayTarget
-        try record(.budget(minutes: value, day: today, target: count))
+        try changeBudget(to: todayMinutes ?? value) { .budget(minutes: value, day: $0, target: $1) }
     }
 
     func setTodayMinutes(_ minutes: Int?) throws {
         guard minutes != todayMinutes, minutes.map({ $0 > 0 }) ?? true else { return }
-        let count = adjustedCount(minutes: minutes ?? normalMinutes)
-        try record(.todayBudget(minutes: minutes, day: today, target: count))
+        try changeBudget(to: minutes ?? normalMinutes) { .todayBudget(minutes: minutes, day: $0, target: $1) }
     }
 
-    private func adjustedCount(minutes: Int) -> Int {
-        plannedCount(minutes: minutes, words: queue, starting: index, at: now())
+    private func changeBudget(to minutes: Int, event: (Date, Int?) -> StudyEvent) throws {
+        let date = now()
+        let day = plan.day(containing: date)
+        if minutes == dailyMinutes {
+            try record(event(day, todayTarget))
+        } else if plannedDay == day, !enrolledWords.isEmpty {
+            // Persist the new time, target, ranking and load in the same SQLite transaction.
+            try record(event(day, nil), revision: schedule(at: date, minutes: minutes))
+        } else {
+            try record(event(day, plannedCount(minutes: minutes, words: queue, starting: index, at: date)))
+        }
     }
 
     func estimate(_ exercise: Exercise, first: Bool) -> DurationEstimate {
@@ -444,7 +452,7 @@ enum StudyEvent: Codable {
         if !needsPlan && (plannedDay == day || (plannedDay == nil && (index > 0 || presentation != nil))) {
             try record(.planned(day: day, order: nil, target: todayTarget))
         } else {
-            try schedule(at: date, extraPractice: extraPractice)
+            try record(schedule(at: date, extraPractice: extraPractice))
         }
     }
 
@@ -453,16 +461,18 @@ enum StudyEvent: Codable {
         guard presentation == nil else { return }
         nextExtra = extraPractice
         if !queue.indices.contains(index), !enrolledWords.isEmpty, extraPractice || !todayFinished {
-            try schedule(at: now(), continuing: true)
+            try record(schedule(at: now(), continuing: true))
         }
         stoppedForToday = !extraPractice && todayFinished
     }
 
-    private func schedule(at date: Date, continuing: Bool = false, extraPractice: Bool = false) throws {
+    private func schedule(at date: Date, continuing: Bool = false, extraPractice: Bool = false,
+                          minutes: Int? = nil) -> StudyEvent {
         let day = plan.day(containing: date)
+        let keepProgress = minutes != nil || (needsPlan && plannedDay == day)
         let diagnostics = diagnosticIDs
         let seen = lastRegularStep.mapValues { step - $0 }
-        let budget = max(0, remainingSeconds)
+        let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
         var costs: [String: Double] = [:]
         for (offset, word) in enrolledWords.enumerated() {
             let question = exercise(word, step: step + offset, at: date, diagnostics: diagnostics)
@@ -477,20 +487,34 @@ enum StudyEvent: Codable {
         } else {
             comparison = nil
         }
-        let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
-        var order = enrolledWords.map(\.id).filter(pending.contains)
-        order += decisions.map(\.id).filter { !pending.contains($0) }
-        if let id = presentation?.exercise.entry.id {
-            order.removeAll { $0 == id }
-            order.insert(id, at: 0)
-        } else if continuing {
-            plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
+        var order: [String]
+        if keepProgress {
+            // Keep completed rows, the open question and spaced retry slots in place.
+            order = queue.map(\.id)
+            let start = index + (presentation == nil ? 0 : 1)
+            let slots = queue.indices.dropFirst(start).filter {
+                retries[order[$0]] == nil && priority[order[$0]] == nil
+            }
+            let pending = Set(slots.map { order[$0] })
+            let ranked = decisions.lazy.map(\.id).filter(pending.contains)
+            for (position, id) in zip(slots, ranked) { order[position] = id }
+        } else {
+            let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
+            order = enrolledWords.map(\.id).filter(pending.contains)
+            order += decisions.map(\.id).filter { !pending.contains($0) }
+            if let id = presentation?.exercise.entry.id {
+                order.removeAll { $0 == id }
+                order.insert(id, at: 0)
+            } else if continuing {
+                plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
+            }
         }
-        let count = target?.day == day ? todayTarget :
-            plannedCount(minutes: dailyMinutes, words: order.compactMap { entries[$0] }, at: date)
+        let count = minutes == nil && plannedDay == day && target?.day == day ? todayTarget :
+            plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
+                         starting: keepProgress ? index : 0, at: date)
         let reasons = Dictionary(uniqueKeysWithValues: decisions.map { ($0.id, $0.reason) })
-        try record(.planned(day: day, order: order, target: count, reasons: reasons,
-                            load: decisions.first?.load, comparison: comparison))
+        return .planned(day: day, order: order, target: count, reasons: reasons,
+                        load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
     }
 
     func open(_ entry: StudyWord, at time: Date? = nil) throws {
@@ -642,10 +666,23 @@ enum StudyEvent: Codable {
     }
 
     func restart() throws {
-        if current == nil && !queue.isEmpty { try schedule(at: now()) }
+        if current == nil && !queue.isEmpty { try record(schedule(at: now())) }
+    }
+
+    private func invalidatesComparison(_ event: StudyEvent) -> Bool {
+        switch event {
+        case .added, .exam, .removeExam: return true
+        case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
+        case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
+        default: return false
+        }
     }
 
     func record(_ event: StudyEvent?) throws {
+        try record(event, revision: nil)
+    }
+
+    private func record(_ event: StudyEvent?, revision: StudyEvent?) throws {
         let end = now()
         var events: [StudyEvent] = []
         if let activityStart, end > activityStart {
@@ -665,7 +702,13 @@ enum StudyEvent: Codable {
             append(on: lastDay, until: end)
         }
         // Commit time before the transition that consumes a phase or completes the question.
-        if let event { events.append(event) }
+        if let event {
+            if let comparisonDay, invalidatesComparison(event), comparisonDay == plan.day(containing: end) {
+                events.append(.cancelComparison(comparisonDay))
+            }
+            events.append(event)
+        }
+        if let revision { events.append(revision) }
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
             for event in events {
@@ -757,6 +800,7 @@ enum StudyEvent: Codable {
         case exposure(String, Date)
         case answer(Int)
         indirect case comparison(RetentionPlan, Date)
+        case cancelComparison(Date)
         case finished(String, Exercise.Direction, Date, Date, Double)
     }
     private var history: [Evidence] = []
@@ -779,6 +823,8 @@ enum StudyEvent: Codable {
             memory.expose(id, at: date)
         case .comparison(let comparison, let day):
             memory.beginComparison(comparison, day: day)
+        case .cancelComparison(let day):
+            memory.cancelComparison(on: day)
         case .finished(let id, let direction, let at, let day, let seconds):
             memory.finishActivity(id, direction: direction, at: at, day: day, seconds: seconds)
         case .answer(let index):
@@ -828,24 +874,26 @@ enum StudyEvent: Codable {
             needsPlan = true
         case .insight(let insight):
             applyInsight(insight)
+        case .cancelComparison(let day):
+            remember(.cancelComparison(day))
         case .budget(let minutes, let day, let count):
             normalMinutes = minutes
             if let day {
                 if override?.day != day { extraDay = nil }
                 insights.changedBudget(on: day)
-                setTarget(count, on: day)
+                if let count { setTarget(count, on: day) }
             }
         case .todayBudget(let minutes, let day, let count):
             override = minutes.map { (day, $0) }
             extraDay = nil
-            setTarget(count, on: day)
+            if let count { setTarget(count, on: day) }
         case .activity(let day, let seconds, let extra):
             addSeconds(seconds, on: day, extra: extra == true)
         case .slice(let slice):
             guard presentation?.id == slice.id else { return }
             slices.append(slice)
             addSeconds(slice.seconds, on: slice.day, extra: presentation?.extra == true)
-        case .planned(let day, let order, let count, let reasons, let load, let comparison):
+        case .planned(let day, let order, let count, let reasons, let load, let comparison, let keepProgress):
             plannedDay = day
             needsPlan = false
             stoppedForToday = false
@@ -857,12 +905,13 @@ enum StudyEvent: Codable {
             guard let order else { return }
             reviewLoad = load
             self.reasons = reasons ?? [:]
+            queue = order.compactMap { entries[$0] }
+            if keepProgress == true { return }
             priority.merge(nextPriority) { _, new in new }
             priority.merge(retries) { _, new in new }
             nextPriority.removeAll()
             retries.removeAll()
             index = 0
-            queue = order.compactMap { entries[$0] }
         case .opened(let id, let date):
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
