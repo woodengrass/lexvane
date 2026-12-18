@@ -297,7 +297,11 @@ enum StudyEvent: Codable {
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
     private(set) var enrolledWords: [StudyWord] = []
-    private var retries: [String: Exercise.Direction] = [:]
+    private struct Retry {
+        let direction: Exercise.Direction
+        let gap: Int
+    }
+    private var retries: [String: Retry] = [:]
     private var priority: [String: Exercise.Direction] = [:]
     private var nextPriority: [String: Exercise.Direction] = [:]
     private(set) var recent: [StudyWord] = []
@@ -583,13 +587,13 @@ enum StudyEvent: Codable {
                              load: reviewLoad, remainingCount: count, shown: skip ? nil : presentation,
                              submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
                              unrevealedExtraCard: presentation?.extra == true && presentation?.exercise.mode == .card && !revealed,
-                             elapsed: elapsed, revealed: revealed, retries: retries, priority: priority,
+                             elapsed: elapsed, revealed: revealed, retries: retries.mapValues(\.direction), priority: priority,
                              nextPriority: nextPriority, cardHistory: cardHistory, recentWords: recentWords)
     }
 
     private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
                           pending: Bool = true) -> Exercise {
-        if pending, let direction = retries[entry.id] ?? priority[entry.id] ?? nextPriority[entry.id] {
+        if pending, let direction = retries[entry.id]?.direction ?? priority[entry.id] ?? nextPriority[entry.id] {
             return Exercise(entry: entry, mode: .card, direction: direction, options: [])
         }
         return planner.exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
@@ -688,7 +692,7 @@ enum StudyEvent: Codable {
         var order: [String]
         if keepProgress {
             order = queue.map(\.id)
-            plan.reorder(&order, startingAt: index + (presentation == nil ? 0 : 1),
+            plan.reorder(&order, startingAt: pendingStart,
                          fixed: Set(retries.keys).union(priority.keys), decisions: decisions)
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
@@ -975,17 +979,67 @@ enum StudyEvent: Codable {
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar else { return }
         if !wasRetry, let gap {
-            var seen = Set<String>()
-            for position in queue.indices.dropFirst(index + 1) {
-                seen.insert(queue[position].id)
-                if seen.count == gap {
-                    queue.insert(word, at: position + 1)
-                    retries[word.id] = exercise.direction
-                    return
-                }
+            placeRetry(word, retry: Retry(direction: exercise.direction, gap: gap), after: index)
+        } else {
+            nextPriority[word.id] = exercise.direction
+        }
+    }
+
+    private var pendingStart: Int {
+        guard let presentation, entries[presentation.exercise.entry.id] != nil else { return index }
+        return index + 1
+    }
+
+    private func placeRetry(_ word: StudyWord, retry: Retry, after original: Int) {
+        var seen = Set<String>()
+        for position in queue.indices.dropFirst(original + 1) {
+            seen.insert(queue[position].id)
+            if seen.count == retry.gap {
+                queue.insert(word, at: max(pendingStart, position + 1))
+                retries[word.id] = retry
+                return
             }
         }
-        nextPriority[word.id] = exercise.direction
+        retries.removeValue(forKey: word.id)
+        nextPriority[word.id] = retry.direction
+    }
+
+    private func respacePendingRetries() {
+        guard !retries.isEmpty else { return }
+        let start = pendingStart
+        let pending = queue.dropFirst(start).filter { retries[$0.id] != nil }
+        guard !pending.isEmpty else { return }
+        queue[start...].removeAll { retries[$0.id] != nil }
+        for word in pending {
+            guard let retry = retries[word.id],
+                  let original = queue.prefix(index).lastIndex(where: { $0.id == word.id }) else { continue }
+            placeRetry(word, retry: retry, after: original)
+        }
+    }
+
+    private func reorderPendingWords(_ order: [String]) {
+        // A saved budget revision ranks pending words. Its old retry slots may no
+        // longer fit the catalog, so keep the slots derived from the ratings.
+        let ranked = Set(order)
+        let slots = queue.indices.dropFirst(pendingStart).filter {
+            let id = queue[$0].id
+            return retries[id] == nil && priority[id] == nil && ranked.contains(id)
+        }
+        var pending = Set(slots.map { queue[$0].id })
+        let words = order.compactMap { pending.remove($0) == nil ? nil : entries[$0] }
+        for (position, word) in zip(slots, words) { queue[position] = word }
+    }
+
+    private func alignShownWord(_ id: String) {
+        // A catalog change can move a retry or leave too few words to schedule it.
+        // The saved presentation still owns this slot, including during historical replay.
+        guard let word = entries[id], queue.dropFirst(index).first?.id != id else { return }
+        if let position = queue.dropFirst(index).firstIndex(where: { $0.id == id }) {
+            queue.remove(at: position)
+        } else if let direction = nextPriority.removeValue(forKey: id) {
+            retries[id] = Retry(direction: direction, gap: policy.retryGapWords)
+        }
+        queue.insert(word, at: index)
     }
 
     private func applyCorrections(to shown: Presentation) {
@@ -1126,10 +1180,13 @@ enum StudyEvent: Codable {
             guard let order else { return }
             reviewLoad = load
             self.reasons = reasons ?? [:]
+            if keepProgress == true {
+                reorderPendingWords(order)
+                return
+            }
             queue = order.compactMap { entries[$0] }
-            if keepProgress == true { return }
             priority.merge(nextPriority) { _, new in new }
-            priority.merge(retries) { _, new in new }
+            priority.merge(retries.mapValues(\.direction)) { _, new in new }
             nextPriority.removeAll()
             retries.removeAll()
             index = 0
@@ -1153,12 +1210,17 @@ enum StudyEvent: Codable {
             enrolledWords.removeAll { removed.contains($0.id) }
             index -= queue.prefix(index).filter { removed.contains($0.id) }.count
             queue.removeAll { removed.contains($0.id) }
-            if enrolledWords.isEmpty { target = nil }
+            respacePendingRetries()
+            if enrolledWords.isEmpty {
+                target = nil
+                insights.undoPlans()
+            }
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(let shown):
             step += 1
             let id = shown.exercise.entry.id
+            alignShownWord(id)
             undoableIDs.remove(id)
             firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }

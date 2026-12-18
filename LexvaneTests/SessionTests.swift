@@ -69,6 +69,89 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.current?.id, study.current?.id)
     }
 
+    private func undoInterveningWords(count: Int) throws -> StudySession {
+        let study = try session()
+        let order = Array(words.prefix(count))
+        try study.add(Array(order.prefix(2) + order.dropFirst(4)))
+        try study.add(Array(order[2...3]))
+        try study.record(.planned(day: study.plan.day(containing: now), order: order.map(\.id)))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(false, for: card.id)
+        let choice = try show(study)
+        try study.undoAddition()
+        XCTAssertEqual(study.presentation?.id, choice.id)
+        return study
+    }
+
+    func testUndoRestoresThreeDistinctWordsBeforeRetry() throws {
+        let study = try undoInterveningWords(count: 7)
+        for run in [study, try session()] {
+            XCTAssertEqual(run.queue.map(\.word), ["abandon", "borrow", "donate", "expand", "abandon", "hesitate"])
+            XCTAssertEqual(run.presentation?.id, study.presentation?.id)
+        }
+    }
+
+    func testUndoDefersRetryWhenThreeWordsNoLongerFit() throws {
+        let study = try undoInterveningWords(count: 5)
+        for run in [study, try session()] {
+            XCTAssertEqual(run.queue.map(\.word), ["abandon", "borrow", "donate"])
+            XCTAssertEqual(run.forecastQueue(at: now).nextPriority[words[0].id], .englishToChinese)
+        }
+    }
+
+    func testBudgetReplayCannotRestoreRetryWithoutEnoughInterveningWords() throws {
+        let study = try session()
+        try study.add(Array(words.prefix(4)))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(false, for: card.id)
+        try study.setTodayMinutes(10)
+        let catalog = Catalog(words: words.filter { $0 != words[1] }, version: "updated")
+        let replay = try session(catalog: catalog)
+        XCTAssertEqual(replay.queue.map(\.word), ["abandon", "clarify", "compare"])
+        XCTAssertEqual(replay.forecastQueue(at: now).nextPriority[words[0].id], card.exercise.direction)
+    }
+
+    func testWithdrawnInterveningWordKeepsOpenRetryAndItsSuccessor() throws {
+        let study = try session()
+        try study.add(Array(words.prefix(6)))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(false, for: card.id)
+        for _ in 0..<3 {
+            let choice = try show(study)
+            try study.reveal(true, for: choice.id)
+            try study.answer(choice.exercise.entry.id, for: choice.id)
+            try study.next(choice.id)
+        }
+        let retry = try show(study)
+        XCTAssertEqual(retry.exercise, card.exercise)
+        try study.reveal(true, for: retry.id)
+        let catalog = Catalog(words: words.filter { $0 != words[1] }, version: "updated")
+        let replay = try session(catalog: catalog)
+        XCTAssertEqual(replay.presentation?.id, retry.id)
+        XCTAssertEqual(replay.queue[replay.index], card.exercise.entry)
+        try replay.rate(true, for: retry.id)
+        for run in [replay, try session(catalog: catalog)] {
+            XCTAssertEqual(run.answers.map(\.exercise), study.answers.map(\.exercise))
+            XCTAssertEqual(run.todayCompleted, 5)
+            XCTAssertEqual(run.queue.dropFirst(run.index).map(\.word), ["donate", "expand"])
+        }
+    }
+
+    func testUndoAllDoesNotCountEmptyDaysTowardUsageReminder() throws {
+        let study = try session()
+        try study.add(words)
+        try study.undoAddition()
+        now.addTimeInterval(14 * 86400)
+        try study.add(words)
+        for run in [study, try session()] {
+            XCTAssertNil(run.recentUsage.seconds)
+            XCTAssertFalse(run.recentUsage.remind)
+        }
+    }
+
     private func openChoice() throws -> (StudySession, Presentation) {
         let study = try session()
         try study.add(words)
