@@ -1,6 +1,6 @@
 {
-  "schema_version": 8,
-  "policy_version": "1.8",
+  "schema_version": 9,
+  "policy_version": "1.9",
   "product": {
     "_note": "產品規則必須遵守，數值可配置並版本化。",
     "self_rating_enabled": false,
@@ -8,8 +8,23 @@
     "case_sensitive_grading": false,
     "automatic_enrollment": false,
     "lookup_alone_changes_grade": false,
-    "typing_window": 20,
-    "ordinary_typing_max": 2,
+    "practice": {
+      "automatic_mix": ["flashcard", "choice", "delayed_choice"],
+      "flashcard_recall_then_flip": true,
+      "flashcard_scored": false,
+      "choice_directions": ["en_to_zh", "zh_to_en"],
+      "choice_count": 4,
+      "choice_delay_seconds": 4,
+      "early_reveal_allowed": true,
+      "record_actual_choice_reveal": true,
+      "waiting_is_grading_or_recall_evidence": false,
+      "recognition_evidence_separate_by_direction": true,
+      "options_require_existing_same_pos_entries_and_verified_senses": true,
+      "exclude_synonyms_aliases_and_ambiguous_choices": true,
+      "insufficient_options": "flashcard_only_mark_unverified",
+      "preserve_historical_questions": true,
+      "question_bank_or_per_question_generation_and_review_required": false
+    },
     "study_day_start_hour": 4,
     "initial_budget_example_minutes": 15,
     "exclude_background_time": true,
@@ -25,7 +40,8 @@
     "scope_reduction_changes_scoring": false,
     "original_exam_scope_is_progress_denominator": true,
     "due_review_backlog_is_not_mandatory_daily_work": true,
-    "unseen_contextual_exam_performance_is_primary_outcome": true,
+    "exam_outcomes": ["original_scope_coverage", "delayed_en_to_zh_recognition", "delayed_zh_to_en_recognition"],
+    "infer_context_or_spelling_mastery": false,
     "desired_retention_is_product_outcome": false,
     "one_presentation_max_independent_primary_grade": 1,
     "individual_parameters_stay_on_device": true,
@@ -57,7 +73,7 @@
     "stale_presentation_after_inactive_hours": 72,
     "stale_presentation_replacement_must_not_grade_unanswered_item": true,
     "opening_old_question_alone_does_not_extend_expiry": true,
-    "old_draft_submission_cannot_fabricate_delayed_recall": true,
+    "old_draft_submission_cannot_fabricate_delayed_recognition": true,
     "initial_memory_model_baseline": "FSRS-6 (21 parameters, S09)",
     "initial_baseline_grading_adapter": {
       "correct_independent": 3,
@@ -121,15 +137,13 @@
     },
     "evidence": {
       "foundation": {
-        "unaided_successes": 2,
-        "distinct_families": 2,
+        "independent_recognition_successes": 2,
         "delayed_successes": 1
       },
       "stable": {
         "delayed_successes": 3,
         "distinct_study_dates": 3,
-        "required_long_lag_days": 7,
-        "unseen_check_family_required": true
+        "required_long_lag_days": 7
       }
     },
     "time": {
@@ -144,9 +158,9 @@
       "planning_quantile": 0.75,
       "seed_seconds": {
         "teaching": 15,
-        "sentence_choice": 12,
-        "slot_choice": 10,
-        "typed_recall": 20,
+        "flashcard": 8,
+        "choice": 10,
+        "delayed_choice": 14,
         "feedback": 5
       }
     },

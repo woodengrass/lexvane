@@ -1,4 +1,6 @@
-# Prompts v2 (2026-11-07)
+# Prompts v2 (2026-11-07) — archived sentence pilot
+
+For V1 (plan 1.9), use `planning/v1/docs/05-content-pipeline.md`. Prepare reviewed word senses and translations for cards and bilingual choices. Do not run the sentence authoring or check-bank prompts below for this release.
 
 v1 stays frozen as history. v2 replaces `author.md`, `check-author.md` and
 `question-review.md` for all new authoring and revision work; the other v1
