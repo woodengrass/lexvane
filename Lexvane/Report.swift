@@ -4,12 +4,15 @@ enum ReportTarget {
     case missing(String)
     case entry(StudyWord)
     case question(Exercise)
+    case prompt(Exercise)
 
     var issues: [String] {
         switch self {
         case .missing: ["未收錄", "找不到詞形", "其他"]
         case .entry: ["詞義或詞性", "例句或翻譯", "拼字或詞形", "其他"]
         case .question: ["題意不清", "選項或正解", "其他"]
+        case .prompt(let exercise):
+            exercise.mode == .card ? ReportTarget.entry(exercise.entry).issues : ReportTarget.question(exercise).issues
         }
     }
 
@@ -39,12 +42,34 @@ enum ReportTarget {
             guard let missingTerm else { return nil }
             item = "缺詞：\(missingTerm)"
         case .entry(let word): item = "詞條：\(word.word)（\(word.id)）"
+        case .prompt(let exercise):
+            let mode = switch exercise.mode {
+            case .card: "單字卡"
+            case .choice: "選擇題"
+            case .delayed: "延遲顯示選項的選擇題"
+            }
+            let direction = exercise.direction == .englishToChinese ? "英翻中" : "中翻英"
+            item = "題目：\(exercise.prompt)（\(mode)・\(direction)）"
         case .question(let exercise):
             let options = exercise.options.map(\.id).joined(separator: ",")
             item = "題目：\(exercise.entry.id)｜\(exercise.mode.rawValue)｜\(exercise.direction.rawValue)\n選項：\(options)"
         }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return "lexvane｜\(issue)\n\(item)\n詞庫版本：\(version)" + (trimmed.isEmpty ? "" : "\n備註：\(trimmed)")
+    }
+}
+
+struct ReportFlag: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "flag")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(title))
     }
 }
 
@@ -59,15 +84,21 @@ struct ReportButton: View {
             Text("一次只能回報一個英文單字或短片語（最多 4 個詞、60 字元）。清單請用「批次加入」，每行一個。")
                 .font(.footnote)
         } else {
-            Button(title, systemImage: "flag") { showing = true }
-                .sheet(isPresented: $showing) {
-                    ReportView(target: target, version: version)
+            Group {
+                if case .entry = target {
+                    ReportFlag(title: title) { showing = true }
+                } else {
+                    Button(title, systemImage: "flag") { showing = true }
                 }
+            }
+            .sheet(isPresented: $showing) {
+                ReportView(target: target, version: version)
+            }
         }
     }
 }
 
-private struct ReportView: View {
+struct ReportView: View {
     let target: ReportTarget
     let version: String
     @Environment(\.dismiss) private var dismiss

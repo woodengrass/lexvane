@@ -1,19 +1,46 @@
 import SwiftUI
 
+private enum PracticeMode: Hashable { case today, extra }
+
 struct PracticeView: View {
     let session: StudySession
-    @State private var practicing = false
+    @Environment(\.scenePhase) private var phase
+    @State private var practice: PracticeMode?
     @State private var failed = false
 
     var body: some View {
         NavigationStack {
             List {
-                if !session.queue.isEmpty {
+                Section {
+                    Stepper("每天 \(session.dailyMinutes) 分鐘", value: Binding(
+                        get: { session.dailyMinutes },
+                        set: { minutes in
+                            do { try session.setDailyMinutes(minutes) } catch { failed = true }
+                        }
+                    ), in: 1...60)
+                    if !session.enrolledWords.isEmpty {
+                        if finished {
+                            Label("已完成今天的安排", systemImage: "checkmark.circle")
+                        } else if session.current == nil {
+                            Label("本輪練習完成", systemImage: "checkmark.circle")
+                        }
+                    }
+                }
+                if session.enrolledWords.isEmpty {
+                    ContentUnavailableView("還沒有學習單字",
+                                           systemImage: "rectangle.stack",
+                                           description: Text("到「字典」開啟詞條，點「加入學習」，或使用批次加入。"))
+                        .listRowBackground(Color.clear)
+                } else {
                     Section {
                         Button {
                             do {
+                                let optedIn = finished
+                                try session.prepareToday()
+                                guard !finished || optedIn else { return }
+                                let mode: PracticeMode = finished ? .extra : .today
                                 if session.current == nil { try session.restart() }
-                                practicing = true
+                                practice = mode
                             } catch { failed = true }
                         } label: {
                             Label(action, systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -22,109 +49,218 @@ struct PracticeView: View {
                         .controlSize(.large)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
-                    } footer: {
-                        Text("範例練習 · 本輪已練習 \(session.index + (session.feedback == nil ? 0 : 1)) / \(session.queue.count) 個單字")
                     }
                     Section("已加入") {
-                        ForEach(session.queue) { WordLabel(entry: $0) }
+                        ForEach(session.enrolledWords) { WordLabel(entry: $0) }
                     }
                 }
             }
-            .overlay {
-                if session.queue.isEmpty {
-                    ContentUnavailableView("還沒有學習單字",
-                                           systemImage: "rectangle.stack",
-                                           description: Text("到「字典」開啟其他詞條，點「加入學習」，或使用批次加入。"))
-                }
+            .onChange(of: phase) {
+                guard phase == .active, practice == nil else { return }
+                do { try session.prepareToday() } catch { failed = true }
             }
             .navigationTitle("學習")
-            .navigationDestination(isPresented: $practicing) { QuizView(session: session) }
+            .navigationDestination(item: $practice) { mode in
+                QuizView(session: session, mode: mode)
+            }
             .modifier(SaveFailure(showing: $failed))
         }
     }
 
+    private var finished: Bool {
+        session.presentation == nil && session.todayFinished
+    }
+
     private var action: String {
-        if session.current == nil { return "再練一次" }
-        if session.feedback != nil { return "繼續看答案" }
-        return session.index == 0 && session.presentation == nil ? "開始練習" : "繼續練習"
+        if finished { return "繼續加練" }
+        return session.spentSeconds > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
     }
 }
 
 private struct QuizView: View {
     let session: StudySession
-    @State private var confirmingPause = false
+    let mode: PracticeMode
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var automaticAdvance: UUID?
+    @State private var showingActions = false
+    @State private var pauseID: UUID?
+    @State private var report: Report?
     @State private var failed = false
+    @State private var extraPractice = false
+
+    private var finished: Bool {
+        session.presentation == nil && session.todayFinished && mode == .today && !extraPractice
+    }
+
+    private var studying: Bool {
+        phase == .active && report == nil && !showingActions && pauseID == nil
+            && session.current != nil && !finished
+    }
+
+    private struct Report: Identifiable {
+        let id = UUID()
+        let target: ReportTarget
+        let version: String
+    }
+
+    private var previous: PracticeAnswer? {
+        session.answers.dropLast(session.feedback == nil ? 0 : 1).last
+    }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let shown = session.presentation {
-                let entry = shown.exercise.entry
-                List {
-                    if let answer = session.feedback {
-                        Section(shown.exercise.prompt) {
-                            Label(answer.correct ? "答對了" : "答錯了",
-                                  systemImage: answer.correct ? "checkmark.circle.fill" : "xmark.circle")
-                                .font(.headline)
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("正解：\(entry.word) · \(entry.meaning)").bold()
-                                if !answer.correct {
-                                    Text("你選了：\(answer.option.word) · \(answer.option.meaning)")
-                                }
-                            }
-                            .padding(.vertical, 6)
-                        }
-                        Button(session.index + 1 == session.queue.count ? "完成練習" : "下一題") {
-                            save { try session.next(shown.id) }
-                        }
-                        ReportButton(target: .question(answer.exercise), version: answer.version, title: "回報題目錯誤")
-                        if session.paused.contains(answer.exercise.questionID) {
-                            Label("這題已暫停，仍可練習這個單字的其他題目。", systemImage: "pause.circle")
-                        } else {
-                            Button("暫停這題", systemImage: "pause.circle") { confirmingPause = true }
-                                .confirmationDialog("暫停這題？", isPresented: $confirmingPause, titleVisibility: .visible) {
-                                    Button("確認暫停", role: .destructive) {
-                                        save { try session.pause(shown.id) }
-                                    }
-                                    Button("取消", role: .cancel) {}
-                                } message: {
-                                    Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
-                                }
-                        }
-                    } else {
-                        ExerciseView(exercise: shown.exercise, selection: session.selection, revealed: session.revealed,
-                                     select: { option in save { try session.select(option, for: shown.id) } },
-                                     reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
-                                     submit: { save { try session.submit(shown.id) } },
-                                     advance: { save { try session.next(shown.id) } },
-                                     delay: .seconds(shown.delaySeconds))
-                        if shown.exercise.mode == .card && session.revealed {
-                            Section {
-                                ReportButton(target: .entry(entry), version: shown.version, title: "回報詞條錯誤")
-                            } header: {
-                                Text("單字卡不計分 · 辨認未驗證")
-                            }
-                        }
-                    }
-                }
+                ProgressView(value: Double(session.index + 1), total: Double(session.queue.count))
+                    .padding(.horizontal)
+                    .accessibilityHidden(true)
+                ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
+                             select: { answer($0, for: shown.id) },
+                             reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
+                             rate: { familiar in save { try session.rate(familiar, for: shown.id) } },
+                             advance: { advance(shown.id) },
+                             delay: .seconds(shown.delaySeconds))
                 .id(shown.id)
-                .navigationTitle("第 \(session.index + 1) 個，共 \(session.queue.count) 個單字")
-            } else if let entry = session.current {
-                ProgressView().onAppear { save { try session.present(entry) } }
-            } else {
-                ContentUnavailableView {
-                    Label("本輪練習完成", systemImage: "checkmark.circle")
-                } description: {
-                    Text("已練習 \(session.queue.count) 個單字。單字卡不計分，辨認未驗證。")
-                } actions: {
-                    Button("再練一次") {
-                        do { try session.restart() } catch { failed = true }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if session.feedback?.correct == true && automaticAdvance == nil {
+                    Button(session.index + 1 == session.queue.count ? "完成練習" : "下一題") {
+                        advance(shown.id)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .padding(.bottom)
+                }
+            } else if !finished, let entry = session.current {
+                ProgressView().onChange(of: studying, initial: true) {
+                    if studying { save { try session.present(entry) } }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(finished ? "已完成今天的安排" : "本輪練習完成", systemImage: "checkmark.circle")
+                } description: {
+                    Text("本輪已完成 \(session.index) 題。單字卡不計分。")
+                } actions: {
+                    Button("完成") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    if finished {
+                        Button("繼續加練") {
+                            save {
+                                if session.current == nil { try session.restart() }
+                                extraPractice = true
+                            }
+                        }
+                    }
                 }
             }
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if session.presentation != nil {
+                ToolbarItem(placement: .principal) {
+                    Text("\(session.isRetry ? "再練一次 · " : "")\(session.index + 1) / \(session.queue.count)")
+                        .font(.headline.monospacedDigit())
+                        .accessibilityLabel("第 \(session.index + 1) 題，共 \(session.queue.count) 題")
+                }
+            }
+            if session.presentation != nil || previous != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    flag
+                }
+            }
+        }
+        .sheet(item: $report) { item in
+            ReportView(target: item.target, version: item.version)
+        }
+        .alert("暫停這組題目？", isPresented: Binding(get: { pauseID != nil }, set: { if !$0 { pauseID = nil } }),
+               presenting: pauseID) { id in
+            Button("確認暫停", role: .destructive) { save { try session.pause(id) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
+        }
+        .onChange(of: studying, initial: true) {
+            save {
+                if studying { try session.startActivity() }
+                else { try session.stopActivity() }
+            }
+        }
+        .onDisappear {
+            automaticAdvance = nil
+            save { try session.stopActivity() }
+        }
+        .onChange(of: phase) { automaticAdvance = nil }
+        .onChange(of: voiceOver) { automaticAdvance = nil }
+        .task(id: automaticAdvance) {
+            guard let id = automaticAdvance else { return }
+            do { try await Task.sleep(for: .milliseconds(session.correctFeedbackMilliseconds)) }
+            catch { return }
+            guard !Task.isCancelled, automaticAdvance == id, studying, !voiceOver,
+                  session.feedback?.correct == true else { return }
+            advance(id)
+        }
         .modifier(SaveFailure(showing: $failed))
+    }
+
+    private var flag: some View {
+        let shown = session.presentation
+        let last = previous
+        let answered = session.feedback != nil
+        return ReportFlag(title: answered ? "回報錯誤或暫停這組題目" : "回報內容錯誤") {
+            automaticAdvance = nil
+            if let shown {
+                if answered || last != nil { showingActions = true }
+                else { reportCurrent(shown) }
+            } else if let last {
+                report = Report(target: .question(last.exercise), version: last.version)
+            }
+        }
+        .confirmationDialog("回報與暫停", isPresented: $showingActions) {
+            if let shown {
+                Button(shown.exercise.mode == .card ? "回報這張單字卡" : "回報這一題") { reportCurrent(shown) }
+                if let last {
+                    Button("回報上一道已答選擇題") {
+                        report = Report(target: .question(last.exercise), version: last.version)
+                    }
+                }
+                if answered {
+                    let paused = session.paused.contains(shown.exercise.questionID)
+                    Button(paused ? "這組題目已暫停" : "暫停這組題目") { pauseID = shown.id }
+                        .disabled(paused)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func reportCurrent(_ shown: Presentation) {
+        let target: ReportTarget
+        if session.feedback != nil {
+            target = .question(shown.exercise)
+        } else if shown.exercise.mode == .card && session.revealed {
+            target = .entry(shown.exercise.entry)
+        } else {
+            target = .prompt(shown.exercise)
+        }
+        report = Report(target: target, version: shown.version)
+    }
+
+    private func answer(_ option: String, for id: UUID) {
+        guard session.presentation?.id == id, session.feedback == nil else { return }
+        save {
+            try session.answer(option, for: id)
+            if session.feedback?.correct == true && !voiceOver && phase == .active {
+                automaticAdvance = id
+            }
+        }
+    }
+
+    private func advance(_ id: UUID) {
+        guard session.presentation?.id == id, session.feedback != nil else { return }
+        automaticAdvance = nil
+        save { try session.next(id) }
     }
 
     private func save(_ action: () throws -> Void) {

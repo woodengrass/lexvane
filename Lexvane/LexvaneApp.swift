@@ -10,6 +10,8 @@ struct LexvaneApp: App {
 }
 
 private struct StudyRoot: View {
+    private enum Page: Hashable { case dictionary, study }
+    @State private var page = Page.dictionary
     @State private var session: StudySession?
     @State private var failed = false
 
@@ -18,10 +20,15 @@ private struct StudyRoot: View {
         if StudyWord.previewWords.isEmpty {
             NoCatalog()
         } else if let session {
-            TabView {
-                Tab("字典", systemImage: "book") { DictionaryView(session: session) }
-                Tab("學習", systemImage: "rectangle.stack") { PracticeView(session: session) }
+            TabView(selection: $page) {
+                Tab("字典", systemImage: "book", value: Page.dictionary) { DictionaryView(session: session) }
+                Tab("學習", systemImage: "rectangle.stack", value: Page.study) { PracticeView(session: session) }
             }
+            .onChange(of: page) {
+                guard page == .study else { return }
+                do { try session.prepareToday() } catch { failed = true }
+            }
+            .modifier(SaveFailure(showing: $failed))
         } else if failed {
             ContentUnavailableView {
                 Label("無法讀取學習紀錄", systemImage: "exclamationmark.triangle")
@@ -38,12 +45,18 @@ private struct StudyRoot: View {
 
     #if DEBUG
     private func load() {
+        failed = false
         do {
             let folder = URL.applicationSupportDirectory
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
-            session = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
-                                       policy: PracticePolicy.bundled())
+            let loaded = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
+                                          policy: PracticePolicy.bundled())
+            try loaded.prepareToday()
+            if !loaded.enrolledWords.isEmpty && loaded.current != nil && !loaded.todayFinished {
+                page = .study
+            }
+            session = loaded
         } catch {
             failed = true
         }

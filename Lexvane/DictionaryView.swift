@@ -122,15 +122,17 @@ private struct EntryView: View {
                 .disabled(added)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
-            }
-            Section {
-                ReportButton(target: .entry(entry), version: session.catalog.version)
             } footer: {
                 Text("範例詞庫 · 未審核")
             }
         }
         .navigationTitle(entry.word)
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ReportButton(target: .entry(entry), version: session.catalog.version, title: "回報詞條錯誤")
+            }
+        }
         .modifier(SaveFailure(showing: $failed))
     }
 }
