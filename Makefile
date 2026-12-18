@@ -30,3 +30,16 @@ check: check-reports
 check-reports:
 	set -o pipefail; npm --prefix services/reports test | awk '{ print } /^# pass [1-9][0-9]*$$/ { ran=1 } \
 		END { if (!ran) { print "No passing Worker tests" > "/dev/stderr"; exit 1 } }'
+
+RELEASE_APP := .agent/release-preflight/Build/Products/Release-iphoneos/Lexvane.app
+
+.PHONY: check-release
+check-release:
+	xcodebuild -quiet -scheme Lexvane -configuration Release -destination 'generic/platform=iOS' \
+		-derivedDataPath .agent/release-preflight CODE_SIGNING_ALLOWED=NO \
+		'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' clean build
+	status=0; \
+	xcrun swift tools/ReleaseCheck/main.swift "$(RELEASE_APP)" || status=1; \
+	xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
+		--pack "$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \
+	exit $$status
