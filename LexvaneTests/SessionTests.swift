@@ -634,6 +634,39 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try self.session().todayExtraCompleted, 1)
     }
 
+    func testFinishedMinuteSurvivesTravelUntilFourInTheNewTimeZone() throws {
+        now = try Date("2026-12-18T12:00:00+08:00", strategy: .iso8601)
+        func open(_ zone: String) throws -> StudySession {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+            return try StudySession(catalog: Catalog(words: words, version: "test"), url: url,
+                                    calendar: calendar, now: { self.now })
+        }
+        let taipei = try open("Asia/Taipei")
+        try taipei.add(words)
+        try taipei.setTodayMinutes(1)
+        try taipei.startActivity()
+        let card = try show(taipei)
+        now.addTimeInterval(60)
+        try taipei.reveal(true, for: card.id)
+        try taipei.rate(true, for: card.id)
+        try taipei.stopActivity()
+        XCTAssertTrue(taipei.todayFinished)
+
+        let tokyo = try open("Asia/Tokyo")
+        try tokyo.prepareNext()
+        XCTAssertEqual(tokyo.todayMinutes, 1)
+        XCTAssertEqual(tokyo.todayTarget, taipei.todayTarget)
+        XCTAssertEqual(tokyo.todayCompleted, 1)
+        XCTAssertEqual(tokyo.spentSeconds, 60)
+        XCTAssertTrue(tokyo.todayFinished)
+        now = try Date("2026-12-19T04:00:00+09:00", strategy: .iso8601)
+        try tokyo.prepareNext()
+        XCTAssertNil(tokyo.todayMinutes)
+        XCTAssertEqual(tokyo.todayCompleted, 0)
+        XCTAssertFalse(tokyo.todayFinished)
+    }
+
     func testTodayOverrideResetsAtFourWithoutReplacingOrGradingTheOpenQuestion() throws {
         now = try Date("2027-01-15T03:59:56Z", strategy: .iso8601)
         let original = try session()
