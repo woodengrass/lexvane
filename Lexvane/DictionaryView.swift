@@ -397,11 +397,11 @@ private struct BatchView: View {
     @State private var importing = false
     @State private var importFailed = false
     @State private var selections: [String: String] = [:]
+    @State private var batch = Catalog.Batch()
     @FocusState private var editing: Bool
     @State private var failed = false
 
     var body: some View {
-        let batch = session.catalog.preview(input, enrolled: session.enrolled, selections: selections)
         NavigationStack {
             Form {
                 Section("貼上英文單字，每行一個") {
@@ -450,7 +450,12 @@ private struct BatchView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: input) { selections.removeAll() }
+            .onChange(of: input) {
+                selections.removeAll()
+                refreshPreview()
+            }
+            .onChange(of: selections) { refreshPreview() }
+            .onChange(of: session.enrolled) { refreshPreview() }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
                     let url = try result.get()
@@ -481,5 +486,9 @@ private struct BatchView: View {
             }
             .modifier(SaveFailure(showing: $failed))
         }
+    }
+
+    private func refreshPreview() {
+        batch = session.catalog.preview(input, enrolled: session.enrolled, selections: selections)
     }
 }
