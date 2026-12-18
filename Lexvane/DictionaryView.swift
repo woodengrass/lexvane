@@ -33,7 +33,7 @@ struct DictionaryView: View {
                         Section("拼字建議") { rows(suggestions) }
                     }
                 }
-                Section(term.isEmpty ? "範例詞庫 · 未審核" : "搜尋結果") {
+                Section {
                     if matches.isEmpty {
                         let target = ReportTarget.missing(query)
                         ContentUnavailableView {
@@ -53,6 +53,16 @@ struct DictionaryView: View {
                         }
                     } else {
                         rows(matches)
+                    }
+                } header: {
+                    if term.isEmpty {
+                        #if DEBUG
+                        Text("範例詞庫 · 未審核")
+                        #else
+                        Text("離線詞庫")
+                        #endif
+                    } else {
+                        Text("搜尋結果")
                     }
                 }
             }
@@ -147,12 +157,14 @@ private struct EntryView: View {
             if added {
                 WordMasteryView(session: session, entry: entry)
             }
-            Section("例句") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(entry.example).font(.title3).lineSpacing(3)
-                    Text(entry.translation).foregroundStyle(.secondary)
+            if !entry.example.isEmpty {
+                Section("例句") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(entry.example).font(.title3).lineSpacing(3)
+                        Text(entry.translation).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
             }
             Section {
                 if !added && session.insights.shouldSuggest(entry.id, on: day) {
@@ -185,7 +197,9 @@ private struct EntryView: View {
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
             } footer: {
+                #if DEBUG
                 Text("範例詞庫 · 未審核")
+                #endif
             }
         }
         .navigationTitle(entry.word)

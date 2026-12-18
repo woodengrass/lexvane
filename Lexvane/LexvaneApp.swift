@@ -2,12 +2,23 @@ import SwiftUI
 
 @main
 struct LexvaneApp: App {
+    #if !DEBUG
+    private let vocabulary = Result { try BundledVocabulary.load() }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            StudyRoot(catalog: .preview)
+            StudyRoot(catalog: .preview, sources: [])
             #else
-            NoCatalog()
+            switch vocabulary {
+            case .success(let pack?):
+                StudyRoot(catalog: pack.catalog, sources: pack.sources)
+            case .success(nil):
+                NoCatalog(damaged: false)
+            case .failure:
+                NoCatalog(damaged: true)
+            }
             #endif
         }
     }
@@ -15,6 +26,7 @@ struct LexvaneApp: App {
 
 private struct StudyRoot: View {
     let catalog: Catalog
+    let sources: [VocabularyPack.Source]
     private enum Page: Hashable { case dictionary, study, exams }
     @State private var page = Page.dictionary
     @State private var practicePath: [PracticeMode] = []
@@ -27,7 +39,7 @@ private struct StudyRoot: View {
     var body: some View {
         content.sheet(isPresented: $settings) {
             if let store {
-                DataSettings(store: store, session: session) { replacement in
+                DataSettings(store: store, session: session, version: catalog.version, sources: sources) { replacement in
                     practicePath = []
                     page = .dictionary
                     failed = false
@@ -40,7 +52,7 @@ private struct StudyRoot: View {
 
     @ViewBuilder private var content: some View {
         if catalog.words.isEmpty {
-            NoCatalog()
+            NoCatalog(damaged: true)
         } else if let session {
             TabView(selection: $page) {
                 Tab("字典", systemImage: "book", value: Page.dictionary) {
@@ -101,9 +113,18 @@ private struct StudyRoot: View {
 }
 
 private struct NoCatalog: View {
+    let damaged: Bool
+
     var body: some View {
-        ContentUnavailableView("尚未安裝詞庫", systemImage: "book.closed",
-                               description: Text("此版本未附離線詞庫，暫時無法查字或練習。請使用含詞庫的版本。"))
+        NavigationStack {
+            ContentUnavailableView {
+                Label(damaged ? "無法讀取離線詞庫" : "此版本未附離線詞庫", systemImage: "book.closed")
+            } description: {
+                Text("暫時無法查字、學習或規劃考試。原有資料已保留，請更新至含完整詞庫的版本，切勿刪除 App。")
+            } actions: {
+                NavigationLink("隱私與資料") { PrivacyView() }
+            }
+        }
     }
 }
 

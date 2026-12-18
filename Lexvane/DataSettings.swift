@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 struct DataSettings: View {
     let store: StudyStore
     let session: StudySession?
+    let version: String
+    let sources: [VocabularyPack.Source]
     let replaced: (StudySession) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var document: BackupDocument?
@@ -20,6 +22,37 @@ struct DataSettings: View {
             Form {
                 backupSection
                 deletionSection
+                Section("關於 Lexvane") {
+                    NavigationLink("隱私與資料") { PrivacyView() }
+                    if let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        LabeledContent("App 版本", value: appVersion)
+                    }
+                    LabeledContent("詞庫版本", value: version)
+                    #if DEBUG
+                    Text("範例詞庫 · 未審核").foregroundStyle(.secondary)
+                    #else
+                    NavigationLink("詞庫來源與授權") {
+                        List(sources, id: \.id) { source in
+                            Section("\(source.id) · \(source.version)") {
+                                Text(source.attribution)
+                                Text(source.license)
+                            }
+                        }
+                        .navigationTitle("詞庫來源與授權")
+                    }
+                    #endif
+                    NavigationLink("FSRS 授權") {
+                        ScrollView {
+                            if let url = Bundle.main.url(forResource: "FSRS-LICENSE", withExtension: "txt"),
+                               let license = try? String(contentsOf: url, encoding: .utf8) {
+                                Text(license).padding().textSelection(.enabled)
+                            } else {
+                                Text("無法讀取授權文件。")
+                            }
+                        }
+                        .navigationTitle("FSRS 授權")
+                    }
+                }
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
@@ -50,7 +83,7 @@ struct DataSettings: View {
         } header: {
             Text("學習資料")
         } footer: {
-            Text("備份包含查詢紀錄、學習進度、考試與時間設定。檔案未加密，請存放在安全的位置，只還原自己的備份。")
+            Text("備份包含查詢紀錄、學習進度、考試與時間設定。檔案未加密，上限為 256 MiB。請存放在安全的位置，只還原自己的備份。")
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) {
             switch $0 {
@@ -138,7 +171,7 @@ struct DataSettings: View {
                 case .damaged: "備份已損毀或不完整。請選擇其他備份。"
                 case .incompatible: "備份與目前的 App 或詞庫不相容。"
                 case .replay: "備份中的學習紀錄無法還原。請選擇其他備份。"
-                case .tooLarge: "備份超過 256 MB，無法處理。"
+                case .tooLarge: "備份超過 256 MiB，無法處理。"
                 default: "無法存取檔案。請確認檔案可用、裝置已解鎖且有足夠空間。"
                 }
                 message = "\(reason)原有資料未變更。"

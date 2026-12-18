@@ -16,6 +16,7 @@
 - 依已核准來源建立詞彙包：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（不覆寫舊包；輸入說明：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary --help`）
 - 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）
 - 發行前檢查：`make check-release`（通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不安裝、不上傳，不能取代真機及授權驗收）
+- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
 - 執行固定種子等時對照：`.agent/learning-simulation`
