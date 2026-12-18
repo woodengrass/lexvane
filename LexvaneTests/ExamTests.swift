@@ -93,6 +93,78 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(progress.missing.map(\.term), ["unknown"])
     }
 
+    private func forecastSession(url: URL, now: @escaping () -> Date) throws -> StudySession {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return try StudySession(catalog: .preview, url: url, calendar: calendar, now: now)
+    }
+
+    private func completeNext(_ session: StudySession, familiar: Bool = true) throws -> Exercise {
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let shown = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: shown.id)
+        if shown.exercise.mode == .card {
+            try session.rate(familiar, for: shown.id)
+        } else {
+            try session.answer(shown.exercise.entry.id, for: shown.id)
+            try session.next(shown.id)
+        }
+        return shown.exercise
+    }
+
+    func testForecastCountsSpacedRetryAgainstTodaysNewWords() throws {
+        let words = StudyWord.previewWords
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
+                              timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        for familiar in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let session = try forecastSession(url: url, now: { self.date })
+            try session.saveExam(scope)
+            try session.setTodayMinutes(2)
+            let first = try completeNext(session, familiar: familiar)
+            let forecast = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first)
+            var shown = [first]
+            while !session.todayFinished {
+                shown.append(try completeNext(session))
+            }
+            XCTAssertEqual(shown.indices.filter { shown[$0].entry == first.entry }, familiar ? [0] : [0, 4])
+            let actual = scope.progress(memory: session.memory, at: date)
+            XCTAssertEqual(actual.reached, session.todayTarget - (familiar ? 0 : 1))
+            XCTAssertEqual(forecast.progress.reached, actual.reached, "familiar: \(familiar)")
+        }
+    }
+
+    func testForecastDoesNotGradeDeferredCardOnTheNextDay() throws {
+        let word = StudyWord.previewWords[0]
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86415),
+                              timeZoneID: "Asia/Taipei", items: [.init(term: word.word, wordID: word.id)])
+        for familiar in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var now = date
+            let session = try forecastSession(url: url, now: { now })
+            try session.saveExam(scope)
+            let first = try completeNext(session, familiar: familiar)
+            now.addTimeInterval(86400)
+            try session.prepareToday()
+            let forecast = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first)
+            let next = try completeNext(session)
+            if familiar {
+                XCTAssertEqual(next.mode, .choice)
+            } else {
+                XCTAssertEqual(next, first)
+                XCTAssertEqual(session.memory.status(word.id, direction: first.direction, at: now).lastExposure, now)
+            }
+            let actual = scope.progress(memory: session.memory, at: now)
+            let checked = actual.english.checked + actual.chinese.checked
+            XCTAssertEqual(checked, familiar ? 1 : 0)
+            XCTAssertEqual(forecast.progress.english.checked + forecast.progress.chinese.checked, checked,
+                           "familiar: \(familiar)")
+        }
+    }
+
     func testForecastMeasuresDelayWhenTheQuestionAppears() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
