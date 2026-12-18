@@ -21,6 +21,7 @@ struct StudyWord: Identifiable, Codable, Hashable {
         case phrase(String, translation: String?)
     }
     var firstUsage: FirstUsage? = nil
+    var excludedOptionIDs: [String]? = nil
 
     func usageDetail() -> CardDetail {
         let english: String
