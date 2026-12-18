@@ -23,11 +23,7 @@ struct PracticeView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     } footer: {
-                        if session.allPaused {
-                            Text("所有題目已暫停。請到「字典」加入其他單字。")
-                        } else {
-                            Text("範例練習 · 本輪已練習 \(session.index + (session.feedback == nil ? 0 : 1)) / \(session.queue.count) 個單字")
-                        }
+                        Text("範例練習 · 本輪已練習 \(session.index + (session.feedback == nil ? 0 : 1)) / \(session.queue.count) 個單字")
                     }
                     Section("已加入") {
                         ForEach(session.queue) { WordLabel(entry: $0) }
@@ -36,7 +32,7 @@ struct PracticeView: View {
             }
             .overlay {
                 if session.queue.isEmpty {
-                    ContentUnavailableView(session.allPaused ? "所有題目已暫停" : "還沒有學習單字",
+                    ContentUnavailableView("還沒有學習單字",
                                            systemImage: "rectangle.stack",
                                            description: Text("到「字典」開啟其他詞條，點「加入學習」，或使用批次加入。"))
                 }
@@ -56,7 +52,6 @@ struct PracticeView: View {
 
 private struct QuizView: View {
     let session: StudySession
-    @Environment(\.dismiss) private var dismiss
     @State private var confirmingPause = false
     @State private var failed = false
 
@@ -78,17 +73,12 @@ private struct QuizView: View {
                             }
                             .padding(.vertical, 6)
                         }
-                        Button(session.allPaused ? "返回學習" : session.index + 1 == session.queue.count ? "完成練習" : "下一題") {
-                            do {
-                                let returnToStudy = session.allPaused
-                                try session.next(shown.id)
-                                if returnToStudy { dismiss() }
-                            } catch { failed = true }
+                        Button(session.index + 1 == session.queue.count ? "完成練習" : "下一題") {
+                            save { try session.next(shown.id) }
                         }
                         ReportButton(target: .question(answer.exercise), version: answer.version, title: "回報題目錯誤")
-                        if session.paused.contains(entry.id) {
-                            Label(session.allPaused ? "所有題目已暫停。請到「字典」加入其他單字。" : "這題已暫停，重練時會跳過。",
-                                  systemImage: "pause.circle")
+                        if session.paused.contains(answer.exercise.questionID) {
+                            Label("這題已暫停，仍可練習這個單字的其他題目。", systemImage: "pause.circle")
                         } else {
                             Button("暫停這題", systemImage: "pause.circle") { confirmingPause = true }
                                 .confirmationDialog("暫停這題？", isPresented: $confirmingPause, titleVisibility: .visible) {
@@ -97,7 +87,7 @@ private struct QuizView: View {
                                     }
                                     Button("取消", role: .cancel) {}
                                 } message: {
-                                    Text("只在這台裝置生效。保留這次作答，重練時跳過這題，不算已掌握。")
+                                    Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
                                 }
                         }
                     } else {
@@ -120,9 +110,6 @@ private struct QuizView: View {
                 .navigationTitle("第 \(session.index + 1) 個，共 \(session.queue.count) 個單字")
             } else if let entry = session.current {
                 ProgressView().onAppear { save { try session.present(entry) } }
-            } else if session.allPaused {
-                ContentUnavailableView("所有題目已暫停", systemImage: "pause.circle",
-                                       description: Text("請到「字典」加入其他單字。"))
             } else {
                 ContentUnavailableView {
                     Label("本輪練習完成", systemImage: "checkmark.circle")

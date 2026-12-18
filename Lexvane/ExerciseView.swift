@@ -91,7 +91,6 @@ private struct RecallView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var elapsed: Duration = .zero
-    @State private var didReveal = false
 
     @ViewBuilder private var prompt: some View {
         Text(exercise.direction == .englishToChinese ? "先回想中文意思" : "先回想英文單字")
@@ -103,7 +102,7 @@ private struct RecallView: View {
     var body: some View {
         if exercise.mode == .card {
             Button {
-                show(manually: true)
+                reveal(true)
             } label: {
                 VStack(spacing: 20) {
                     prompt
@@ -120,7 +119,7 @@ private struct RecallView: View {
             VStack(spacing: 20) {
                 prompt
                 Text("稍後會自動顯示選項").foregroundStyle(.secondary)
-                Button("立即顯示選項") { show(manually: true) }
+                Button("立即顯示選項") { reveal(true) }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
             }
@@ -128,7 +127,7 @@ private struct RecallView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)
             .task(id: scenePhase) {
-                guard scenePhase == .active, !didReveal else { return }
+                guard scenePhase == .active else { return }
                 let start = ContinuousClock.now
                 do {
                     try await Task.sleep(for: delay - elapsed)
@@ -137,14 +136,8 @@ private struct RecallView: View {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                show(manually: false)
+                reveal(false)
             }
         }
-    }
-
-    private func show(manually: Bool) {
-        guard !didReveal else { return }
-        didReveal = true
-        reveal(manually)
     }
 }

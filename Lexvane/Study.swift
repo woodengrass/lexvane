@@ -120,7 +120,7 @@ private enum StudyEvent: Codable {
     private(set) var index = 0
     private(set) var feedback: PracticeAnswer?
     private(set) var selection: String?
-    private(set) var paused: Set<String> = []
+    private(set) var paused: Set<Exercise.QuestionID> = []
     private var lastOpened: [String: Date] = [:]
     private let policy: PracticePolicy
     private var step = 0
@@ -130,8 +130,7 @@ private enum StudyEvent: Codable {
     var current: StudyWord? {
         presentation?.exercise.entry ?? (queue.indices.contains(index) ? queue[index] : nil)
     }
-    var enrolled: Set<String> { Set(queue.map(\.id)).union(paused) }
-    var allPaused: Bool { !paused.isEmpty && queue.allSatisfy { paused.contains($0.id) } }
+    var enrolled: Set<String> { Set(queue.map(\.id)) }
 
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)) throws {
         self.catalog = catalog
@@ -168,7 +167,7 @@ private enum StudyEvent: Codable {
     func present(_ entry: StudyWord) throws {
         guard current == entry, feedback == nil, presentation == nil else { return }
         let exercise = Exercise.make(entry: entry, words: catalog.words.shuffled(), step: step,
-                                     seed: .random(in: .min ... .max), choiceCount: policy.choiceCount)
+                                     seed: .random(in: .min ... .max), choiceCount: policy.choiceCount, paused: paused)
         try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: Date(),
                                        delaySeconds: policy.choiceDelaySeconds)))
     }
@@ -192,7 +191,7 @@ private enum StudyEvent: Codable {
     }
 
     func pause(_ id: UUID) throws {
-        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.entry.id) else { return }
+        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.questionID) else { return }
         try record(.suspended(id, Date()))
     }
 
@@ -256,14 +255,10 @@ private enum StudyEvent: Codable {
             feedback = answer
             selection = nil
         case .suspended(let id, _):
-            if let presentation, presentation.id == id { paused.insert(presentation.exercise.entry.id) }
+            if let presentation, presentation.id == id { paused.insert(presentation.exercise.questionID) }
         case .advanced(let id, _):
             guard presentation?.id == id else { return }
-            if let feedback, paused.contains(feedback.exercise.entry.id) {
-                queue.removeAll { $0.id == feedback.exercise.entry.id }
-            } else {
-                index += 1
-            }
+            index += 1
             feedback = nil
             presentation = nil
             revealInfo = nil

@@ -9,6 +9,16 @@ struct Exercise: Codable, Equatable {
     let direction: Direction
     let options: [StudyWord]
 
+    struct QuestionID: Hashable {
+        let entryID: String
+        let direction: Direction
+        let optionIDs: Set<String>
+    }
+
+    var questionID: QuestionID {
+        QuestionID(entryID: entry.id, direction: direction, optionIDs: Set(options.map(\.id)))
+    }
+
     var prompt: String {
         direction == .englishToChinese ? entry.word : entry.meaning
     }
@@ -18,7 +28,8 @@ struct Exercise: Codable, Equatable {
     }
 
     /// Count new presentations from zero across rounds, keeping the same step on resume.
-    static func make(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64 = 0, choiceCount: Int = 4) -> Exercise {
+    static func make(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64 = 0, choiceCount: Int = 4,
+                     paused: Set<QuestionID> = []) -> Exercise {
         // Rotate each block of three, including larger blocks divisible by three.
         var rotation = 0
         var block = step
@@ -59,7 +70,8 @@ struct Exercise: Codable, Equatable {
             if options.count == choiceCount - 1 {
                 let position = ((offset >> 32) &+ seed) % UInt64(choiceCount)
                 options.insert(entry, at: Int(position))
-                return Exercise(entry: entry, mode: mode, direction: direction, options: options)
+                let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
+                return paused.contains(question.questionID) ? card : question
             }
         }
         return card

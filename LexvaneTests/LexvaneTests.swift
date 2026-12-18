@@ -118,7 +118,7 @@ final class LexvaneTests: XCTestCase {
 
     func testResumeSelectionBeforeScoringAndPauseAfterFeedback() throws {
         try withTemporaryDatabase { url in
-            let words = StudyWord.previewWords
+            let words = Array(StudyWord.previewWords.prefix(4))
             let catalog = Catalog(words: words, version: "demo-2")
             let first = words[0]
             let policy = try PracticePolicy.bundled()
@@ -149,11 +149,20 @@ final class LexvaneTests: XCTestCase {
             XCTAssertEqual(review.feedback?.exercise.entry, first)
             XCTAssertEqual(review.feedback?.version, "demo-2")
             XCTAssertEqual(review.answers.map(\.correct), [false])
-            XCTAssertTrue(review.paused.contains(first.id))
+            XCTAssertTrue(review.paused.contains(shown.exercise.questionID))
+            let reordered = Exercise(entry: first, mode: .delayed, direction: shown.exercise.direction,
+                                     options: shown.exercise.options.reversed())
+            XCTAssertTrue(review.paused.contains(reordered.questionID))
+            let opposite = Exercise.make(entry: first, words: words, step: 2, paused: review.paused)
+            XCTAssertEqual(opposite.direction, .englishToChinese)
+            XCTAssertEqual(opposite.mode, .delayed)
+            let differentOptions = Array(words.prefix(3)) + [StudyWord.previewWords[4]]
+            XCTAssertEqual(Exercise.make(entry: first, words: differentOptions, step: 1, paused: review.paused).mode, .choice)
+            XCTAssertEqual(Exercise.make(entry: words[1], words: words, step: 1, paused: review.paused).mode, .choice)
             try review.next(shown.id)
-            try review.restart()
             XCTAssertNil(review.current)
             try review.add([first, words[1]])
+            XCTAssertEqual(review.queue.map(\.id), [first.id, words[1].id])
             XCTAssertEqual(review.current, words[1])
             XCTAssertNil(review.selection)
             try review.present(words[1])
@@ -166,6 +175,15 @@ final class LexvaneTests: XCTestCase {
             let again = try StudySession(catalog: catalog, url: url)
             XCTAssertEqual(again.answers.last?.reveal.manual, true)
             try again.restart()
+            XCTAssertEqual(again.current?.id, first.id)
+            try again.present(first)
+            let fallback = try XCTUnwrap(again.presentation)
+            XCTAssertEqual(fallback.exercise.mode, .card)
+            XCTAssertEqual(fallback.exercise.direction, shown.exercise.direction)
+            XCTAssertTrue(fallback.exercise.options.isEmpty)
+            try again.reveal(true, for: fallback.id)
+            try again.next(fallback.id)
+            XCTAssertEqual(again.answers.map(\.exercise), [shown.exercise, delayed.exercise])
             XCTAssertEqual(again.current, words[1])
         }
     }
