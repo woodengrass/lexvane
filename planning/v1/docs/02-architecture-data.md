@@ -77,7 +77,7 @@ word、phrase、sense、learning target 等需要穩定 ID。
 
 ### 7. 本機個人化與主動回報
 
-查詢、作答、考試、統計與個人模型只在本機處理，不自動傳送個資。錯題、詞條錯誤及缺詞回報只取逐項預覽並確認的最小內容；開發預覽及可選測試版用系統分享／複製，正式版用 T036 自有輕量專用 HTTPS 服務，離線可複製。回報失敗不阻擋本機隔離與更正。資料邊界見 `privacy-data-collection.md`。
+查詢、作答、考試、統計與個人模型只在本機處理，不自動傳送個資。錯題、詞條錯誤及缺詞回報只取逐項預覽並確認的最小內容；Debug 預設逐筆確認後直送自有 beta 服務 https://reports.lexvane.app/beta/v1/reports（與正式端點分不同 D1，明確本機測試走本機），非 Debug 的 T029 用系統分享／複製，正式版僅明確開啟 production 時用 T036 自有輕量專用 HTTPS 服務 https://reports.lexvane.app/v1/reports；離線／失敗可手動複製並重新逐筆確認後重送，禁止自動重送。回報失敗不阻擋本機隔離與更正。資料邊界見 `privacy-data-collection.md`。
 
 ## 未來同步的要求
 
