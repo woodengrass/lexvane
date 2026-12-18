@@ -100,6 +100,19 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testBudgetReplayCannotRestoreRetryWithoutEnoughInterveningWords() throws {
+        let study = try session()
+        try study.add(Array(words.prefix(4)))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(false, for: card.id)
+        try study.setTodayMinutes(10)
+        let catalog = Catalog(words: words.filter { $0 != words[1] }, version: "updated")
+        let replay = try session(catalog: catalog)
+        XCTAssertEqual(replay.queue.map(\.word), ["abandon", "clarify", "compare"])
+        XCTAssertEqual(replay.forecastQueue(at: now).nextPriority[words[0].id], card.exercise.direction)
+    }
+
     func testWithdrawnInterveningWordKeepsOpenRetryAndItsSuccessor() throws {
         let study = try session()
         try study.add(Array(words.prefix(6)))
