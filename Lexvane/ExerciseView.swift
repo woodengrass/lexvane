@@ -89,7 +89,6 @@ struct ExerciseView: View {
                 rating(true)
             }
             .disabled(!revealed)
-            .opacity(revealed ? 1 : 0.45)
         }
     }
 
@@ -172,6 +171,7 @@ struct ExerciseView: View {
             } else if feedback?.correct == true {
                 Label("答對了", systemImage: "checkmark.circle.fill")
                     .font(.headline)
+                    .foregroundStyle(.green)
             } else {
                 Text(exercise.direction == .englishToChinese ? "回想中文意思" : "回想英文單字")
                     .font(.subheadline)
@@ -224,7 +224,8 @@ struct ExerciseView: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(correct ? "正解" : incorrect ? "你選的錯誤答案" : "")
-        .disabled(feedback != nil)
+        .allowsHitTesting(feedback == nil)
+        .accessibilityRespondsToUserInteraction(feedback == nil)
     }
 
     private var recall: some View {
