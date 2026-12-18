@@ -628,6 +628,47 @@ final class StudyTests: XCTestCase {
 }
 
 final class LexvaneTests: XCTestCase {
+    func testLegacyPlanAndAnswerResumeWithOneSharedPresentationSnapshot() throws {
+        try withTemporaryDatabase { url in
+            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
+            let date = try Date("2026-09-01T12:00:00+08:00", strategy: .iso8601)
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+            func reopen() throws -> StudySession {
+                try StudySession(catalog: catalog, url: url, calendar: calendar, now: { date })
+            }
+            let id = UUID()
+            let exercise = Exercise.make(entry: catalog.words[0], words: catalog.words, step: 1)
+            let question = String(decoding: try JSONEncoder().encode(exercise), as: UTF8.self)
+            let snapshot = String(decoding: try JSONEncoder().encode(MemoryModel().snapshot), as: UTF8.self)
+            try rawExecute(url, sql: """
+                CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL);
+                PRAGMA user_version = 1;
+                INSERT INTO events(data) VALUES
+                ('{"added":{"_0":["demo-02","demo-01"]}}'),
+                ('{"todayBudget":{"minutes":1,"day":809899200,"target":4}}'),
+                ('{"planned":{"day":809899200,"order":["demo-01","demo-02"],"reasons":{"demo-02":"舊排程"},"target":4}}'),
+                ('{"shown":{"_0":{"id":"\(id)","exercise":\(question),"version":"demo-2","date":809928000,"delaySeconds":4,"day":809899200,"snapshot":\(snapshot)}}}'),
+                ('{"recognized":{"_0":"\(id)","optionID":"demo-01","choice":"abandon","_3":809928000}}');
+                """)
+            let old = try reopen()
+            XCTAssertEqual(old.feedback?.exercise, exercise)
+            try old.next(id)
+            try old.prepareNext()
+            try old.present(XCTUnwrap(old.current))
+            let upgraded = try reopen()
+            XCTAssertEqual(upgraded.todayMinutes, 1)
+            XCTAssertEqual(upgraded.todayTarget, 4)
+            XCTAssertEqual(upgraded.todayCompleted, 1)
+            XCTAssertEqual(upgraded.answers.map(\.correct), [true])
+            XCTAssertEqual(upgraded.presentation?.reason, "舊排程")
+            XCTAssertEqual(upgraded.presentation?.snapshot, old.presentation?.snapshot)
+            XCTAssertEqual(try rawScalar(url, sql: """
+                SELECT count(*) FROM events WHERE json_type(CAST(data AS TEXT), '$.shown._0.snapshot') IS NOT NULL
+                """), 1)
+        }
+    }
+
     func testLegacyPracticeStaysOnDiskWithoutResuming() throws {
         try withTemporaryDatabase { url in
             let words = StudyWord.previewWords
