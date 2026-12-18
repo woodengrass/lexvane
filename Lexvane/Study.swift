@@ -532,6 +532,7 @@ enum StudyEvent: Codable {
             // Only the latest repeated exposure matters. Keep the original lookup
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
+                CREATE INDEX IF NOT EXISTS expiring_events ON events(expires) WHERE expires IS NOT NULL;
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
