@@ -74,7 +74,7 @@ final class SessionTests: XCTestCase {
         let order = Array(words.prefix(count))
         try study.add(Array(order.prefix(2) + order.dropFirst(4)))
         try study.add(Array(order[2...3]))
-        try study.record(.planned(day: study.plan.day(containing: now), order: order.map(\.id)))
+        try study.record(.planned(day: study.plan.savedDay(containing: now), order: order.map(\.id)))
         let card = try show(study)
         try study.reveal(true, for: card.id)
         try study.rate(false, for: card.id)
@@ -867,7 +867,7 @@ final class SessionTests: XCTestCase {
             let exercise = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
                                     options: Array(words.prefix(4)))
             let shown = Presentation(id: UUID(), exercise: exercise, version: "test", date: now,
-                                     delaySeconds: 0, day: study.plan.day(containing: now))
+                                     delaySeconds: 0, day: study.plan.savedDay(containing: now))
             try study.record(.shown(shown))
             try study.answer(correct ? word.id : words[3].id, for: shown.id)
             return shown

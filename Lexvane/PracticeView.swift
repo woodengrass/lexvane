@@ -157,7 +157,7 @@ struct PracticeView: View {
     private var studyDay: Date { session.plan.day(containing: session.now()) }
     private var pendingExtraDay: Date? {
         guard let shown = session.presentation, shown.extra == true else { return nil }
-        return shown.day ?? session.plan.day(containing: shown.date)
+        return shown.day.map(session.plan.localStart) ?? session.plan.day(containing: shown.date)
     }
 
     private var finished: Bool {

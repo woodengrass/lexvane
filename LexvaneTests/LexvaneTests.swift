@@ -45,7 +45,7 @@ final class StudyTests: XCTestCase {
         XCTAssertNil(reopened.current)
         try reopened.add([words[0]])
         try reopened.add(words)
-        try reopened.record(.planned(day: reopened.plan.day(containing: reopened.now()),
+        try reopened.record(.planned(day: reopened.plan.savedDay(containing: reopened.now()),
                                      order: words.reversed().map(\.id), target: 10))
         let first = try XCTUnwrap(reopened.current)
         try reopened.present(first)

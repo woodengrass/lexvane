@@ -291,7 +291,7 @@ struct Presentation: Codable, Identifiable {
     let version: String
     let date: Date
     let delaySeconds: Int
-    var day: Date?
+    var day: StudyDay?
     var duration: DurationEstimate?
     var probability: Double?
     var snapshot: MemorySnapshot?
@@ -324,7 +324,7 @@ struct PracticeAnswer {
 
 struct ReviewEvidence: Codable {
     let version: Int
-    let day: Date
+    let day: StudyDay
     let presentedAt: Date?
     let scopeCount: Int?
     let eligible: Bool
@@ -338,7 +338,7 @@ struct ReviewEvidence: Codable {
 
 enum StudyEvent: Codable {
     case opened(String, Date)
-    case added([String], day: Date? = nil, target: Int? = nil, undoable: Bool? = nil)
+    case added([String], day: StudyDay? = nil, target: Int? = nil, undoable: Bool? = nil)
     case undidAddition([String])
     // Decode the demo-1 case names without reading the retired sentence payloads.
     case presented, selected, answered, paused, next, restart
@@ -347,17 +347,17 @@ enum StudyEvent: Codable {
     case revealed(UUID, Reveal)
     case draft(UUID, String, Date)
     case recognized(UUID, optionID: String, choice: String, Date, evidence: ReviewEvidence? = nil)
-    case rated(UUID, familiar: Bool, gap: Int?, Date, day: Date? = nil)
+    case rated(UUID, familiar: Bool, gap: Int?, Date, day: StudyDay? = nil)
     case suspended(UUID, Date)
-    case advanced(UUID, Date, day: Date? = nil)
+    case advanced(UUID, Date, day: StudyDay? = nil)
     case expired(UUID, Date)
     case newRound
-    case planned(day: Date, order: [String]?, target: Int? = nil, reasons: [String: String]? = nil,
+    case planned(day: StudyDay, order: [String]?, target: Int? = nil, reasons: [String: String]? = nil,
                  load: Double? = nil, comparison: RetentionPlan? = nil, keepProgress: Bool? = nil)
     case cancelComparison(Date)
-    case budget(minutes: Int, day: Date? = nil, target: Int? = nil)
-    case todayBudget(minutes: Int?, day: Date, target: Int?)
-    case activity(day: Date, seconds: TimeInterval, extra: Bool? = nil)
+    case budget(minutes: Int, day: StudyDay? = nil, target: Int? = nil)
+    case todayBudget(minutes: Int?, day: StudyDay, target: Int?)
+    case activity(day: StudyDay, seconds: TimeInterval, extra: Bool? = nil)
     case phase(UUID, StudyPhase, Date)
     case slice(TimeSlice)
     case exam(StudyExam)
@@ -413,7 +413,7 @@ enum StudyEvent: Codable {
     private var activeExams: (from: Date, until: Date, deadlines: [String: Date], missing: Int)?
     var insights = StudyInsights()
     private var plannedDay: Date?
-    private var comparisonDay: Date?
+    private var comparisonDay: StudyDay?
     private var needsPlan = false
     private var reasons: [String: String] = [:]
     private var reviewLoad: Double?
@@ -465,7 +465,7 @@ enum StudyEvent: Codable {
     var todayCompleted: Int { completed[today, default: 0] + todayExtraCompleted }
     var todayExtraCompleted: Int { extraCompleted[today, default: 0] }
     private var remainingCount: Int { todayTarget - completed[today, default: 0] }
-    private var submissionDay: Date? { feedback.map { $0.evidence?.day ?? plan.day(containing: $0.date) } }
+    private var submissionDay: Date? { feedback.map { $0.evidence.map { plan.localStart($0.day) } ?? plan.day(containing: $0.date) } }
     var todayFinished: Bool {
         if remainingCount <= 0 || extraDay == today || remainingSeconds <= 0 { return true }
         let next = presentation == nil ? index : index + 1
@@ -622,16 +622,16 @@ enum StudyEvent: Codable {
         try changeBudget(to: minutes ?? normalMinutes) { .todayBudget(minutes: minutes, day: $0, target: $1) }
     }
 
-    private func changeBudget(to minutes: Int, event: (Date, Int?) -> StudyEvent) throws {
+    private func changeBudget(to minutes: Int, event: (StudyDay, Int?) -> StudyEvent) throws {
         let date = now()
         let day = plan.day(containing: date)
         if minutes == dailyMinutes {
-            try record(event(day, todayTarget))
+            try record(event(plan.savedDay(day), todayTarget))
         } else if plannedDay == day, !enrolledWords.isEmpty {
             // Persist the new time, target, ranking and load in the same SQLite transaction.
-            try record(event(day, nil), revision: schedule(at: date, minutes: minutes))
+            try record(event(plan.savedDay(day), nil), revision: schedule(at: date, minutes: minutes))
         } else {
-            try record(event(day, plannedCount(minutes: minutes, words: queue, starting: index, at: date)))
+            try record(event(plan.savedDay(day), plannedCount(minutes: minutes, words: queue, starting: index, at: date)))
         }
     }
 
@@ -739,7 +739,7 @@ enum StudyEvent: Codable {
         guard day != plannedDay || needsPlan || target?.day != day else { return }
         // Existing demo-2 sessions have no day marker. Keep their queue intact.
         if !needsPlan && (plannedDay == day || (plannedDay == nil && (index > 0 || presentation != nil))) {
-            try record(.planned(day: day, order: nil, target: todayTarget))
+            try record(.planned(day: plan.savedDay(day), order: nil, target: todayTarget))
         } else {
             try record(schedule(at: date, extraPractice: extraPractice))
         }
@@ -770,7 +770,7 @@ enum StudyEvent: Codable {
         let decisions = planner.decisions(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
                                           seen: seen, at: date, budget: budget, costs: costs)
         let comparison: RetentionPlan?
-        if !continuing, !extraPractice, comparisonDay != day, !enrolledWords.isEmpty {
+        if !continuing, !extraPractice, comparisonDay.map(plan.localStart) != day, !enrolledWords.isEmpty {
             comparison = RetentionPlan.make(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
                                             seen: seen, at: date, budget: budget, costs: costs)
         } else {
@@ -791,7 +791,7 @@ enum StudyEvent: Codable {
             plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
                          starting: keepProgress ? index : 0, at: date)
         let reasons = Dictionary(uniqueKeysWithValues: decisions.map { ($0.id, $0.reason) })
-        return .planned(day: day, order: order, target: count, reasons: reasons,
+        return .planned(day: plan.savedDay(day), order: order, target: count, reasons: reasons,
                         load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
     }
 
@@ -906,7 +906,7 @@ enum StudyEvent: Codable {
         let ids = words.map(\.id).filter { seen.insert($0).inserted }
         guard !ids.isEmpty else { return }
         let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
-        try record(.added(ids, day: today, target: count, undoable: true))
+        try record(.added(ids, day: plan.savedDay(today), target: count, undoable: true))
     }
 
     private(set) var undoableIDs = Set<String>()
@@ -962,7 +962,7 @@ enum StudyEvent: Codable {
             reason += "，缺少可用選項或題目已暫停，改用單字卡"
         }
         try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: date,
-                                       delaySeconds: policy.choiceDelaySeconds, day: plan.day(containing: date),
+                                       delaySeconds: policy.choiceDelaySeconds, day: plan.savedDay(containing: date),
                                        duration: duration, probability: probability, snapshot: memory.snapshot(at: date),
                                        reason: reason, extra: nextExtra, scopeCount: scope.count,
                                        daysLeft: scope.daysLeft, budget: Double(dailyMinutes) * 60,
@@ -987,7 +987,7 @@ enum StudyEvent: Codable {
         let gap = policy.retryGapWords
         let fits = !familiar && !isRetry && gap < queue.count - index
             && (extraPractice || presentation.extra == true || canRetry(presentation.exercise, gap: gap, at: date))
-        try record(.rated(id, familiar: familiar, gap: fits ? gap : nil, date, day: plan.day(containing: date)))
+        try record(.rated(id, familiar: familiar, gap: fits ? gap : nil, date, day: plan.savedDay(containing: date)))
     }
 
     private func canRetry(_ card: Exercise, gap: Int, at date: Date) -> Bool {
@@ -1014,9 +1014,9 @@ enum StudyEvent: Codable {
         let day = plan.day(containing: date)
         let question = presentation.exercise
         let gap = reviewGap(for: presentation)
-        let eligible = presentation.version == catalog.version && presentation.day == day && date >= presentation.date
+        let eligible = presentation.version == catalog.version && presentation.day.map(plan.localStart) == day && date >= presentation.date
             && gap != .revealed
-        let evidence = ReviewEvidence(version: 2, day: day, presentedAt: presentation.date, scopeCount: presentation.scopeCount,
+        let evidence = ReviewEvidence(version: 2, day: plan.savedDay(day), presentedAt: presentation.date, scopeCount: presentation.scopeCount,
                                       eligible: eligible, reviewGap: gap, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,
                                       spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load)
@@ -1031,7 +1031,7 @@ enum StudyEvent: Codable {
     func next(_ id: UUID) throws {
         guard presentation?.id == id, feedback != nil else { return }
         let date = now()
-        try record(.advanced(id, date, day: plan.day(containing: date)))
+        try record(.advanced(id, date, day: plan.savedDay(containing: date)))
     }
 
     func restart() throws {
@@ -1061,10 +1061,10 @@ enum StudyEvent: Codable {
                 let seconds = activeSeconds(on: day, until: date)
                 guard seconds > 0 else { return }
                 if let presentation, let phase {
-                    events.append(.slice(TimeSlice(id: presentation.id, day: day, phase: phase, seconds: seconds,
+                    events.append(.slice(TimeSlice(id: presentation.id, day: plan.savedDay(day), phase: phase, seconds: seconds,
                                                    uncertain: end.timeIntervalSince(activityStart) > 60)))
                 } else {
-                    events.append(.activity(day: day, seconds: seconds, extra: practicingExtra))
+                    events.append(.activity(day: plan.savedDay(day), seconds: seconds, extra: practicingExtra))
                 }
             }
             if firstDay != lastDay { append(on: firstDay, until: lastDay) }
@@ -1072,8 +1072,8 @@ enum StudyEvent: Codable {
         }
         // Commit time before the transition that consumes a phase or completes the question.
         if let event {
-            if let comparisonDay, invalidatesComparison(event), comparisonDay == plan.day(containing: end) {
-                events.append(.cancelComparison(comparisonDay))
+            if let comparisonDay, invalidatesComparison(event), plan.localStart(comparisonDay) == plan.day(containing: end) {
+                events.append(.cancelComparison(comparisonDay.start))
             }
             events.append(event)
         }
@@ -1115,10 +1115,11 @@ enum StudyEvent: Codable {
             extraCompleted[submitted, default: 0] += 1
         } else {
             completed[submitted, default: 0] += 1
-            if shown.day == day, submitted == day, !slices.isEmpty,
-               slices.allSatisfy({ !$0.uncertain && $0.day == day }) {
+            if shown.day.map(plan.localStart) == day, submitted == day, !slices.isEmpty,
+               slices.allSatisfy({ !$0.uncertain && plan.localStart($0.day) == day }) {
                 let seconds = slices.reduce(0) { $0 + $1.seconds }
-                remember(.finished(shown.exercise.entry.id, shown.exercise.direction, date, day, seconds))
+                let comparisonStart = comparisonDay.flatMap { plan.localStart($0) == day ? $0.start : nil }
+                remember(.finished(shown.exercise.entry.id, shown.exercise.direction, date, comparisonStart ?? day, seconds))
             }
         }
         if let duration = shown.duration {
@@ -1289,7 +1290,7 @@ enum StudyEvent: Codable {
             let prior = pendingCorrections.contains(id)
                 ? memory.status(id, direction: direction, at: answer.date).delayedSuccesses : nil
             memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
-                          day: evidence?.day ?? plan.day(containing: answer.date),
+                          day: evidence?.day.start ?? plan.day(containing: answer.date),
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
@@ -1325,32 +1326,35 @@ enum StudyEvent: Codable {
             applyInsight(insight)
         case .cancelComparison(let day):
             remember(.cancelComparison(day))
-        case .budget(let minutes, let day, let count):
+        case .budget(let minutes, let saved, let count):
             normalMinutes = minutes
-            if let day {
+            if let saved {
+                let day = plan.localStart(saved)
                 if override?.day != day { extraDay = nil }
                 insights.changedBudget(on: day)
                 if let count { setTarget(count, on: day) }
             }
-        case .todayBudget(let minutes, let day, let count):
+        case .todayBudget(let minutes, let saved, let count):
+            let day = plan.localStart(saved)
             override = minutes.map { (day, $0) }
             extraDay = nil
             if let count { setTarget(count, on: day) }
         case .activity(let day, let seconds, let extra):
-            addSeconds(seconds, on: day, extra: extra == true)
+            addSeconds(seconds, on: plan.localStart(day), extra: extra == true)
         case .slice(let slice):
             guard presentation?.id == slice.id else { return }
             slices.append(slice)
-            addSeconds(slice.seconds, on: slice.day, extra: presentation?.extra == true)
-        case .planned(let day, let order, let count, let reasons, let load, let comparison, let keepProgress):
+            addSeconds(slice.seconds, on: plan.localStart(slice.day), extra: presentation?.extra == true)
+        case .planned(let saved, let order, let count, let reasons, let load, let comparison, let keepProgress):
+            let day = plan.localStart(saved)
             if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }
             plannedDay = day
             needsPlan = false
             stoppedForToday = false
             setTarget(count, on: day)
             if let comparison {
-                comparisonDay = day
-                remember(.comparison(comparison, day))
+                comparisonDay = saved
+                remember(.comparison(comparison, saved.start))
             }
             guard let order else { return }
             reviewLoad = load
@@ -1375,7 +1379,7 @@ enum StudyEvent: Codable {
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
             undoableIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
             enroll(ids)
-            if let day { setTarget(count, on: day) }
+            if let day { setTarget(count, on: plan.localStart(day)) }
         case .undidAddition(let ids):
             let removed = undoableIDs.intersection(ids)
             undoableIDs.removeAll()
@@ -1400,7 +1404,7 @@ enum StudyEvent: Codable {
             if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown
             lastInteraction = shown.date
-            if shown.extra == true { extraDay = shown.day }
+            if shown.extra == true { extraDay = shown.day.map(plan.localStart) }
             switch shown.exercise.mode {
             case .card: phase = .recall
             case .choice: phase = .choosing
@@ -1454,10 +1458,10 @@ enum StudyEvent: Codable {
         case .rated(let id, let familiar, let gap, let date, let day):
             guard let presentation, presentation.id == id else { return }
             applyRating(presentation.exercise, familiar: familiar, gap: gap)
-            advance(presentation, at: date, day: day ?? plan.day(containing: date))
+            advance(presentation, at: date, day: day.map(plan.localStart) ?? plan.day(containing: date))
         case .advanced(let id, let date, let day):
             guard let presentation, presentation.id == id else { return }
-            advance(presentation, at: date, day: day ?? plan.day(containing: date))
+            advance(presentation, at: date, day: day.map(plan.localStart) ?? plan.day(containing: date))
         case .newRound:
             index = 0
             priority = nextPriority

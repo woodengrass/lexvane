@@ -1,5 +1,26 @@
 import Foundation
 
+// A boundary is an instant for measuring activity, but its local date identifies the plan.
+struct StudyDay: Codable, Equatable {
+    let start: Date
+    let offset: Int?
+
+    init(start: Date, offset: Int?) {
+        self.start = start
+        self.offset = offset
+    }
+
+    init(from decoder: Decoder) throws {
+        if let values = try? decoder.container(keyedBy: CodingKeys.self) {
+            start = try values.decode(Date.self, forKey: .start)
+            offset = try values.decodeIfPresent(Int.self, forKey: .offset)
+        } else {
+            start = try decoder.singleValueContainer().decode(Date.self)
+            offset = nil
+        }
+    }
+}
+
 struct DailyPlan {
     struct Attempt {
         let wordID: String
@@ -22,6 +43,22 @@ struct DailyPlan {
         if date >= start { return start }
         let previous = calendar.date(byAdding: .day, value: -1, to: date)!
         return calendar.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: previous)!
+    }
+
+    func savedDay(_ start: Date) -> StudyDay {
+        StudyDay(start: start, offset: calendar.timeZone.secondsFromGMT(for: start))
+    }
+
+    func savedDay(containing date: Date) -> StudyDay {
+        savedDay(day(containing: date))
+    }
+
+    func localStart(_ saved: StudyDay) -> Date {
+        let offset = calendar.timeZone.secondsFromGMT(for: saved.start)
+        if saved.offset == offset { return saved.start }
+        // Old events did not record a zone. Pick the closest local four o'clock.
+        let shift = Double(saved.offset ?? offset) - Double(offset)
+        return day(containing: saved.start.addingTimeInterval(shift + 12 * 3600))
     }
 
     func canBegin(remainingSeconds: TimeInterval, estimatedSeconds: TimeInterval) -> Bool {

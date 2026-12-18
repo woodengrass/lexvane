@@ -6,10 +6,16 @@ enum StudyPhase: String, Codable, Sendable {
 
 struct TimeSlice: Codable, Equatable, Sendable {
     let id: UUID
-    let day: Date
+    let day: StudyDay
     let phase: StudyPhase
     let seconds: Double
     let uncertain: Bool
+}
+
+extension TimeSlice {
+    init(id: UUID, day: Date, phase: StudyPhase, seconds: Double, uncertain: Bool) {
+        self.init(id: id, day: StudyDay(start: day, offset: nil), phase: phase, seconds: seconds, uncertain: uncertain)
+    }
 }
 
 struct DurationEstimate: Codable, Equatable, Sendable {

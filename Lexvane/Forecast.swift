@@ -247,7 +247,7 @@ struct ExamForecast: Sendable {
                             let daysLeft = deadlines[id]?.first(where: { $0 > presentedAt }).map {
                                 Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
                             }
-                            let eligible = shown == nil || (shown?.day == day && shown?.version == catalog.version
+                            let eligible = shown == nil || (shown?.day.map(plan.localStart) == day && shown?.version == catalog.version
                                 && date >= presentedAt && shown?.reviewGap != .revealed)
                             model.review(id, direction: activity.direction, correct: draw < probability,
                                          at: date, day: day, eligible: eligible, daysLeft: daysLeft,
