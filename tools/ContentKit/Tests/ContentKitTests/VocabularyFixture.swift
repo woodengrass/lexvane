@@ -100,6 +100,11 @@ enum VocabularyFixture {
                         reviewerModel: String = "human") throws {
         try release(root, version: version, count: variant.count)
         let versions = try SourceRegistry.validate(at: root.appendingPathComponent("sources/registry.jsonl")).sourceVersions
+        let sources = try SourceRegistry.read(at: root.appendingPathComponent("sources/registry.jsonl"))
+        let edges = Dictionary(uniqueKeysWithValues: sources.map { ($0.sourceID, $0.ancestors) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let ancestry = try CKHash.sha256Hex(of: encoder.encode(edges))
         let receipt = "vocabulary/receipts.txt"
         try Data(evidence.utf8).write(to: root.appendingPathComponent(receipt))
         let ledger = root.appendingPathComponent("ids/ledger.jsonl")
@@ -149,7 +154,7 @@ enum VocabularyFixture {
                 }
                 let data = try json(lesson.merging(extra) { _, new in new })
                 lessons.append(data); lessons.append(10)
-                var binding = ["entry": word.contentSha256, "sense": topic.contentSha256,
+                var binding = ["entry": word.contentSha256, "sense": topic.contentSha256, "ancestry": ancestry,
                                "lesson": CKHash.sha256Hex(of: data), receipt: CKHash.sha256Hex(of: Data(evidence.utf8))]
                 var checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
                 if i <= 2 {

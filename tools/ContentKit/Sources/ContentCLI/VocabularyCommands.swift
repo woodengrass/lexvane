@@ -50,7 +50,7 @@ enum VocabularyCommands {
             return 0
         } catch let error as SourceGateFailure {
             if case let .permission(operation, status) = error.reason {
-                fputs("vocabulary blocked: \(error.sourceID) \(operation.rawValue)=\(status.rawValue) (distribution required)\n", stderr)
+                fputs("vocabulary blocked: \(error.sourceID) \(operation.rawValue)=\(status.rawValue)\n", stderr)
             } else {
                 fputs("vocabulary blocked: \(error)\n", stderr)
             }
@@ -148,8 +148,9 @@ enum VocabularyBuilder {
                 }
                 refs.insert(ref)
                 let s = sense.payload, value = lesson.value
-                try rights.check(s.sourceRefs, method: value.method, versions: value.sourceVersions)
-                let reviewHash = try reviews.accept(entry: entry, sense: sense, lesson: value, hash: lesson.hash)
+                let ancestry = try rights.check(s.sourceRefs, method: value.method, versions: value.sourceVersions)
+                let reviewHash = try reviews.accept(entry: entry, sense: sense, lesson: value, hash: lesson.hash,
+                                                    ancestry: ancestry)
                 words.append(.init(id: id, entryID: entry.recordId, word: e.lemma,
                     aliases: (e.aliases + e.variants).map(\.text), partOfSpeech: s.pos.label,
                     meaning: s.coreMeaningZhHant, example: value.example, translation: value.translation,
@@ -211,7 +212,7 @@ enum VocabularyBuilder {
             }
         }
 
-        mutating func accept(entry: Entry, sense: Sense, lesson: Lesson, hash: String) throws -> String {
+        mutating func accept(entry: Entry, sense: Sense, lesson: Lesson, hash: String, ancestry: String) throws -> String {
             let id = sense.recordId
             guard let review = remaining.removeValue(forKey: id) else { throw ContractFailure("missing_review:\(id)") }
             let r = review.payload
@@ -221,7 +222,7 @@ enum VocabularyBuilder {
                   r.reviewerSession != lesson.author, checks.isSuperset(of: ["zh-Hant", "priority", "usage", "exclusions", "sources"]),
                   r.checklist.allSatisfy({ $0.result == .passed && Set($0.sourceEvidence).isSubset(of: lesson.sourceVersions.keys) })
             else { throw ContractFailure("incomplete_or_stale_review:\(id)") }
-            var binding = ["entry": entry.contentSha256, "sense": sense.contentSha256, "lesson": hash]
+            var binding = ["entry": entry.contentSha256, "sense": sense.contentSha256, "lesson": hash, "ancestry": ancestry]
             // Only sampled reviews also sign off the release-wide map and corrections.
             if checks.contains("random-sample") || checks.contains("high-risk") {
                 binding["release"] = releaseHash

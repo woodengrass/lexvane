@@ -68,7 +68,7 @@ final class VocabularySources {
         return rows
     }
 
-    func check(_ refs: [ContractSourceRef], method: DerivationMethod, versions pinned: [String: String]) throws {
+    func check(_ refs: [ContractSourceRef], method: DerivationMethod, versions pinned: [String: String]) throws -> String {
         let lexical = refs.filter { $0.sourceId != "S01" }
         guard refs.contains(where: { $0.sourceId == "S01" && $0.operations.contains(.extract) }),
               Set(refs.map(\.sourceId)).count == refs.count, !lexical.isEmpty,
@@ -76,29 +76,49 @@ final class VocabularySources {
               method != .reference, method != .extract || lexical.contains(where: { $0.operations.contains(.extract) }),
               method != .adapt || lexical.contains(where: { $0.operations.contains(.adapt) })
         else { throw ContractFailure("missing_wordlist_or_lexical_origin") }
-        var closure = Set<String>()
-        func include(_ id: String) throws {
-            guard closure.insert(id).inserted else { return }
+        var dependencies: [String: [SourceAncestor]] = [:]
+        var packed = Set<String>()
+        func include(_ id: String, packing: Bool) throws {
+            // A second path can require distribution even after a citation.
+            if packing {
+                guard packed.insert(id).inserted else { return }
+            } else if dependencies[id] != nil { return }
             guard let row = registry.first(where: { $0.sourceID == id }),
-                  let version = versions[id], pinned[id] == version, let hash = row.contentSHA256 else {
+                  let version = versions[id], pinned[id] == version else {
                 throw ContractFailure("missing_or_stale_source_version:\(id)")
             }
-            if used[id] == nil {
-                guard VocabularyPack.isReleaseLabel(row.kind) else { throw ContractFailure("non_release_source:\(id)") }
+            dependencies[id] = row.ancestors
+            guard VocabularyPack.isReleaseLabel(row.kind) else { throw ContractFailure("non_release_source:\(id)") }
+            if !packing {
+                if used[id] == nil {
+                    used[id] = .init(id: id, version: row.version, sourceVersion: version, contentSHA256: "",
+                                     attribution: row.attribution, license: VocabularyPack.Source.referenceNotice)
+                }
+            } else if (used[id]?.contentSHA256 ?? "").isEmpty {
                 try SourcePermissionGate.authorizeDistribution(sourceID: id, operations: [.retain], registry: registry)
-                guard try CKHash.sha256Hex(ofFileAt: original(id)) == hash else {
+                guard let hash = row.contentSHA256, try CKHash.sha256Hex(ofFileAt: original(id)) == hash else {
                     throw ContractFailure("original_sha256_mismatch:\(id)")
                 }
                 let license = try JobLedger.localURL(row.licenseTextRef, base: root.appendingPathComponent("sources"))
                 used[id] = .init(id: id, version: row.version, sourceVersion: version, contentSHA256: hash,
                                  attribution: row.attribution, license: try String(contentsOf: license, encoding: .utf8))
             }
-            for ancestor in row.ancestors { try include(ancestor.sourceID) }
+            for ancestor in row.ancestors { try include(ancestor.sourceID, packing: packing) }
         }
         for ref in refs {
-            try SourcePermissionGate.authorizeDistribution(sourceID: ref.sourceId, operations: ref.operations, registry: registry)
-            try include(ref.sourceId)
+            let citation = ref.sourceId != "S01" && SourcePermissionGate.isReferenceOnly(ref.operations)
+            if citation {
+                _ = try SourcePermissionGate.authorizeReference(sourceID: ref.sourceId, purpose: .distribution, registry: registry)
+            } else {
+                try SourcePermissionGate.authorizeDistribution(sourceID: ref.sourceId, operations: ref.operations, registry: registry)
+            }
+            try include(ref.sourceId, packing: !citation)
         }
-        guard closure == Set(pinned.keys) else { throw ContractFailure("unexpected_source_version") }
+        guard Set(dependencies.keys) == Set(pinned.keys) else { throw ContractFailure("unexpected_source_version") }
+        // Direct operations belong to the sealed sense. Source version hashes
+        // intentionally exclude the edges between registry rows.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try CKHash.sha256Hex(of: encoder.encode(dependencies))
     }
 }

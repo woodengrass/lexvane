@@ -49,6 +49,7 @@ public struct VocabularyPack: Sendable {
     }
 
     public struct Source: Codable, Sendable {
+        public static let referenceNotice = "僅供參照，未收錄原文。"
         public let id: String
         public let version: String
         public let sourceVersion: String
@@ -190,9 +191,11 @@ public struct VocabularyPack: Sendable {
             throw Invalid.manifest
         }
         let sourceIDs = Set(sources.map(\.id))
+        let citations = Set(sources.filter { $0.license == Source.referenceNotice }.map(\.id))
         guard sourceIDs.count == sources.count, sourceIDs.contains("S01"), sources.allSatisfy({
             identifier($0.id) && Self.isReleaseLabel($0.version) && present($0.attribution) && present($0.license)
-                && digest($0.sourceVersion) && digest($0.contentSHA256)
+                && digest($0.sourceVersion) && (citations.contains($0.id)
+                    ? $0.id != "S01" && $0.contentSHA256.isEmpty : digest($0.contentSHA256))
         }) else { throw Invalid.sources }
         var byID: [String: Word] = [:]
         var expected: [String: [String]] = [:]
@@ -207,7 +210,7 @@ public struct VocabularyPack: Sendable {
                   forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
                   ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"].contains(word.partOfSpeech),
                   word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
-                  word.sourceIDs.contains("S01"), word.sourceIDs.count >= 2,
+                  word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
                   (word.example.isEmpty && word.translation.isEmpty)
                     || (english(word.example) && !keys.contains(Self.key(word.example)) && chinese(word.translation))
