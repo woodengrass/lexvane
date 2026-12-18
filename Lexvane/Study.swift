@@ -92,9 +92,17 @@ struct PracticePolicy: Decodable {
     }
 }
 
+struct CatalogCorrection: Sendable {
+    let fromVersion: String
+    let withdrawnQuestions: Set<Exercise.QuestionID>
+    let affectedSenseIDs: Set<String>
+    let explanation: String
+}
+
 struct Catalog {
     let words: [StudyWord]
     let version: String
+    var corrections: [CatalogCorrection] = []
 
     func search(_ text: String) -> [StudyWord] {
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

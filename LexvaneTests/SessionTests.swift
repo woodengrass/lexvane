@@ -78,6 +78,73 @@ final class SessionTests: XCTestCase {
         return (study, try show(study))
     }
 
+    private func updatedCatalog(withdrawn: Set<Exercise.QuestionID> = [], affected: Set<String> = []) -> Catalog {
+        Catalog(words: words, version: "v2", corrections: [
+            CatalogCorrection(fromVersion: "test", withdrawnQuestions: withdrawn,
+                              affectedSenseIDs: affected, explanation: "舊版釋義有誤，請依新版釋義練習。")
+        ])
+    }
+
+    func testCatalogWithdrawalExpiresOnlyMatchingOpenChoiceAndBlocksRegeneration() throws {
+        let (_, choice) = try openChoice()
+        let question = choice.exercise.questionID
+        let catalog = updatedCatalog(withdrawn: [question])
+        let replay = try session(catalog: catalog)
+        XCTAssertNil(replay.presentation?.id)
+        XCTAssertEqual(replay.current, choice.exercise.entry)
+        try replay.answer(question.entryID, for: choice.id)
+        XCTAssertTrue(replay.answers.isEmpty)
+        XCTAssertTrue(replay.paused.contains(question))
+        XCTAssertEqual(try show(replay).version, "v2")
+    }
+
+    func testCatalogWithdrawalPreservesAnswerSnapshotExposureAndUnrelatedEvidence() throws {
+        let (study, choice) = try openChoice()
+        let word = choice.exercise.entry
+        try study.answer(word.id, for: choice.id)
+        try study.next(choice.id)
+        let other = try show(study)
+        try study.reveal(true, for: other.id)
+        try study.answer(other.exercise.entry.id, for: other.id)
+        let catalog = updatedCatalog(withdrawn: [choice.exercise.questionID])
+        let replay = try session(catalog: catalog)
+        XCTAssertEqual(replay.excludedAnswers, [choice.id])
+        XCTAssertEqual(replay.answers.map(\.exercise), [choice.exercise, other.exercise])
+        XCTAssertEqual(replay.feedback?.presentationID, other.id)
+        let status = replay.memory.status(word.id, direction: choice.exercise.direction, at: now)
+        XCTAssertNil(status.lastReview)
+        XCTAssertEqual(status.lastExposure, now)
+        XCTAssertEqual(replay.memory.status(other.exercise.entry.id, direction: other.exercise.direction, at: now).lastReview, now)
+    }
+
+    func testCorrectedSenseRequiresFreshDelayedEvidenceAndKeepsItAcrossReplay() throws {
+        let study = try session()
+        let word = words[0]
+        try study.add([word])
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        now.addTimeInterval(2 * 86400)
+        let old = try show(study)
+        try study.answer(word.id, for: old.id)
+        XCTAssertEqual(study.memory.status(word.id, direction: old.exercise.direction, at: now).lastDelayedCorrect, true)
+        let catalog = updatedCatalog(affected: [word.id])
+        let replay = try session(catalog: catalog)
+        XCTAssertNil(replay.feedback)
+        XCTAssertNil(replay.memory.status(word.id, direction: old.exercise.direction, at: now).lastDelayedCorrect)
+        XCTAssertEqual(replay.diagnosticIDs, [word.id])
+        now.addTimeInterval(2 * 86400)
+        let fresh = try show(replay)
+        try replay.answer(word.id, for: fresh.id)
+        let reopened = try session(catalog: catalog)
+        XCTAssertEqual(reopened.excludedAnswers, [old.id])
+        XCTAssertEqual(reopened.answers.map(\.version), ["test", "v2"])
+        XCTAssertEqual(reopened.memory.status(word.id, direction: fresh.exercise.direction, at: now).lastDelayedCorrect, true)
+        XCTAssertFalse(reopened.diagnosticIDs.contains(word.id))
+        try reopened.pause(fresh.id)
+        XCTAssertTrue(reopened.diagnosticIDs.contains(word.id))
+    }
+
     func testWithdrawnPromptRetiresOpenChoiceWithoutGrading() throws {
         let (study, choice) = try openChoice()
         let prompt = choice.exercise.entry
