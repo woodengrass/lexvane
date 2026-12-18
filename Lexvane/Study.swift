@@ -372,6 +372,15 @@ enum StudyEvent: Codable {
         }
         replaying = false
         rebuildMemory()
+        // Replay the full snapshot first so a submitted answer survives withdrawal.
+        if let presentation, entries[presentation.exercise.entry.id] == nil ||
+            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) {
+            if feedback == nil {
+                try record(.expired(presentation.id, now()))
+            } else {
+                try next(presentation.id)
+            }
+        }
     }
 
     func setDailyMinutes(_ value: Int) throws {
@@ -795,7 +804,8 @@ enum StudyEvent: Codable {
         }
         let id = shown.exercise.entry.id
         policy.recordRecent(id, in: &recentWords)
-        index += 1
+        // The current catalog already omitted withdrawn words from the queue.
+        if entries[id] != nil { index += 1 }
         clearPresentation()
     }
 
@@ -810,7 +820,7 @@ enum StudyEvent: Codable {
     }
 
     private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
-        let word = exercise.entry
+        guard let word = entries[exercise.entry.id] else { return }
         familiarSince[word.id] = familiar ? answers.count : nil
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
