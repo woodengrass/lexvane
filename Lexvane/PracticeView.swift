@@ -284,7 +284,7 @@ private struct QuizView: View {
         let shown = session.presentation
         let last = previous
         let answered = session.feedback != nil
-        return ReportFlag(title: answered ? "回報錯誤或暫停這組題目" : "回報內容錯誤") {
+        return ReportFlag(title: answered ? "回報錯誤或暫停這組題目" : "回報錯誤") {
             automaticAdvance = nil
             if let shown {
                 if answered || last != nil { showingActions = true }

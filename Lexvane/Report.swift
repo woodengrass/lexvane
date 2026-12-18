@@ -76,7 +76,7 @@ struct ReportFlag: View {
 struct ReportButton: View {
     let target: ReportTarget
     let version: String
-    var title = "回報內容錯誤"
+    var title = "回報錯誤"
     @State private var showing = false
 
     var body: some View {
@@ -139,7 +139,7 @@ struct ReportView: View {
             }
             .onChange(of: text) { copied = false }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("回報內容")
+            .navigationTitle("回報錯誤")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("關閉") { dismiss() } }
         }
