@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SQLite3
+import Synchronization
 
 enum CardDetail: Equatable {
     case answerOnly, standard, usage(english: String, translation: String?)
@@ -347,16 +348,25 @@ enum StudyEvent: Codable {
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            let decoder = JSONDecoder()
             try withStatement(db, sql: "SELECT data FROM events ORDER BY id") { statement in
+                var rows: [Data] = []
+                var size = 0
                 while true {
                     let code = sqlite3_step(statement)
                     if code == SQLITE_DONE { break }
                     try check(code, expected: SQLITE_ROW, database: db)
                     guard let bytes = sqlite3_column_blob(statement, 0) else { throw CocoaError(.fileReadCorruptFile) }
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-                    apply(try decoder.decode(StudyEvent.self, from: data))
+                    rows.append(data)
+                    size += data.count
+                    // A single daily plan can be much larger than a typical answer.
+                    if rows.count == 1024 || size >= 1_048_576 {
+                        try replay(rows)
+                        rows.removeAll(keepingCapacity: true)
+                        size = 0
+                    }
                 }
+                if !rows.isEmpty { try replay(rows) }
             }
             // Earlier answers already carry their own exposure and spacing facts.
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
@@ -372,6 +382,24 @@ enum StudyEvent: Codable {
         }
         replaying = false
         rebuildMemory()
+    }
+
+    private func replay(_ rows: [Data]) throws {
+        // Only decode independent copies in parallel. SQLite and all session
+        // mutations stay on the caller, in event ID order, including errors.
+        let chunkSize = 256 // At most four decoders per batch.
+        let count = (rows.count + chunkSize - 1) / chunkSize
+        let results = Mutex([(index: Int, events: Result<[StudyEvent], Error>)]())
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            let decoder = JSONDecoder()
+            let chunk = rows[(index * chunkSize)...].prefix(chunkSize)
+            let result = Result { try chunk.map { try decoder.decode(StudyEvent.self, from: $0) } }
+            results.withLock { $0.append((index, result)) }
+        }
+        let ordered = results.withLock { $0.sorted { $0.index < $1.index } }
+        for chunk in ordered {
+            try chunk.events.get().forEach(apply)
+        }
     }
 
     func setDailyMinutes(_ value: Int) throws {
