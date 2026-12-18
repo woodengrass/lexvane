@@ -484,6 +484,42 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.todayTarget, target)
     }
 
+    func testLongEnrollmentHistoryReplaysInInsertionOrder() throws {
+        let entries = (0..<1103).map {
+            StudyWord(id: "id\($0)", word: "word\($0)", aliases: [], partOfSpeech: "noun",
+                      meaning: "義\($0)", example: "", translation: "")
+        }
+        let catalog = Catalog(words: entries.reversed(), version: "test")
+        _ = try StudySession(catalog: catalog, url: url)
+        let rows = entries.map { #"('{"added":{"_0":["\#($0.id)"]}}')"# }.joined(separator: ",")
+        try SQLiteFile(fileURL: url, schema: "").withDatabase { db in
+            try check(sqlite3_exec(db, "INSERT INTO events(data) VALUES \(rows)", nil, nil, nil),
+                      expected: SQLITE_OK, database: db)
+        }
+        let replay = try StudySession(catalog: catalog, url: url)
+        XCTAssertEqual(replay.queue.map(\.id), entries.map(\.id))
+    }
+
+    func testCorruptEventAfterLongHistoryRollsBackExpiry() throws {
+        _ = try session()
+        let file = SQLiteFile(fileURL: url, schema: "")
+        try file.withDatabase { db in
+            try check(sqlite3_exec(db, """
+                INSERT INTO events(data, expires) VALUES ('{"opened":{"_0":"demo-01","_1":0}}', 0);
+                WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1200)
+                INSERT INTO events(data) SELECT '{"budget":{"minutes":10}}' FROM n;
+                INSERT INTO events(data) VALUES ('{');
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        XCTAssertThrowsError(try session()) { XCTAssertTrue($0 is DecodingError) }
+        try file.withDatabase { db in
+            try withStatement(db, sql: "SELECT count(*) FROM events WHERE expires = 0") { statement in
+                try check(sqlite3_step(statement), expected: SQLITE_ROW, database: db)
+                XCTAssertEqual(sqlite3_column_int(statement, 0), 1)
+            }
+        }
+    }
+
     func testLookupExpiryAndSuspensionCannotAddEvidenceDuringReplay() throws {
         let original = try session()
         try original.add(words)
