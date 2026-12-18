@@ -23,7 +23,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(session.file.fileURL.path, &handle), SQLITE_OK)
         defer { sqlite3_close(handle) }
         XCTAssertEqual(sqlite3_exec(handle, "PRAGMA journal_mode=WAL; BEGIN; SELECT * FROM events", nil, nil, nil), SQLITE_OK)
-        let date = Date()
+        let date = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
         let exam = StudyExam(id: UUID(), name: "期中考", deadline: date.addingTimeInterval(86400), timeZoneID: "Asia/Taipei",
                              items: [ExamItem(term: words[0].word, wordID: words[0].id), ExamItem(term: "缺詞", wordID: nil)])
         try session.saveExam(exam)
