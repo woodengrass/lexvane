@@ -59,7 +59,7 @@ struct DurationModel: Sendable {
     }
 
     // Planning sums estimates, so cache a robust mean instead of summing
-    // upper quantiles. Forecasting only reads scalars.
+    // upper quantiles. See Lexvane/mixed-duration-estimates.adr.md
     private struct Window {
         private static let weights = (0..<200).map { pow(0.97, Double($0)) }
         private var sorted: [(value: Double, step: Int)] = []
