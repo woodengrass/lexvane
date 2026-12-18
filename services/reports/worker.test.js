@@ -33,7 +33,6 @@ async function runtime(t, omit) {
   return { mf, db, init, send };
 }
 
-/*
 test("only JSON POST without query, bounded even without Content-Length", async t => {
   const { send, init } = await runtime(t);
   await init();
@@ -117,4 +116,3 @@ for (const missing of ["DB", "BETA_DB"]) {
     await send(entry, 201, {}, noProd ? beta : "/v1/reports");
   });
 }
-*/
