@@ -38,7 +38,7 @@ test("only JSON POST without query, bounded even without Content-Length", async 
   await init();
   for (const path of ["/v1/reports?export", beta + "?", beta + "/", "/dev/v1/reports"])
     await send(entry, 404, {}, path);
-  await send(entry, 200, { method: "GET", body: null }, beta);
+  await send(entry, 405, { method: "GET", body: null }, beta);
   await send({ ...entry, beta: true }, 400, {}, beta);
   await send(entry, 405, { method: "GET", body: null });
   await send(entry, 415, { headers: { "content-type": "text/plain" } });
