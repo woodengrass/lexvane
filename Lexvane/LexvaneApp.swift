@@ -18,7 +18,7 @@ private struct StudyRoot: View {
 
     var body: some View {
         #if DEBUG
-        if StudyWord.previewWords.isEmpty {
+        if Catalog.preview.words.isEmpty {
             NoCatalog()
         } else if let session {
             TabView(selection: $page) {
@@ -55,8 +55,7 @@ private struct StudyRoot: View {
         do {
             let folder = URL.applicationSupportDirectory
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
-            let loaded = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
+            let loaded = try StudySession(catalog: Catalog.preview, url: folder.appending(path: "practice.sqlite"),
                                           policy: PracticePolicy.bundled())
             let wasExtra = loaded.presentation?.extra == true
             if loaded.feedback?.correct == true, let shown = loaded.presentation {

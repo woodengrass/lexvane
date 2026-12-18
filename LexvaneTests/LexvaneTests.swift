@@ -16,6 +16,25 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
+    func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() {
+        let catalog = Catalog.preview
+        let ids = catalog.words.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        for word in catalog.words {
+            for form in [word.word] + word.aliases {
+                XCTAssertTrue(catalog.search(form).contains(word), form)
+                XCTAssertEqual(catalog.preview(form, enrolled: []).newWords.map(\.id), [word.id], form)
+            }
+        }
+        let forms = catalog.words.flatMap { [$0.word] + $0.aliases }
+        let batch = catalog.preview((forms + forms).joined(separator: "\n"), enrolled: [])
+        XCTAssertEqual(batch.newWords.map(\.id), ids)
+        XCTAssertEqual(batch.duplicates, forms.count * 2 - ids.count)
+
+        let irregular = catalog.preview("criteria\nran out of", enrolled: [])
+        XCTAssertEqual(irregular.newWords.map(\.word), ["criterion", "run out of"])
+    }
+
     func testContinuousPracticeStopsAtTargetAndResumesAfterBudgetChanges() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -638,6 +657,25 @@ final class LexvaneTests: XCTestCase {
             try again.rate(true, for: fallback.id)
             XCTAssertEqual(again.answers.map(\.exercise), [shown.exercise, delayed.exercise])
             XCTAssertEqual(again.current, words[1])
+        }
+    }
+
+    func testPreviewCatalogSupportsFourChoicesInBothDirections() {
+        let words = Catalog.preview.words
+        for word in words {
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: word, words: words, step: 0, mode: .choice, direction: direction)
+                let context = "\(word.word) \(direction)"
+                guard question.mode == .choice else {
+                    XCTFail("\(context): expected choice, got \(question.mode)")
+                    continue
+                }
+                XCTAssertEqual(question.direction, direction, context)
+                XCTAssertEqual(question.options.count, 4, context)
+                XCTAssertEqual(Set(question.options.map(\.partOfSpeech)), [word.partOfSpeech], context)
+                XCTAssertEqual(Set(question.options.map(question.label(for:))).count, 4, context)
+                XCTAssertEqual(question.options.filter { $0.id == word.id }, [word], context)
+            }
         }
     }
 
