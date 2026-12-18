@@ -157,6 +157,11 @@ private struct QuizView: View {
         let id = UUID()
         let target: ReportTarget
         let version: String
+        var answerID: UUID?
+
+        static func answered(_ answer: PracticeAnswer) -> Report {
+            Report(target: .question(answer.exercise), version: answer.version, answerID: answer.presentationID)
+        }
     }
 
     private var previous: PracticeAnswer? {
@@ -243,14 +248,15 @@ private struct QuizView: View {
             }
         }
         .sheet(item: $report) { item in
-            ReportView(target: item.target, version: item.version)
+            ReportView(target: item.target, version: item.version,
+                       localAnswer: item.answerID.map { (session, $0) })
         }
         .alert("暫停這組題目？", isPresented: Binding(get: { pauseID != nil }, set: { if !$0 { pauseID = nil } }),
                presenting: pauseID) { id in
             Button("確認暫停", role: .destructive) { save { try session.pause(id) } }
             Button("取消", role: .cancel) {}
         } message: { _ in
-            Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
+            Text(ReportView.pauseExplanation)
         }
         .onAppear {
             if studying, session.feedback?.correct == true, !voiceOver {
@@ -290,7 +296,7 @@ private struct QuizView: View {
                 if answered || last != nil { showingActions = true }
                 else { reportCurrent(shown) }
             } else if let last {
-                report = Report(target: .question(last.exercise), version: last.version)
+                report = .answered(last)
             }
         }
         .confirmationDialog("回報與暫停", isPresented: $showingActions) {
@@ -298,11 +304,11 @@ private struct QuizView: View {
                 Button(shown.exercise.mode == .card ? "回報這張單字卡" : "回報這一題") { reportCurrent(shown) }
                 if let last {
                     Button("回報上一道已答選擇題") {
-                        report = Report(target: .question(last.exercise), version: last.version)
+                        report = .answered(last)
                     }
                 }
                 if answered {
-                    let paused = session.paused.contains(shown.exercise.questionID)
+                    let paused = session.excludedAnswers.contains(shown.id)
                     Button(paused ? "這組題目已暫停" : "暫停這組題目") { pauseID = shown.id }
                         .disabled(paused)
                 }
@@ -313,8 +319,9 @@ private struct QuizView: View {
 
     private func reportCurrent(_ shown: Presentation) {
         let target: ReportTarget
-        if session.feedback != nil {
-            target = .question(shown.exercise)
+        if let answer = session.feedback, answer.presentationID == shown.id {
+            report = .answered(answer)
+            return
         } else if shown.exercise.mode == .card && session.revealed {
             target = .entry(shown.exercise.entry)
         } else {
