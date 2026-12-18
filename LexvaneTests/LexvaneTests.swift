@@ -822,7 +822,9 @@ final class ReportInputTests: XCTestCase {
     func testReportChannelForCurrentBuild() {
         #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
         XCTAssertEqual(ReportPost.endpoint?.absoluteString, "http://127.0.0.1:8787/v1/reports")
-        #elseif !DEBUG && LEXVANE_PRODUCTION_REPORTS
+        #elseif DEBUG
+        XCTAssertEqual(ReportPost.endpoint?.absoluteString, "https://reports.lexvane.app/beta/v1/reports")
+        #elseif LEXVANE_PRODUCTION_REPORTS
         XCTAssertEqual(ReportPost.endpoint?.absoluteString, "https://reports.lexvane.app/v1/reports")
         #else
         XCTAssertNil(ReportPost.endpoint)

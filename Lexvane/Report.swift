@@ -64,10 +64,20 @@ enum ReportResult {
 struct ReportPost {
     #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
     static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
-    #elseif !DEBUG && LEXVANE_PRODUCTION_REPORTS
+    static let notice = "僅供本機測試，不會送到正式服務。"
+    static let receipt = "本機測試已收到回報"
+    #elseif DEBUG
+    static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
+    static let notice = "點「送出」後，回報會送到 Lexvane 測試區，用來測試回報功能和查核詞庫。回報保留 90 天，不影響你的學習進度。"
+    static let receipt = "Lexvane 測試區已收到回報"
+    #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
+    static let notice = "送至 Lexvane 查核詞庫，滿 90 天後每日清理。"
+    static let receipt = "已收到回報"
     #else
     static let endpoint: URL? = nil
+    static let notice = ""
+    static let receipt = ""
     #endif
 
     let id: String
@@ -280,7 +290,7 @@ struct ReportView: View {
 
     @ViewBuilder private func delivery(text: String?) -> some View {
         if result == .received, let lastPost {
-            Text(ReportPost.endpoint?.scheme == "http" ? "本機測試已收到回報" : "已收到回報")
+            Text(ReportPost.receipt)
                 .font(.headline)
             Text("回報編號：\(lastPost.id)").textSelection(.enabled)
         } else {
@@ -344,9 +354,8 @@ struct ReportView: View {
                 Section {
                     reportItem
                 } footer: {
-                    if let endpoint = ReportPost.endpoint {
-                        let notice = endpoint.scheme == "http" ? "僅供本機測試，不會送到正式服務。" : "送至 Lexvane 查核詞庫，滿 90 天後每日清理。"
-                        Text("\(notice)\n附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
+                    if ReportPost.endpoint != nil {
+                        Text("\(ReportPost.notice)\n附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
                     }
                 }
                 Section {

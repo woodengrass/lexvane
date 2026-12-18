@@ -50,18 +50,22 @@ async function read(request) {
 }
 
 export default {
-  async fetch(request, { DB, RATE_LIMITER }) {
-    if (new URL(request.url).pathname !== "/v1/reports" || request.url.includes("?")) return error(404);
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    const beta = pathname === "/beta/v1/reports";
+    if ((!beta && pathname !== "/v1/reports") || request.url.includes("?")) return error(404);
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
     if (!/^application\/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?$/i.test(request.headers.get("content-type"))) return error(415);
     try {
-      const key = request.headers.get("CF-Connecting-IP") || "unknown";
-      if (!(await RATE_LIMITER.limit({ key })).success) return error(429);
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const key = beta ? `beta/${ip}` : ip;
+      if (!(await env.RATE_LIMITER.limit({ key })).success) return error(429);
       const report = await read(request);
       if (report instanceof Response) return report;
       if (!valid(report)) return error(400);
       const { id, ...fields } = report;
       const payload = JSON.stringify(fields, Object.keys(fields).sort());
+      const DB = beta ? env.BETA_DB : env.DB;
       const [insert, check] = await DB.batch([
         DB.prepare("INSERT INTO reports(id,payload) VALUES(?,?) ON CONFLICT(id) DO NOTHING").bind(id, payload),
         DB.prepare("SELECT payload = ? AS same FROM reports WHERE id = ?").bind(payload, id),
@@ -74,7 +78,9 @@ export default {
     }
   },
 
-  async scheduled(_, { DB }) {
-    await DB.prepare("DELETE FROM reports WHERE received_at <= unixepoch('now','-90 days')").run();
+  scheduled(_, { DB, BETA_DB }, ctx) {
+    const expire = async db => db.prepare("DELETE FROM reports WHERE received_at <= unixepoch('now','-90 days')").run();
+    ctx.waitUntil(expire(DB));
+    ctx.waitUntil(expire(BETA_DB));
   },
 };
