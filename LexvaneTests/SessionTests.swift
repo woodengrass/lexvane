@@ -300,6 +300,28 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(reopened.answers.map(\.correct), [true])
     }
 
+    func testWithdrawnOpenCardExpiresWithoutScoringOrSkippingTheNextWord() throws {
+        let original = try session()
+        try original.add(words)
+        let withdrawn = try show(original)
+        now.addTimeInterval(86400)
+        let catalog = Catalog(words: Array(words.dropFirst()), version: "updated")
+        func reopen() throws -> StudySession {
+            try StudySession(catalog: catalog, url: url, calendar: original.plan.calendar,
+                             history: .recent, now: { self.now })
+        }
+        let updated = try reopen()
+        try updated.prepareNext()
+        XCTAssertNil(updated.presentation)
+        XCTAssertEqual(updated.current, words[1])
+        let resumed = try reopen()
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.step, 1)
+        XCTAssertEqual(resumed.todayCompleted, 0)
+        XCTAssertEqual(resumed.queue, catalog.words)
+        XCTAssertFalse(resumed.enrolled.contains(withdrawn.exercise.entry.id))
+    }
+
     func testChangingAnAlreadyPlannedBudgetUsesTheNewLoadForUnstartedReviews() throws {
         let other = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: other) }

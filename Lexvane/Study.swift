@@ -939,7 +939,8 @@ enum StudyEvent: Codable {
     func prepareToday(extraPractice: Bool = false) throws {
         let date = now()
         let day = plan.day(containing: date)
-        if let presentation, feedback == nil, date.timeIntervalSince(lastInteraction ?? presentation.date) > 72 * 3600 {
+        if let presentation, feedback == nil,
+           !enrolled.contains(presentation.exercise.entry.id) || date.timeIntervalSince(lastInteraction ?? presentation.date) > 72 * 3600 {
             try record(.expired(presentation.id, date))
         }
         guard day != plannedDay || needsPlan || target?.day != day else { return }
@@ -989,7 +990,8 @@ enum StudyEvent: Codable {
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
             order = plan.scheduledOrder(words: enrolledWords, decisions: decisions, pending: pending,
-                                        presented: presentation?.exercise.entry.id, continuing: continuing,
+                                        presented: presentation.flatMap { enrolled.contains($0.exercise.entry.id) ? $0.exercise.entry.id : nil },
+                                        continuing: continuing,
                                         recentWords: recentWords)
         }
         let count = minutes == nil && plannedDay == day && target?.day == day ? todayTarget :
@@ -1364,8 +1366,8 @@ enum StudyEvent: Codable {
         }
         let id = shown.exercise.entry.id
         policy.recordRecent(id, in: &recentWords)
-        // The current catalog already omitted withdrawn words from the queue.
-        if entries[id] != nil { index += 1 }
+        // A retired entry can still have recorded feedback, but has no slot in the current catalog.
+        if enrolled.contains(id) { index += 1 }
         clearPresentation()
     }
 
@@ -1384,7 +1386,7 @@ enum StudyEvent: Codable {
         familiarSince[word.id] = familiar ? answerCount : nil
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
-        guard !familiar else { return }
+        guard !familiar, enrolled.contains(word.id) else { return }
         if !wasRetry, let gap {
             placeRetry(word, retry: Retry(direction: exercise.direction, gap: gap), after: index)
         } else {
