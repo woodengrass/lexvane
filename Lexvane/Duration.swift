@@ -54,6 +54,11 @@ struct DurationErrors: Sendable {
 
 struct DurationModel: Sendable {
     private(set) var errors = DurationErrors()
+    private var minimumPace = 1.0
+
+    // Even the shortest answer-only card has a seed above five seconds. Every
+    // pace prediction blends the prior with a winsorized mean of observed paces.
+    var minimumSeconds: Double { 5 * minimumPace }
 
     private enum Group: Hashable {
         case person
@@ -206,6 +211,7 @@ struct DurationModel: Sendable {
             }
         }
         guard active > 0 else { return }
+        minimumPace = min(minimumPace, active / estimate.seed)
         errors.record(predicted: estimate.seconds, actual: total)
         for group in groups(estimate.mode, estimate.direction, estimate.display, estimate.first,
                             estimate.promptLength, estimate.answerLength, estimate.entryID) {

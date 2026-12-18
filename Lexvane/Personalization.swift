@@ -139,18 +139,23 @@ struct RetentionPlan: Codable, Sendable {
 
     static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                      seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> RetentionPlan {
+        make(words: words, memory: memory, exams: exams, diagnostics: diagnostics, seen: seen, at: date,
+             budget: budget, estimates: PlanningCosts(costs, budget: budget, count: words.count))
+    }
+
+    static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
+                     seen: [String: Int], at date: Date, budget: Double, estimates: PlanningCosts) -> RetentionPlan {
         var result = RetentionPlan(at: date, budget: budget)
         guard budget > 0, !words.isEmpty, memory.hasReviews else { return result }
-        let fallback = costs.values.max() ?? budget / Double(words.count)
         func order(fixed: Bool) -> ([String], Double) {
             var planner = LearningPlanner()
             planner.fixedTarget = fixed
             planner.candidateTarget = !fixed
             let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
-                                              seen: seen, at: date, budget: budget, costs: costs)
+                                              seen: seen, at: date, budget: budget, estimates: estimates)
             var remaining = budget
             let prefix = decisions.prefix { decision in
-                remaining -= costs[decision.id] ?? fallback
+                remaining -= estimates.cost(decision.id)
                 return remaining >= 0
             }
             return (prefix.map(\.id), decisions.first?.load ?? 0)

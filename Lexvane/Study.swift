@@ -337,6 +337,13 @@ struct ReviewEvidence: Codable {
     var load: Double?
 }
 
+// Consecutive new words usually share a reason and their original enrollment order.
+struct PlanRun: Codable {
+    let start: Int
+    var count: Int
+    let reason: String
+}
+
 enum StudyEvent: Codable {
     case opened(String, Date)
     case added([String], day: StudyDay? = nil, target: Int? = nil, undoable: Bool? = nil)
@@ -354,7 +361,8 @@ enum StudyEvent: Codable {
     case expired(UUID, Date)
     case newRound
     case planned(day: StudyDay, order: [String]?, target: Int? = nil, reasons: [String: String]? = nil,
-                 load: Double? = nil, comparison: RetentionPlan? = nil, keepProgress: Bool? = nil)
+                 load: Double? = nil, comparison: RetentionPlan? = nil, keepProgress: Bool? = nil,
+                 runs: [PlanRun]? = nil)
     case cancelComparison(Date)
     case budget(minutes: Int, day: StudyDay? = nil, target: Int? = nil)
     case todayBudget(minutes: Int?, day: StudyDay, target: Int?)
@@ -378,6 +386,8 @@ enum StudyEvent: Codable {
         let gap: Int
     }
     private var retries: [String: Retry] = [:]
+    private(set) var enrollmentIDs: [String] = []
+    private var enrollmentIndex: [String: Int] = [:]
     private var priority: [String: Exercise.Direction] = [:]
     private var nextPriority: [String: Exercise.Direction] = [:]
     private(set) var recent: [StudyWord] = []
@@ -609,6 +619,11 @@ enum StudyEvent: Codable {
         let ordered = results.withLock { $0.sorted { $0.index < $1.index } }
         for chunk in ordered {
             for event in try chunk.events.get() {
+                if case .planned(_, _, _, _, _, _, _, let runs?) = event {
+                    for run in runs where run.start < 0 || run.count <= 0 || run.start > enrollmentIDs.count - run.count {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
                 try validate?(self, event)
                 apply(event)
             }
@@ -765,17 +780,16 @@ enum StudyEvent: Codable {
         let diagnostics = diagnosticIDs
         let seen = lastRegularStep.mapValues { step - $0 }
         let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
-        var costs: [String: Double] = [:]
-        for (offset, word) in enrolledWords.enumerated() {
+        let costs = PlanningCosts(words: enrolledWords, minimum: durations.minimumSeconds) { [self] offset, word in
             let question = exercise(word, step: step + offset, at: date, diagnostics: diagnostics)
-            costs[word.id] = estimate(question, first: lastRegularStep[word.id] == nil).seconds
+            return estimate(question, first: lastRegularStep[word.id] == nil).seconds
         }
         let decisions = planner.decisions(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
-                                          seen: seen, at: date, budget: budget, costs: costs)
+                                          seen: seen, at: date, budget: budget, estimates: costs)
         let comparison: RetentionPlan?
         if !continuing, !extraPractice, comparisonDay.map(plan.localStart) != day, !enrolledWords.isEmpty {
             comparison = RetentionPlan.make(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
-                                            seen: seen, at: date, budget: budget, costs: costs)
+                                            seen: seen, at: date, budget: budget, estimates: costs)
         } else {
             comparison = nil
         }
@@ -794,8 +808,18 @@ enum StudyEvent: Codable {
             plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
                          starting: keepProgress ? index : 0, at: date)
         let reasons = Dictionary(uniqueKeysWithValues: decisions.map { ($0.id, $0.reason) })
-        return .planned(day: plan.savedDay(day), order: order, target: count, reasons: reasons,
-                        load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
+        var runs: [PlanRun] = []
+        for id in order {
+            let position = enrollmentIndex[id]!
+            let reason = reasons[id]!
+            if let last = runs.last, last.start + last.count == position, last.reason == reason {
+                runs[runs.count - 1].count += 1
+            } else {
+                runs.append(PlanRun(start: position, count: 1, reason: reason))
+            }
+        }
+        return .planned(day: plan.savedDay(day), order: nil, target: count, load: decisions.first?.load,
+                        comparison: comparison, keepProgress: keepProgress, runs: runs)
     }
 
     private(set) var hasLookupHistory = false
@@ -859,11 +883,14 @@ enum StudyEvent: Codable {
             if shown.reason?.contains("查詢") == true { shown.reason = "一般複習" }
             if pending { shown.reviewGap = reviewGap(for: shown) }
             return .shown(shown)
-        case .planned(let day, let order, let target, let reasons?, let load, let comparison, let keep):
-            let retained = reasons.filter { !$0.value.contains("查詢") }
-            guard retained.count != reasons.count else { return nil }
+        case .planned(let day, let order, let target, let reasons, let load, let comparison, let keep, let runs):
+            let retained = reasons?.filter { !$0.value.contains("查詢") }
+            guard retained?.count != reasons?.count || runs?.contains(where: { $0.reason.contains("查詢") }) == true else { return nil }
+            let cleaned = runs?.map { run in
+                run.reason.contains("查詢") ? PlanRun(start: run.start, count: run.count, reason: "一般複習") : run
+            }
             return .planned(day: day, order: order, target: target, reasons: retained,
-                            load: load, comparison: comparison, keepProgress: keep)
+                            load: load, comparison: comparison, keepProgress: keep, runs: cleaned)
         default: return nil
         }
     }
@@ -920,6 +947,11 @@ enum StudyEvent: Codable {
 
     func enroll(_ ids: [String]) {
         for id in ids {
+            // Preserve ordinals even if a later catalog no longer contains this word.
+            if enrollmentIndex[id] == nil {
+                enrollmentIndex[id] = enrollmentIDs.count
+                enrollmentIDs.append(id)
+            }
             guard let word = entries[id], enrolled.insert(id).inserted else { continue }
             enrolledWords.append(word)
             queue.append(word)
@@ -1352,7 +1384,7 @@ enum StudyEvent: Codable {
             guard presentation?.id == slice.id else { return }
             slices.append(slice)
             addSeconds(slice.seconds, on: plan.localStart(slice.day), extra: presentation?.extra == true)
-        case .planned(let saved, let order, let count, let reasons, let load, let comparison, let keepProgress):
+        case .planned(let saved, let order, let count, let reasons, let load, let comparison, let keepProgress, let runs):
             let day = plan.localStart(saved)
             if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }
             plannedDay = day
@@ -1363,14 +1395,33 @@ enum StudyEvent: Codable {
                 comparisonDay = saved
                 remember(.comparison(comparison, saved.start))
             }
-            guard let order else { return }
-            reviewLoad = load
-            self.reasons = reasons ?? [:]
-            if keepProgress == true {
-                reorderPendingWords(order)
+            var ranked: [String] = []
+            if let runs {
+                var explanations: [String: String] = [:]
+                ranked.reserveCapacity(enrolledWords.count)
+                explanations.reserveCapacity(enrolledWords.count)
+                for run in runs {
+                    if run.reason.contains("查詢") { hasLookupHistory = true }
+                    for id in enrollmentIDs[run.start..<(run.start + run.count)] {
+                        if enrolled.contains(id) {
+                            ranked.append(id)
+                            explanations[id] = run.reason
+                        }
+                    }
+                }
+                self.reasons = explanations
+            } else if let order {
+                self.reasons = reasons ?? [:]
+                ranked = order
+            } else {
                 return
             }
-            queue = order.compactMap { entries[$0] }
+            reviewLoad = load
+            if keepProgress == true {
+                reorderPendingWords(ranked)
+                return
+            }
+            queue = ranked.compactMap { entries[$0] }
             priority.merge(nextPriority) { _, new in new }
             priority.merge(retries.mapValues(\.direction)) { _, new in new }
             nextPriority.removeAll()

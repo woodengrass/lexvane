@@ -148,9 +148,12 @@ private struct BackupReplay {
         case .todayBudget(let minutes, _, let count):
             if let minutes { try require((1...1440).contains(minutes)) }
             try checkTarget(count)
-        case .planned(_, let order, let count, _, _, _, _):
+        case .planned(_, let order, let count, _, _, _, _, let runs):
             try checkTarget(count)
             if let order { try require(order.allSatisfy(enrolled)) }
+            for run in runs ?? [] {
+                try require(session.enrollmentIDs[run.start..<(run.start + run.count)].allSatisfy(enrolled))
+            }
         case .activity(_, let seconds, _):
             try require((0...86400).contains(seconds))
         case .shown(let item):
