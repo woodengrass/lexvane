@@ -55,7 +55,8 @@ final class RepairTests: XCTestCase {
             for kind in ["sense", "provenance"] {
                 let path = "content/records/\(pilot)/merged/\(pilot)-\(kind).jsonl"
                 let archive = "\(ProvenanceRepair.history)/\(pilot)/\(pilot)-\(kind).jsonl"
-                XCTAssertEqual(initial[path], try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent(archive)))
+                let archiveHash = try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent(archive))
+                XCTAssertEqual(initial[path], archiveHash)
                 let old = try records(dir.appendingPathComponent(archive)), current = try records(dir.appendingPathComponent(path))
                 XCTAssertEqual(old.count, current.count)
                 for (before, after) in zip(old, current) {
@@ -71,6 +72,9 @@ final class RepairTests: XCTestCase {
                         XCTAssertEqual(a.payload.status, b.payload.status)
                     case (.provenance(let a), .provenance(let b)):
                         changedProvenance += 1
+                        let evidence = try XCTUnwrap(b.payload.migrationEvidence)
+                        XCTAssertEqual(evidence.historyRef, archive)
+                        XCTAssertEqual(evidence.historySha256, archiveHash, b.recordId)
                         XCTAssertEqual(b.schema, "lexvane.provenance.v2")
                         XCTAssertEqual(a.payload.model, b.payload.model)
                         XCTAssertEqual(a.payload.promptHash, b.payload.promptHash)
