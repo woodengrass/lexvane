@@ -101,6 +101,14 @@ public struct VocabularyPack: Sendable {
         "\(entryID)|\(direction)|\(optionIDs.sorted().joined(separator: ","))"
     }
 
+    /// Applies to release metadata only: e.g. "test" is a valid English word.
+    public static func isReleaseLabel(_ value: String) -> Bool {
+        let parts = value.lowercased().split { !$0.isLetter && !$0.isNumber }
+        return !parts.isEmpty && parts.allSatisfy {
+            !["demo", "debug", "preview", "test", "fixture", "draft"].contains($0)
+        }
+    }
+
     public enum Invalid: Error, Equatable {
         case integrity, manifest, sources, index, coverage, correction, word(String), exclusion(String)
     }
@@ -176,16 +184,14 @@ public struct VocabularyPack: Sendable {
         func chinese(_ s: String) -> Bool { s.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } }
         func digest(_ s: String) -> Bool { s.utf8.count == 64 && s.allSatisfy { "0123456789abcdef".contains($0) } }
         func identifier(_ s: String) -> Bool {
-            !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
-                && s.lowercased().split(whereSeparator: { "._:+-".contains($0) })
-                    .allSatisfy { !["demo", "debug", "preview", "test", "fixture", "draft"].contains($0) }
+            Self.isReleaseLabel(s) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
         }
         guard payload.schema == "lexvane.vocabulary.v1", identifier(version), !words.isEmpty else {
             throw Invalid.manifest
         }
         let sourceIDs = Set(sources.map(\.id))
         guard sourceIDs.count == sources.count, sourceIDs.contains("S01"), sources.allSatisfy({
-            identifier($0.id) && present($0.version) && present($0.attribution) && present($0.license)
+            identifier($0.id) && Self.isReleaseLabel($0.version) && present($0.attribution) && present($0.license)
                 && digest($0.sourceVersion) && digest($0.contentSHA256)
         }) else { throw Invalid.sources }
         var byID: [String: Word] = [:]

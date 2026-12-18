@@ -1,0 +1,157 @@
+@testable import ContentCLI
+@testable import ContentModel
+import Foundation
+import VocabularyFormat
+import XCTest
+
+final class VocabularyCommandsTests: XCTestCase {
+    private var root: URL!
+    private var out: URL { root.deletingLastPathComponent().appendingPathComponent("out") }
+    private var pack: URL { out.appendingPathComponent("LexvaneVocabulary.json") }
+    private var build: [String] { ["vocabulary", "build", "--root", root.path, "--out", out.path] }
+    private var verify: [String] { ["vocabulary", "verify", "--root", root.path, "--pack", pack.path] }
+
+    override func setUpWithError() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        root = temp.appendingPathComponent("content")
+        addTeardownBlock { try FileManager.default.removeItem(at: temp) }
+        try VocabularyFixture.write(to: root)
+    }
+
+    private func replace(_ path: String, _ original: String, _ replacement: String) throws {
+        let url = root.appendingPathComponent(path)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains(original))
+        try Data(text.replacingOccurrences(of: original, with: replacement).utf8).write(to: url)
+    }
+
+    private func blocked(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(CKCLI.run(build), 65, file: file, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pack.path), file: file, line: line)
+    }
+
+    func testRebuildWithNoQuestionBankKeepsStudyWordsAndStableIndex() throws {
+        if let path = ProcessInfo.processInfo.environment["LEXVANE_VOCABULARY_FIXTURE_DIR"] {
+            try FileManager.default.copyItem(at: root, to: URL(fileURLWithPath: path))
+        }
+        XCTAssertEqual(CKCLI.run(build), 0)
+        let bytes = try Data(contentsOf: pack)
+        let words = try VocabularyPack.decode(bytes)
+        XCTAssertEqual(words.denominator, 6)
+        XCTAssertEqual(words.coverage.count, 6)
+        XCTAssertEqual(words.words.map(\.priority), Array(repeating: .foundational, count: 6) + [.supplementary])
+        XCTAssertEqual(words.index["glims"], [VocabularyFixture.sense(1), VocabularyFixture.sense(7)])
+        let glim = try XCTUnwrap(words.words.first { $0.id == VocabularyFixture.sense(1) })
+        XCTAssertEqual(glim.excludedSenseIDs, [VocabularyFixture.sense(2)])
+        XCTAssertEqual(glim.firstUsage, .phrase("a faint glim", translation: "一絲微光"))
+        XCTAssertEqual(glim.sourceIDs, ["AUTH", "BASE", "S01"])
+        XCTAssertEqual(words.sources.first { $0.id == "BASE" }?.attribution, "自造底稿，僅供本機整合")
+        XCTAssertEqual(words.corrections.first?.affectedSenseIDs, [VocabularyFixture.sense(8)])
+        XCTAssertEqual(words.corrections.first?.withdrawnQuestionIDs.first,
+                       VocabularyPack.questionID(entryID: glim.id, direction: "englishToChinese",
+                            optionIDs: [4, 1, 3, 5].map(VocabularyFixture.sense)))
+        let old = root.appendingPathComponent("records/pilot-230/merged")
+        try CKPaths.ensureDirectory(at: old)
+        try Data("broken old family".utf8).write(to: old.appendingPathComponent("question.jsonl"))
+        try FileManager.default.removeItem(at: pack)
+        XCTAssertEqual(CKCLI.run(build), 0)
+        XCTAssertEqual(try Data(contentsOf: pack), bytes)
+        XCTAssertEqual(CKCLI.run(verify), 0)
+        try (bytes + Data([10])).write(to: pack)
+        XCTAssertEqual(CKCLI.run(verify), 65)
+    }
+
+    func testVerifyRechecksAncestorRightsEvenAfterSuccessfulBuild() throws {
+        XCTAssertEqual(CKCLI.run(build), 0)
+        try VocabularyFixture.registry(root, denied: ("BASE", .distribution, .rejected))
+        XCTAssertEqual(CKCLI.run(verify), 65)
+        try VocabularyFixture.registry(root)
+        try VocabularyFixture.records(root, version: "local-1.13")
+        XCTAssertEqual(CKCLI.run(verify), 65)
+    }
+
+    func testDistributionCannotUseReferenceOrPendingExtraction() throws {
+        try VocabularyFixture.registry(root, denied: ("S01", .distribution, .pending))
+        blocked()
+        try VocabularyFixture.registry(root, denied: ("S01", .extract, .pending))
+        blocked()
+        try VocabularyFixture.registry(root, denied: ("AUTH", .adapt, .rejected))
+        blocked()
+        try VocabularyFixture.registry(root, denied: ("BASE", .extract, .pending))
+        blocked()
+    }
+
+    func testOriginalBytesAndSourceVersionsAreBothPinned() throws {
+        try VocabularyFixture.registry(root, edition: "2")
+        blocked()
+        try VocabularyFixture.registry(root)
+        try Data("changed".utf8).write(to: root.appendingPathComponent("sources/originals/S01"))
+        blocked()
+    }
+
+    func testMissingRowUnknownCountAndFalseMappingCannotBecomeCoverage() throws {
+        let path = "coverage/ceec-map.jsonl"
+        let file = root.appendingPathComponent(path)
+        let original = try Data(contentsOf: file)
+        let lines = try CKJSONL.readLines(at: file)
+        try Data((lines.dropLast().joined(separator: "\n") + "\n").utf8).write(to: file)
+        blocked()
+        try original.write(to: file)
+        try replace(path, "\"denominator\":6", "\"denominator\":null")
+        blocked()
+        try original.write(to: file)
+        try replace(path, VocabularyFixture.entry(2), VocabularyFixture.entry(1))
+        try VocabularyFixture.records(root)
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "coverage_spelling_mismatch:p1:l2")
+        }
+        try original.write(to: file)
+        try replace(path, "lumo", "lume")
+        try VocabularyFixture.records(root)
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "S01_extraction_mismatch")
+        }
+    }
+
+    func testDraftAndWrongLedgerRevisionCannotShip() throws {
+        try VocabularyFixture.records(root, revision: 2)
+        blocked()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("ids/ledger.jsonl"))
+        try VocabularyFixture.records(root, status: "candidate")
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "unapproved_or_non_vocabulary_record:\(VocabularyFixture.entry(1))")
+        }
+    }
+
+    func testChangedUsageMissingReviewOrChangedEvidenceInvalidateApproval() throws {
+        let path = "vocabulary/lessons.jsonl"
+        try replace(path, "a faint glim", "an altered glim")
+        blocked()
+        try replace(path, "an altered glim", "a faint glim")
+        try replace("vocabulary/receipts.txt", "通過", "待核")
+        blocked()
+        try VocabularyFixture.records(root)
+        try Data().write(to: root.appendingPathComponent("vocabulary/reviews.jsonl"))
+        blocked()
+    }
+
+    func testDebugAndUnmodeledDataCannotEnterAnApprovedLesson() throws {
+        try VocabularyFixture.records(root, extra: ["debug": true])
+        blocked()
+        try VocabularyFixture.records(root, extra: ["privateHistory": ["entry"]])
+        blocked()
+        try VocabularyFixture.records(root, version: "demo-3")
+        blocked()
+        try VocabularyFixture.registry(root, edition: "debug-1")
+        try VocabularyFixture.records(root)
+        blocked()
+    }
+
+    func testPendingWordlistFailsBeforeReadingOriginals() throws {
+        try VocabularyFixture.registry(root, denied: ("S01", .distribution, .pending))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("sources/originals"))
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? SourceGateFailure)?.reason, .permission(.distribution, .pending))
+        }
+    }
+}

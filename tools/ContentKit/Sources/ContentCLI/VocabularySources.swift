@@ -1,0 +1,93 @@
+import ContentModel
+import Foundation
+import VocabularyFormat
+
+/// One build's validated registry and the closure of sources actually used.
+final class VocabularySources {
+    private let root: URL
+    private let registry: [SourceRecord]
+    private let versions: [String: String]
+    private var used: [String: VocabularyPack.Source] = [:]
+    var sources: [VocabularyPack.Source] { used.values.sorted { $0.id < $1.id } }
+
+    init(root: URL) throws {
+        self.root = root
+        let url = root.appendingPathComponent("sources/registry.jsonl")
+        registry = try SourceRegistry.read(at: url)
+        versions = try SourceRegistry.validate(registry, at: url).sourceVersions
+        // Fail on the legal decision first, before opening any originals or
+        // requiring a release directory that cannot yet lawfully be populated.
+        _ = try SourcePermissionGate.authorize(sourceID: "S01", purpose: .distribution, registry: registry)
+        try SourcePermissionGate.authorizeDistribution(sourceID: "S01", operations: [.retain, .extract, .localAnalysis],
+                                                       registry: registry)
+    }
+
+    private func original(_ id: String) throws -> URL {
+        guard !id.contains("/") else { throw ContractFailure("invalid_source_id:\(id)") }
+        return try JobLedger.localURL("sources/originals/\(id)", base: root)
+    }
+
+    func mapping(release: VocabularyBuilder.Release, ledger: IdentitySnapshot) throws -> [CoverageRow] {
+        let map = root.appendingPathComponent("coverage/ceec-map.jsonl")
+        let (header, rows) = try CoverageMap.read(at: map)
+        let report = try CoverageMap.audit(header: header, rows: rows, identities: ledger)
+        guard !report.mappingBlocked, report.materialComplete, let denominator = report.denominator,
+              denominator > 0, denominator == release.denominator, header.status == .mapped,
+              report.mappedHeadwords == denominator, report.qualifiedActiveTargetCount == denominator,
+              rows.allSatisfy({ $0.status == .mapped }) else { throw ContractFailure("unknown_or_incomplete_coverage") }
+        let ruleURL = root.appendingPathComponent("coverage/ceec-rule.json")
+        let ruleData = try Data(contentsOf: ruleURL)
+        guard let ceec = registry.first(where: { $0.sourceID == "S01" }), ceec.kind == "ceec_wordlist",
+              ceec.publicationDate == "2020-07-31", ceec.effectiveFrom == 111,
+              header.url == ceec.locator, header.sourceVersion == versions["S01"],
+              let hash = ceec.contentSHA256, hash == header.contentHash, let audit = header.extractionAudit,
+              try CKHash.sha256Hex(ofFileAt: map) == release.coverageSHA256,
+              CKHash.sha256Hex(of: ruleData) == release.ruleSHA256 else { throw ContractFailure("S01_edition_or_map_mismatch") }
+        let file = try original("S01")
+        guard try CKHash.sha256Hex(ofFileAt: file) == hash else { throw ContractFailure("original_sha256_mismatch:S01") }
+        let extracted = try PDFExtractor.extract(file: file, rule: JSONDecoder().decode(PDFParseRule.self, from: ruleData))
+        // Alias links are editorial annotations; they may not change a parsed
+        // line, its locator, or the accounting for ignored material.
+        let rawItems = audit.items.map {
+            ExtractedItem(originalId: $0.originalId, page: $0.page, line: $0.line, term: $0.term, pos: $0.pos, level: $0.level)
+        }
+        guard extracted.complete, extracted.contentHash == hash, extracted.parseRule == audit.parseRule,
+              extracted.pageCount == audit.pageCount, extracted.ignoredLines == audit.ignoredLines,
+              extracted.items == rawItems else { throw ContractFailure("S01_extraction_mismatch") }
+        return rows
+    }
+
+    func check(_ refs: [ContractSourceRef], method: DerivationMethod, versions pinned: [String: String]) throws {
+        let lexical = refs.filter { $0.sourceId != "S01" }
+        guard refs.contains(where: { $0.sourceId == "S01" && $0.operations.contains(.extract) }),
+              Set(refs.map(\.sourceId)).count == refs.count, !lexical.isEmpty,
+              lexical.contains(where: { !SourcePermissionGate.isReferenceOnly($0.operations) }),
+              method != .reference, method != .extract || lexical.contains(where: { $0.operations.contains(.extract) }),
+              method != .adapt || lexical.contains(where: { $0.operations.contains(.adapt) })
+        else { throw ContractFailure("missing_wordlist_or_lexical_origin") }
+        var closure = Set<String>()
+        func include(_ id: String) throws {
+            guard closure.insert(id).inserted else { return }
+            guard let row = registry.first(where: { $0.sourceID == id }),
+                  let version = versions[id], pinned[id] == version, let hash = row.contentSHA256 else {
+                throw ContractFailure("missing_or_stale_source_version:\(id)")
+            }
+            if used[id] == nil {
+                guard VocabularyPack.isReleaseLabel(row.kind) else { throw ContractFailure("non_release_source:\(id)") }
+                try SourcePermissionGate.authorizeDistribution(sourceID: id, operations: [.retain], registry: registry)
+                guard try CKHash.sha256Hex(ofFileAt: original(id)) == hash else {
+                    throw ContractFailure("original_sha256_mismatch:\(id)")
+                }
+                let license = try JobLedger.localURL(row.licenseTextRef, base: root.appendingPathComponent("sources"))
+                used[id] = .init(id: id, version: row.version, sourceVersion: version, contentSHA256: hash,
+                                 attribution: row.attribution, license: try String(contentsOf: license, encoding: .utf8))
+            }
+            for ancestor in row.ancestors { try include(ancestor.sourceID) }
+        }
+        for ref in refs {
+            try SourcePermissionGate.authorizeDistribution(sourceID: ref.sourceId, operations: ref.operations, registry: registry)
+            try include(ref.sourceId)
+        }
+        guard closure == Set(pinned.keys) else { throw ContractFailure("unexpected_source_version") }
+    }
+}
