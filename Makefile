@@ -32,14 +32,29 @@ check-reports:
 		END { if (!ran) { print "No passing Worker tests" > "/dev/stderr"; exit 1 } }'
 
 RELEASE_APP := .agent/release-preflight/Build/Products/Release-iphoneos/Lexvane.app
+VOCABULARY ?= .agent/vocabulary-release/LexvaneVocabulary.json
 
-.PHONY: check-release
+.PHONY: check-vocabulary check-release
+check-vocabulary:
+	@mkdir -p .agent
+	@rm -f .agent/vocabulary-check.jsonl
+	xcrun swiftc -O -whole-module-optimization \
+		Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast,BundledVocabulary}.swift \
+		tools/ContentKit/Sources/VocabularyFormat/VocabularyFormat.swift tools/VocabularyCheck/main.swift -o .agent/VocabularyCheck
+	@set -e; trap 'rm -f .agent/vocabulary-check.jsonl.tmp' EXIT; \
+	.agent/VocabularyCheck "$(VOCABULARY)" > .agent/vocabulary-check.jsonl.tmp; \
+	mv .agent/vocabulary-check.jsonl.tmp .agent/vocabulary-check.jsonl; \
+	tail -n 1 .agent/vocabulary-check.jsonl
+
 check-release:
+	@rm -f .agent/vocabulary-check.jsonl
 	xcodebuild -quiet -scheme Lexvane -configuration Release -destination 'generic/platform=iOS' \
 		-derivedDataPath .agent/release-preflight CODE_SIGNING_ALLOWED=NO \
 		'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' clean build
 	status=0; \
 	xcrun swift tools/ReleaseCheck/main.swift "$(RELEASE_APP)" || status=1; \
-	xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
-		--pack "$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \
+	if xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
+		--pack "$(RELEASE_APP)/LexvaneVocabulary.json"; then \
+		make check-vocabulary VOCABULARY="$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \
+	else status=1; fi; \
 	exit $$status

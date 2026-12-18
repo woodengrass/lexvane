@@ -1,0 +1,68 @@
+import CryptoKit
+import XCTest
+@testable import Lexvane
+
+final class BundledVocabularyTests: XCTestCase {
+    func testOnlyRootResourceLoadsAndDamageIsNotAbsence() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).bundle")
+        let nested = root.appending(path: "en.lproj")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "LexvaneVocabulary.json"
+        try Data("broken".utf8).write(to: nested.appending(path: name))
+        let bundle = try XCTUnwrap(Bundle(url: root))
+        XCTAssertNil(try BundledVocabulary.load(from: bundle))
+        try Data("broken".utf8).write(to: root.appending(path: name))
+        XCTAssertThrowsError(try BundledVocabulary.load(from: bundle))
+    }
+
+    func testPackPreservesSenseOrderUsageExclusionsAndHistoricalQuestion() throws {
+        let core = "lx:sense:00000000-0000-0000-0000-000000000002"
+        let later = "lx:sense:00000000-0000-0000-0000-000000000001"
+        let retired = "lx:sense:00000000-0000-0000-0000-000000000003"
+        let digest = String(repeating: "a", count: 64)
+        let base: [String: Any] = [
+            "entryID": "lx:word:00000000-0000-0000-0000-000000000004",
+            "word": "glim", "aliases": ["glims"], "partOfSpeech": "名詞",
+            "priorityReason": "編輯分級", "sourceIDs": ["S01", "Z1"], "reviewSHA256": digest
+        ]
+        let words = [
+            base.merging(["id": core, "priority": "foundational", "meaning": "微光",
+                          "example": "", "translation": "", "excludedSenseIDs": [later],
+                          "firstUsage": ["phrase": ["_0": "a glim"]]]) { _, new in new },
+            base.merging(["id": later, "priority": "deferred", "meaning": "燈",
+                          "example": "Light the glim.", "translation": "點燈。", "excludedSenseIDs": [core],
+                          "firstUsage": ["example": [String: String]()]]) { _, new in new }
+        ]
+        let payload: [String: Any] = [
+            "schema": "lexvane.vocabulary.v1", "version": "2", "denominator": 1, "words": words,
+            "index": ["glim": [core, later], "glims": [core, later]],
+            "sources": ["S01", "Z1"].map { ["id": $0, "version": "1", "sourceVersion": digest,
+                "contentSHA256": digest, "attribution": "自造", "license": "本機測試"] },
+            "coverage": [["originalID": "1", "term": "glim", "senseIDs": [core]]],
+            "corrections": [["fromVersion": "1", "affectedSenseIDs": [retired], "explanation": "撤回舊題",
+                             "withdrawnQuestionIDs": ["\(retired)|chineseToEnglish|\(core),\(retired)"]]]
+        ]
+        let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+        let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let pack = try BundledVocabulary(data: Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8))
+        XCTAssertEqual(pack.denominator, 1)
+        XCTAssertEqual(pack.sources.map(\.id), ["S01", "Z1"])
+        XCTAssertEqual(pack.catalog.version, "2")
+        let matches = pack.catalog.search("GLIMS")
+        XCTAssertEqual(matches.map(\.id), [core, later])
+        XCTAssertEqual(matches.first?.excludedOptionIDs, [later])
+        XCTAssertEqual(matches.first?.example, "")
+        XCTAssertEqual(matches.first?.translation, "")
+        XCTAssertEqual(matches.first?.usageDetail(), .usage(english: "a glim", translation: nil))
+        XCTAssertEqual(matches.last?.firstUsage, .example)
+        XCTAssertEqual(matches.last?.usageDetail(), .usage(english: "Light the glim.", translation: "點燈。"))
+        let correction = try XCTUnwrap(pack.catalog.corrections.first)
+        XCTAssertEqual(correction.fromVersion, "1")
+        XCTAssertEqual(correction.affectedSenseIDs, [retired])
+        XCTAssertEqual(correction.explanation, "撤回舊題")
+        XCTAssertEqual(correction.withdrawnQuestions, [
+            Exercise.QuestionID(entryID: retired, direction: .chineseToEnglish, optionIDs: [retired, core])
+        ])
+    }
+}

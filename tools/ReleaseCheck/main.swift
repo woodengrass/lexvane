@@ -58,13 +58,16 @@ func validPrivacyManifest() -> Bool {
     for item in collected {
         guard let type = item["NSPrivacyCollectedDataType"] as? String,
               type.hasPrefix("NSPrivacyCollectedDataType"),
-              item["NSPrivacyCollectedDataTypeLinked"] is Bool,
-              item["NSPrivacyCollectedDataTypeTracking"] as? Bool == false,
+              let linked = item["NSPrivacyCollectedDataTypeLinked"] as? NSNumber,
+              CFGetTypeID(linked) == CFBooleanGetTypeID(),
+              let tracked = item["NSPrivacyCollectedDataTypeTracking"] as? NSNumber,
+              CFGetTypeID(tracked) == CFBooleanGetTypeID(), !tracked.boolValue,
               let purposes = item["NSPrivacyCollectedDataTypePurposes"] as? [String], !purposes.isEmpty,
               purposes.allSatisfy({ $0.hasPrefix("NSPrivacyCollectedDataTypePurpose") }) else { return false }
     }
     return collected.contains {
-        $0["NSPrivacyCollectedDataType"] as? String == "NSPrivacyCollectedDataTypeOtherUserContent"
+        $0["NSPrivacyCollectedDataType"] as? String == "NSPrivacyCollectedDataTypeOtherUserContent" &&
+        ($0["NSPrivacyCollectedDataTypePurposes"] as? [String])?.contains("NSPrivacyCollectedDataTypePurposeAppFunctionality") == true
     }
 }
 
@@ -80,7 +83,13 @@ require(id == "app.lexvane", "Bundle ID 必須是 app.lexvane")
 require(version.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+/#) != nil, "行銷版本須為三段數字")
 require(build.wholeMatch(of: #/[1-9][0-9]{0,3}(\.[0-9]{1,2}){0,2}/#) != nil, "建置版本缺失或格式錯誤")
 require(validIcon(info), "缺少有效 AppIcon 宣告、Assets.car 或 iPhone 120×120 圖示")
-require(validPrivacyManifest(), "PrivacyInfo.xcprivacy 缺失、結構錯誤、宣告追蹤或未申報回報內容 OtherUserContent")
+let policy = (info["LexvanePrivacyPolicyURL"] as? String).flatMap { URL(string: $0, encodingInvalidCharacters: false) }
+require(policy?.scheme?.lowercased() == "https" && policy?.host?.isEmpty == false &&
+        policy?.user == nil && policy?.password == nil, "LexvanePrivacyPolicyURL 缺失或不是有效的 HTTPS 網址")
+let contact = info["LexvanePrivacyContact"] as? String ?? ""
+require(contact.wholeMatch(of: #/[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}/#) != nil,
+        "LexvanePrivacyContact 缺失或不是有效的電子郵件地址")
+require(validPrivacyManifest(), "PrivacyInfo.xcprivacy 缺失、結構錯誤、宣告追蹤或未申報 OtherUserContent 用於 AppFunctionality")
 require(matchesSource("FSRS-LICENSE.txt"), "FSRS-LICENSE.txt 缺失或與原始授權檔不符")
 require(matchesSource("planning/v1/contracts/policy-v1.json"), "policy-v1.json 缺失或與產品規則不符")
 
