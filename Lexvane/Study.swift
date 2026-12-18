@@ -92,7 +92,7 @@ struct PracticePolicy: Decodable {
     }
 }
 
-struct CatalogCorrection: Sendable {
+struct CatalogCorrection: Codable, Equatable, Sendable {
     let fromVersion: String
     let withdrawnQuestions: Set<Exercise.QuestionID>
     let affectedSenseIDs: Set<String>
@@ -311,7 +311,7 @@ struct Reveal: Codable {
     let manual: Bool
 }
 
-struct PracticeAnswer {
+struct PracticeAnswer: Codable {
     let presentationID: UUID
     let exercise: Exercise
     let version: String
@@ -381,7 +381,7 @@ enum StudyEvent: Codable {
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
     private(set) var enrolledWords: [StudyWord] = []
-    private struct Retry {
+    private struct Retry: Codable {
         let direction: Exercise.Direction
         let gap: Int
     }
@@ -392,6 +392,8 @@ enum StudyEvent: Codable {
     private var nextPriority: [String: Exercise.Direction] = [:]
     private(set) var recent: [StudyWord] = []
     private(set) var answers: [PracticeAnswer] = []
+    private var archivedAnswers = 0
+    var answerCount: Int { archivedAnswers + answers.count }
     private(set) var index = 0
     private(set) var feedback: PracticeAnswer?
     private(set) var selection: String?
@@ -494,7 +496,11 @@ enum StudyEvent: Codable {
     var revealed: Bool { revealInfo != nil }
     private var firstPresentation = false
     private var familiarSince: [String: Int] = [:]
-    private var mistakes: [String: (last: Int, consecutive: Int)] = [:]
+    struct Mistake: Codable, Sendable {
+        var last: Int
+        var consecutive: Int
+    }
+    private var mistakes: [String: Mistake] = [:]
 
     var cardDetail: CardDetail {
         guard revealed, let exercise = presentation?.exercise, exercise.mode == .card else { return .standard }
@@ -503,7 +509,7 @@ enum StudyEvent: Codable {
 
     struct CardHistory: Sendable {
         let familiarSince: [String: Int]
-        let mistakes: [String: (last: Int, consecutive: Int)]
+        let mistakes: [String: Mistake]
 
         func detail(_ word: StudyWord, first: Bool) -> CardDetail {
             if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
@@ -521,12 +527,14 @@ enum StudyEvent: Codable {
     var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
+    enum AnswerHistory { case full, recent }
+
     static func database(at url: URL) -> SQLiteFile {
         SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
     }
 
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
-         calendar: Calendar = .current, populate: ((OpaquePointer) throws -> Void)? = nil,
+         calendar: Calendar = .current, history: AnswerHistory = .full, populate: ((OpaquePointer) throws -> Void)? = nil,
          validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
@@ -537,6 +545,7 @@ enum StudyEvent: Codable {
         for correction in catalog.corrections {
             paused.formUnion(correction.withdrawnQuestions)
         }
+        var checkpoint: (id: Int64, data: Data)?
         try file.withDatabase { db in
             try check(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL)",
                                    nil, nil, nil), expected: SQLITE_OK, database: db)
@@ -545,20 +554,31 @@ enum StudyEvent: Codable {
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
                 CREATE INDEX IF NOT EXISTS expiring_events ON events(expires) WHERE expires IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS study_checkpoint (id INTEGER PRIMARY KEY, event INTEGER NOT NULL, state BLOB NOT NULL);
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            try withStatement(db, sql: "SELECT data FROM events ORDER BY id") { statement in
+            if sqlite3_changes(db) > 0 || populate != nil { try invalidateCheckpoint(db) }
+            if populate != nil { try loadEvents(db) }
+        }
+        if populate == nil { try file.read(loadEvents) }
+
+        func loadEvents(_ db: OpaquePointer) throws {
+            let saved = history == .recent ? try restoreCheckpoint(db, calendar: calendar) : 0
+            var latest = saved
+            try withStatement(db, sql: "SELECT id, data FROM events WHERE id > ? ORDER BY id") { statement in
+                try check(sqlite3_bind_int64(statement, 1, saved), expected: SQLITE_OK, database: db)
                 var rows: [Data] = []
                 var size = 0
                 while true {
                     let code = sqlite3_step(statement)
                     if code == SQLITE_DONE { break }
                     try check(code, expected: SQLITE_ROW, database: db)
-                    guard let bytes = sqlite3_column_blob(statement, 0) else { throw CocoaError(.fileReadCorruptFile) }
-                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                    latest = sqlite3_column_int64(statement, 0)
+                    guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
                     rows.append(data)
                     size += data.count
                     // A single daily plan can be much larger than a typical answer.
@@ -570,7 +590,12 @@ enum StudyEvent: Codable {
                 }
                 if !rows.isEmpty { try replay(rows, validating: validateReplay) }
             }
-            // Earlier answers already carry their own exposure and spacing facts.
+            replaying = false
+            for event in self.history { learn(event) }
+            // Repeated lookups replay after answers and expire separately. Never bake them into a checkpoint.
+            if history == .recent, latest != saved {
+                checkpoint = (latest, try JSONEncoder().encode(makeCheckpoint(calendar: calendar)))
+            }
             var latestLookup = lastOpened
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
                 while true {
@@ -590,8 +615,22 @@ enum StudyEvent: Codable {
             // Repeated views affect navigation but never extend the 60-second prompt window.
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
-        replaying = false
-        rebuildMemory()
+        if let checkpoint {
+            try file.withDatabase { db in
+                try withStatement(db, sql: """
+                    INSERT OR REPLACE INTO study_checkpoint (id, event, state)
+                    SELECT 1, ?2, ?1 WHERE (SELECT max(id) FROM events) = ?2
+                    """) { statement in
+                    try check(sqlite3_bind_int64(statement, 2, checkpoint.id), expected: SQLITE_OK, database: db)
+                    try checkpoint.data.withUnsafeBytes { bytes in
+                        defer { sqlite3_clear_bindings(statement) }
+                        try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
+                                  expected: SQLITE_OK, database: db)
+                        try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                    }
+                }
+            }
+        }
         // Replay the full snapshot first so a submitted answer survives withdrawal.
         if let presentation, entries[presentation.exercise.entry.id] == nil ||
             presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
@@ -627,6 +666,155 @@ enum StudyEvent: Codable {
                 try validate?(self, event)
                 apply(event)
             }
+        }
+    }
+
+    // Derived data only. The event log remains authoritative across calendar, catalog and model changes.
+    private struct Checkpoint: Codable {
+        let revision: Int
+        let zone: String
+        let catalogVersion: String
+        let catalogIDs: [String]
+        let retryGap: Int
+        let enrollment: [String]
+        let queue: [String]
+        let index: Int
+        let activeEnrollment: [String]
+        let undoableIDs: Set<String>
+        let corrections: [CatalogCorrection]
+        let excludedAnswers: Set<UUID>
+        let seenCorrections: Set<Int>
+        let pendingCorrections: Set<String>
+        let hasLookupHistory: Bool
+        let retries: [String: Retry]
+        let priority, nextPriority: [String: Exercise.Direction]
+        let recent: [String]
+        let lastOpened: [String: Date]
+        let answerCount: Int
+        let answers: [PracticeAnswer]
+        let feedback: Bool
+        let selection: String?
+        let paused: Set<Exercise.QuestionID>
+        let memory: MemoryModel
+        let durations: DurationModel
+        let exams: [StudyExam]
+        let insights: StudyInsights
+        let plannedDay: Date?
+        let comparisonDay: StudyDay?
+        let needsPlan: Bool
+        let reasons: [String: String]
+        let reviewLoad: Double?
+        let elapsed, extraElapsed: [Date: Double]
+        let completed, extraCompleted: [Date: Int]
+        let extraDay: Date?
+        let recentWords: [String]
+        let normalMinutes: Int
+        let overrideDay: Date?
+        let overrideMinutes: Int?
+        let targetDay: Date?
+        let targetCount: Int?
+        let phase: StudyPhase?
+        let lastInteraction: Date?
+        let slices: [TimeSlice]
+        let step: Int
+        let lastRegularStep: [String: Int]
+        let presentation: Presentation?
+        let lastSnapshot: MemorySnapshot?
+        let reveal: Reveal?
+        let firstPresentation: Bool
+        let familiarSince: [String: Int]
+        let mistakes: [String: Mistake]
+    }
+
+    private var restoredCheckpoint = false
+
+    private func invalidateCheckpoint(_ db: OpaquePointer) throws {
+        try check(sqlite3_exec(db, "DELETE FROM study_checkpoint", nil, nil, nil), expected: SQLITE_OK, database: db)
+    }
+
+    private func makeCheckpoint(calendar: Calendar) -> Checkpoint {
+        Checkpoint(revision: 1, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+                   catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
+                   enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
+                   activeEnrollment: enrolledWords.map(\.id), undoableIDs: undoableIDs, corrections: catalog.corrections,
+                   excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
+                   pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
+                   retries: retries, priority: priority, nextPriority: nextPriority,
+                   recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
+                   answers: Array(answers.suffix(2)), feedback: feedback != nil, selection: selection, paused: paused,
+                   memory: memory, durations: durations, exams: exams, insights: insights,
+                   plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
+                   reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
+                   completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, recentWords: recentWords,
+                   normalMinutes: normalMinutes, overrideDay: override?.day, overrideMinutes: override?.minutes,
+                   targetDay: target?.day, targetCount: target?.count, phase: phase, lastInteraction: lastInteraction,
+                   slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: presentation,
+                   lastSnapshot: lastSnapshot, reveal: revealInfo, firstPresentation: firstPresentation,
+                   familiarSince: familiarSince, mistakes: mistakes)
+    }
+
+    private func restoreCheckpoint(_ db: OpaquePointer, calendar: Calendar) throws -> Int64 {
+        try withStatement(db, sql: "SELECT event, state FROM study_checkpoint WHERE id = 1") { statement in
+            let code = sqlite3_step(statement)
+            if code == SQLITE_DONE { return 0 }
+            try check(code, expected: SQLITE_ROW, database: db)
+            guard let bytes = sqlite3_column_blob(statement, 1) else { return 0 }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
+            guard let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
+                  saved.revision == 1, saved.zone == calendar.timeZone.identifier,
+                  saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
+                  saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
+            enrollmentIDs = saved.enrollment
+            enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
+            enroll(saved.activeEnrollment)
+            undoableIDs = saved.undoableIDs
+            excludedAnswers = saved.excludedAnswers
+            seenCorrections = saved.seenCorrections
+            pendingCorrections = saved.pendingCorrections
+            hasLookupHistory = saved.hasLookupHistory
+            queue = saved.queue.compactMap { entries[$0] }
+            index = saved.index
+            retries = saved.retries
+            priority = saved.priority
+            nextPriority = saved.nextPriority
+            recent = saved.recent.compactMap { entries[$0] }
+            lastOpened = saved.lastOpened
+            answers = saved.answers
+            archivedAnswers = saved.answerCount - answers.count
+            feedback = saved.feedback ? answers.last : nil
+            selection = saved.selection
+            paused = saved.paused
+            memory = saved.memory
+            durations = saved.durations
+            exams = saved.exams
+            insights = saved.insights
+            plannedDay = saved.plannedDay
+            comparisonDay = saved.comparisonDay
+            needsPlan = saved.needsPlan
+            reasons = saved.reasons
+            reviewLoad = saved.reviewLoad
+            elapsed = saved.elapsed
+            extraElapsed = saved.extraElapsed
+            completed = saved.completed
+            extraCompleted = saved.extraCompleted
+            extraDay = saved.extraDay
+            recentWords = saved.recentWords
+            normalMinutes = saved.normalMinutes
+            if let day = saved.overrideDay, let minutes = saved.overrideMinutes { override = (day, minutes) }
+            if let day = saved.targetDay, let count = saved.targetCount { target = (day, count) }
+            phase = saved.phase
+            lastInteraction = saved.lastInteraction
+            slices = saved.slices
+            step = saved.step
+            lastRegularStep = saved.lastRegularStep
+            presentation = saved.presentation
+            lastSnapshot = saved.lastSnapshot
+            revealInfo = saved.reveal
+            firstPresentation = saved.firstPresentation
+            familiarSince = saved.familiarSince
+            mistakes = saved.mistakes
+            restoredCheckpoint = true
+            return sqlite3_column_int64(statement, 0)
         }
     }
 
@@ -1064,6 +1252,14 @@ enum StudyEvent: Codable {
 
     func pause(_ id: UUID) throws {
         guard !excludedAnswers.contains(id), answers.last(where: { $0.presentationID == id }) != nil else { return }
+        if restoredCheckpoint {
+            // Suspension is retroactive. Recover every answer and exposure before filtering by question ID.
+            let full = try StudySession(catalog: catalog, url: file.fileURL, policy: policy, calendar: plan.calendar, now: now)
+            answers = full.answers
+            archivedAnswers = 0
+            history = full.history
+            restoredCheckpoint = false
+        }
         try record(.suspended(id, now()))
     }
 
@@ -1120,6 +1316,7 @@ enum StudyEvent: Codable {
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
             for event in events {
+                if case .suspended = event { try invalidateCheckpoint(db) }
                 try Self.insert(event, into: db)
             }
         }
@@ -1184,7 +1381,7 @@ enum StudyEvent: Codable {
 
     private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
         guard let word = entries[exercise.entry.id] else { return }
-        familiarSince[word.id] = familiar ? answers.count : nil
+        familiarSince[word.id] = familiar ? answerCount : nil
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar else { return }
@@ -1315,7 +1512,7 @@ enum StudyEvent: Codable {
                 if answer.correct {
                     mistakes[id]?.consecutive = 0
                 } else {
-                    mistakes[id] = (index, (mistakes[id]?.consecutive ?? 0) + 1)
+                    mistakes[id] = Mistake(last: archivedAnswers + index, consecutive: (mistakes[id]?.consecutive ?? 0) + 1)
                 }
             }
             let evidence = answer.evidence

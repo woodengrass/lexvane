@@ -10,7 +10,7 @@ struct Exercise: Codable, Equatable {
     let direction: Direction
     let options: [StudyWord]
 
-    struct QuestionID: Hashable {
+    struct QuestionID: Hashable, Codable {
         let entryID: String
         let direction: Direction
         let optionIDs: Set<String>

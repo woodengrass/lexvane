@@ -35,6 +35,9 @@ private struct StudyRoot: View {
     @State private var settings = false
     @State private var loadError: String?
     @State private var failed = false
+    @State private var sessionID = UUID()
+    @State private var interacting = false
+    @State private var pendingLookups: [(StudyWord, Date)] = []
 
     var body: some View {
         content.sheet(isPresented: $settings) {
@@ -44,6 +47,8 @@ private struct StudyRoot: View {
                     page = .dictionary
                     failed = false
                     loadError = nil
+                    pendingLookups.removeAll()
+                    sessionID = UUID()
                     session = replacement
                 }
             }
@@ -53,53 +58,66 @@ private struct StudyRoot: View {
     @ViewBuilder private var content: some View {
         if catalog.words.isEmpty {
             NoCatalog(damaged: true)
-        } else if let session {
-            TabView(selection: $page) {
-                Tab("字典", systemImage: "book", value: Page.dictionary) {
-                    DictionaryView(session: session) { settings = true }
-                }
-                Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
-                    PracticeView(session: session, path: $practicePath)
-                }
-                Tab("考試", systemImage: "calendar", value: Page.exams) {
-                    ExamListView(session: session)
-                }
-            }
-            .id(ObjectIdentifier(session))
-            .onChange(of: page) {
-                guard page == .study else { return }
-                do { try session.prepareToday() } catch { failed = true }
-            }
-            .modifier(SaveFailure(showing: $failed))
         } else if let loadError {
             ContentUnavailableView {
                 Label("無法讀取學習紀錄", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(loadError)
             } actions: {
-                Button("再試一次", action: load)
+                Button("再試一次") { self.loadError = nil }
                 if store != nil {
                     Button("從備份還原或清除資料") { settings = true }
                 }
             }
         } else {
-            ProgressView().onAppear(perform: load)
+            TabView(selection: $page) {
+                Tab("字典", systemImage: "book", value: Page.dictionary) {
+                    DictionaryView(catalog: catalog, session: session, interacting: $interacting,
+                                   pendingLookups: $pendingLookups) { settings = true }
+                }
+                Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
+                    if let session { PracticeView(session: session, path: $practicePath) }
+                    else { ProgressView() }
+                }
+                Tab("考試", systemImage: "calendar", value: Page.exams) {
+                    if let session { ExamListView(session: session) }
+                    else { ProgressView() }
+                }
+            }
+            .id(sessionID)
+            .task { if session == nil { await load() } }
+            .onChange(of: page) {
+                interacting = true
+                guard page == .study, let session else { return }
+                do { try session.prepareToday() } catch { failed = true }
+            }
+            .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    private func load() {
-        loadError = nil
+    @concurrent
+    nonisolated private static func restore(_ store: StudyStore) async throws -> sending (StudySession, Bool) {
+        let loaded = try store.open(history: .recent)
+        let wasExtra = loaded.presentation?.extra == true
+        if loaded.feedback?.correct == true, let shown = loaded.presentation {
+            try loaded.next(shown.id)
+        }
+        try loaded.prepareNext()
+        let resume = !wasExtra && !loaded.enrolledWords.isEmpty && loaded.current != nil &&
+            (loaded.presentation != nil || !loaded.todayFinished)
+        return (loaded, resume)
+    }
+
+    private func load() async {
         do {
             let store = StudyStore(folder: .applicationSupportDirectory, catalog: catalog, policy: try .bundled())
             self.store = store
-            let loaded = try store.open()
-            let wasExtra = loaded.presentation?.extra == true
-            if loaded.feedback?.correct == true, let shown = loaded.presentation {
-                try loaded.next(shown.id)
+            let (loaded, resume) = try await Self.restore(store)
+            while let (word, date) = pendingLookups.first {
+                try loaded.open(word, at: date)
+                pendingLookups.removeFirst()
             }
-            try loaded.prepareNext()
-            if !wasExtra, !loaded.enrolledWords.isEmpty, loaded.current != nil,
-               loaded.presentation != nil || !loaded.todayFinished {
+            if resume && !interacting {
                 page = .study
                 practicePath = [.today]
             }

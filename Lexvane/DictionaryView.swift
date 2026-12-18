@@ -3,7 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DictionaryView: View {
-    let session: StudySession
+    let catalog: Catalog
+    let session: StudySession?
+    @Binding var interacting: Bool
+    @Binding var pendingLookups: [(StudyWord, Date)]
+    @State private var searching = false
     let showSettings: () -> Void
     @State private var query = ""
     @State private var path: [StudyWord] = []
@@ -12,11 +16,10 @@ struct DictionaryView: View {
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let catalog = session.catalog
         let matches = catalog.dictionaryMatches(catalog.search(term))
         NavigationStack(path: $path) {
             List {
-                if term.isEmpty, !session.undoableIDs.isEmpty {
+                if let session, term.isEmpty, !session.undoableIDs.isEmpty {
                     Section {
                         Button("撤銷最近加入的 \(session.undoableIDs.count) 個單字", systemImage: "arrow.uturn.backward") {
                             do { try session.undoAddition() } catch { failed = true }
@@ -25,7 +28,7 @@ struct DictionaryView: View {
                         Text("保留考試用字與已出題的單字。")
                     }
                 }
-                if term.isEmpty && !session.recent.isEmpty {
+                if let session, term.isEmpty && !session.recent.isEmpty {
                     Section("最近查詢") { rows(catalog.dictionaryMatches(session.recent, limit: 3)) }
                 }
                 if matches.isEmpty {
@@ -43,7 +46,7 @@ struct DictionaryView: View {
                             Text("請確認拼字，或試試原形。")
                         } actions: {
                             VStack(spacing: 16) {
-                                ReportButton(target: target, version: session.catalog.version, title: "回報缺詞")
+                                ReportButton(target: target, version: catalog.version, title: "回報缺詞")
                                     .buttonStyle(.bordered)
                                 if let url = target.cambridgeURL {
                                     Link("到 Cambridge 查詢", destination: url)
@@ -69,31 +72,40 @@ struct DictionaryView: View {
             }
             .listStyle(.plain)
             .navigationTitle("字典")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋英文單字或詞形")
+            .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋英文單字或詞形")
+            .onChange(of: searching) { if searching { interacting = true } }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("設定", systemImage: "gearshape", action: showSettings)
+                        .disabled(session == nil)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
                         .labelStyle(.titleAndIcon)
+                        .disabled(session == nil)
                 }
             }
             .navigationDestination(for: StudyWord.self) { word in
                 if let entry = catalog.dictionary[word.id] {
-                    EntryView(session: session, entry: entry, initial: word)
+                    EntryView(session: session, entry: entry, initial: word, version: catalog.version, open: open)
                 }
             }
-            .sheet(isPresented: $importing) { BatchView(session: session) }
+            .sheet(isPresented: $importing) { if let session { BatchView(session: session) } }
         }
         .onChange(of: path) { old, new in
             if new.count > old.count, let word = new.last {
-                do { try session.open(word, at: session.now()) } catch { failed = true }
+                interacting = true
+                do { try open(word) } catch { failed = true }
             }
         }
         .modifier(SaveFailure(showing: $failed))
+    }
+
+    private func open(_ word: StudyWord) throws {
+        if let session { try session.open(word, at: session.now()) }
+        else { pendingLookups.append((word, Date())) }
     }
 
     private func rows(_ words: [StudyWord]) -> some View {
@@ -102,7 +114,7 @@ struct DictionaryView: View {
             let alias = key.isEmpty ? nil : word.aliases.first { Catalog.key($0) == key }
             NavigationLink(value: word) {
                 HStack {
-                    if let group = session.catalog.dictionary[word.id], group.senses.count > 1 {
+                    if let group = catalog.dictionary[word.id], group.senses.count > 1 {
                         VStack(alignment: .leading, spacing: 4) {
                             WordLabel(entry: word, alias: alias).heading
                             ForEach(group.parts) { part in
@@ -110,7 +122,7 @@ struct DictionaryView: View {
                                 Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
-                            let count = group.senses.filter { session.enrolled.contains($0.id) }.count
+                            let count = group.senses.filter { session?.enrolled.contains($0.id) == true }.count
                             if count > 0 {
                                 Text("已加入 \(count)／\(group.senses.count) 個詞義").font(.footnote).foregroundStyle(.tint)
                             }
@@ -119,7 +131,7 @@ struct DictionaryView: View {
                     } else {
                         WordLabel(entry: word, alias: alias)
                         Spacer()
-                        if session.enrolled.contains(word.id) {
+                        if session?.enrolled.contains(word.id) == true {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
                                 .accessibilityLabel("已加入")
                         }
@@ -149,7 +161,9 @@ struct WordLabel: View {
 }
 
 private struct EntryView: View {
-    let session: StudySession
+    let session: StudySession?
+    let version: String
+    let open: (StudyWord) throws -> Void
     let entry: DictionaryEntry
     let initial: StudyWord
     @State private var expandedID: String?
@@ -158,7 +172,9 @@ private struct EntryView: View {
     @State private var speech = AVSpeechSynthesizer()
     @State private var missingVoice = false
 
-    init(session: StudySession, entry: DictionaryEntry, initial: StudyWord) {
+    init(session: StudySession?, entry: DictionaryEntry, initial: StudyWord, version: String, open: @escaping (StudyWord) throws -> Void) {
+        self.version = version
+        self.open = open
         self.session = session
         self.entry = entry
         self.initial = initial
@@ -218,12 +234,12 @@ private struct EntryView: View {
                         }
                     }
                 } else {
-                    ReportButton(target: .entry(initial), version: session.catalog.version, title: "回報詞條錯誤")
+                    ReportButton(target: .entry(initial), version: version, title: "回報詞條錯誤")
                 }
             }
         }
         .sheet(item: $reporting) { word in
-            ReportView(target: .entry(word), version: session.catalog.version)
+            ReportView(target: .entry(word), version: version)
         }
         .modifier(SaveFailure(showing: $failed))
     }
@@ -239,13 +255,13 @@ private struct EntryView: View {
         Button {
             expandedID = expanded ? nil : sense.id
             if !expanded {
-                do { try session.open(sense.study) } catch { failed = true }
+                do { try open(sense.study) } catch { failed = true }
             }
         } label: {
             HStack {
                 Text(sense.study.meaning).font(.headline)
                 Spacer()
-                if session.enrolled.contains(sense.id) {
+                if session?.enrolled.contains(sense.id) == true {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("已加入")
                 }
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -264,9 +280,6 @@ private struct EntryView: View {
 
     @ViewBuilder private func usage(_ sense: DictionarySense) -> some View {
         let word = sense.study
-        let added = session.enrolled.contains(word.id)
-        let canUndo = session.undoableIDs == [word.id]
-        let day = session.plan.day(containing: session.now())
         if let first = sense.examples.first {
             VStack(alignment: .leading, spacing: 10) {
                 Text("例句").font(.subheadline).foregroundStyle(.secondary)
@@ -286,6 +299,13 @@ private struct EntryView: View {
             }
             .padding(.vertical, 6)
         }
+        if let session { enrollment(session, word: word) }
+    }
+
+    @ViewBuilder private func enrollment(_ session: StudySession, word: StudyWord) -> some View {
+        let added = session.enrolled.contains(word.id)
+        let canUndo = session.undoableIDs == [word.id]
+        let day = session.plan.day(containing: session.now())
         if !added && session.insights.shouldSuggest(word.id, on: day) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("最近常查這個字，要加入學習嗎？")

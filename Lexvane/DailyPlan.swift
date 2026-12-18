@@ -57,6 +57,10 @@ struct DailyPlan {
         let offset = calendar.timeZone.secondsFromGMT(for: saved.start)
         if saved.offset == offset { return saved.start }
         // Old events did not record a zone. Pick the closest local four o'clock.
+        if saved.offset == nil {
+            let localSeconds = saved.start.timeIntervalSince1970 + Double(offset - dayStartHour * 3600)
+            if localSeconds.truncatingRemainder(dividingBy: 86400) == 0 { return saved.start }
+        }
         let shift = Double(saved.offset ?? offset) - Double(offset)
         return day(containing: saved.start.addingTimeInterval(shift + 12 * 3600))
     }

@@ -635,7 +635,7 @@ final class LexvaneTests: XCTestCase {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
             func reopen() throws -> StudySession {
-                try StudySession(catalog: catalog, url: url, calendar: calendar, now: { date })
+                try StudySession(catalog: catalog, url: url, calendar: calendar, history: .recent, now: { date })
             }
             let id = UUID()
             let exercise = Exercise.make(entry: catalog.words[0], words: catalog.words, step: 1)

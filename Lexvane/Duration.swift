@@ -37,7 +37,7 @@ struct DurationEstimate: Codable, Equatable, Sendable {
     let remediationSeconds: Double
 }
 
-struct DurationErrors: Sendable {
+struct DurationErrors: Codable, Sendable {
     private(set) var count = 0
     private(set) var bias = 0.0 // Positive means overestimated.
     private(set) var mae = 0.0
@@ -52,7 +52,7 @@ struct DurationErrors: Sendable {
     }
 }
 
-struct DurationModel: Sendable {
+struct DurationModel: Codable, Sendable {
     private(set) var errors = DurationErrors()
     private var minimumPace = 1.0
 
@@ -60,7 +60,7 @@ struct DurationModel: Sendable {
     // pace prediction blends the prior with a winsorized mean of observed paces.
     var minimumSeconds: Double { 5 * minimumPace }
 
-    private enum Group: Hashable {
+    private enum Group: Hashable, Codable {
         case person
         case activity(Exercise.Mode)
         case direction(Exercise.Mode, Exercise.Direction)
@@ -71,9 +71,13 @@ struct DurationModel: Sendable {
 
     // Planning sums estimates, so cache a robust mean instead of summing
     // upper quantiles. See Lexvane/mixed-duration-estimates.adr.md
-    private struct Window {
+    private struct Window: Codable {
+        private struct Sample: Codable {
+            let value: Double
+            let step: Int
+        }
         private static let weights = (0..<200).map { pow(0.97, Double($0)) }
-        private var sorted: [(value: Double, step: Int)] = []
+        private var sorted: [Sample] = []
         private var step = 0
         private var mean = 0.0
         private var consistency = 0.0
@@ -84,7 +88,7 @@ struct DurationModel: Sendable {
                 sorted.removeAll { $0.step == step - limit }
             }
             let index = sorted.firstIndex { $0.value > value } ?? sorted.count
-            sorted.insert((value, step), at: index)
+            sorted.insert(Sample(value: value, step: step), at: index)
             // Winsorize the outer 10% of recent weight on each side.
             let weight = (1 - 0.97 * Self.weights[sorted.count - 1]) / 0.03
             let tail = weight * 0.1
@@ -114,7 +118,7 @@ struct DurationModel: Sendable {
         }
     }
 
-    private struct Rate {
+    private struct Rate: Codable {
         private var weight = 0.0
         private var total = 0.0
 
@@ -128,7 +132,7 @@ struct DurationModel: Sendable {
         }
     }
 
-    private struct Bucket {
+    private struct Bucket: Codable {
         var pace = Window()
         var mistakes = Rate()
         var correction = Window()

@@ -36,7 +36,7 @@ struct ScheduleChange: Codable, Equatable, Sendable {
     }
 }
 
-struct MemoryFit: Sendable {
+struct MemoryFit: Codable, Sendable {
     struct Comparison: Codable, Equatable, Sendable {
         var reason = MemoryDecision.insufficientData
         var candidate = 0
@@ -196,7 +196,7 @@ struct RetentionPlan: Codable, Sendable {
     }
 }
 
-struct DynamicRetention: Sendable {
+struct DynamicRetention: Codable, Sendable {
     // A winning plan must be deployable for every direction. Keep the raw
     // interval changes in the comparison so a rejected policy is auditable.
     private static let maximumIntervalChange = 0.1
@@ -242,18 +242,18 @@ struct DynamicRetention: Sendable {
         var change = ScheduleChange()
     }
 
-    private struct Activity: Sendable {
+    private struct Activity: Codable, Sendable {
         let key: MemoryKey
         let seconds: Double
         let stability: Double
     }
 
-    private struct Prefix: Sendable {
+    private struct Prefix: Codable, Sendable {
         var keys = Set<MemoryKey>()
         var metrics = Metrics()
     }
 
-    private struct Session: Sendable {
+    private struct Session: Codable, Sendable {
         let plan: RetentionPlan
         let day: Date
         var activities: [String: Activity] = [:]
@@ -280,7 +280,7 @@ struct DynamicRetention: Sendable {
         }
     }
 
-    private struct FollowUp: Sendable {
+    private struct FollowUp: Codable, Sendable {
         let day: Date
         let scope: Int
         let load: Double

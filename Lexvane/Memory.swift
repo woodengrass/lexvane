@@ -4,7 +4,7 @@ import Foundation
 // https://github.com/open-spaced-repetition/fsrs-rs/tree/6088949b99d44f46f5328fd7289d209b9a842b68
 struct FSRS6: Sendable {
     enum Grade: Int { case again = 1, hard, good, easy }
-    struct State: Sendable {
+    struct State: Codable, Sendable {
         let stability: Double
         let difficulty: Double
     }
@@ -86,7 +86,7 @@ struct MemoryStatus: Sendable {
     let lastExposure: Date?
 }
 
-struct MemoryKey: Hashable, Sendable {
+struct MemoryKey: Hashable, Codable, Sendable {
     let id: String
     let direction: Exercise.Direction
 }
@@ -104,8 +104,8 @@ enum ReviewGap: Codable, Sendable, Equatable {
     }
 }
 
-struct MemoryModel: Sendable {
-    private struct Record: Sendable {
+struct MemoryModel: Codable, Sendable {
+    private struct Record: Codable, Sendable {
         var states: [FSRS6.State]
         var at: Date
         var day: Date

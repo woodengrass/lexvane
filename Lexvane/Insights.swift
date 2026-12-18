@@ -11,15 +11,15 @@ enum InsightEvent: Codable, Sendable {
     }
 }
 
-struct StudyInsights: Sendable {
-    private struct Lookup: Sendable {
+struct StudyInsights: Codable, Sendable {
+    private struct Lookup: Codable, Sendable {
         var days: [Date] = []
         var latest: Date
         var enrolled: Bool
         var dismissed: Date?
     }
 
-    private struct Plan: Sendable {
+    private struct Plan: Codable, Sendable {
         let minutes: Int
         let target: Int
     }

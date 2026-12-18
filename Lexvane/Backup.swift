@@ -205,14 +205,14 @@ struct StudyStore: Sendable {
         FileManager.default.fileExists(atPath: current.path) ? current.appending(path: "practice.sqlite") : legacy
     }
 
-    func open() throws -> StudySession {
+    func open(history: StudySession.AnswerHistory = .full) throws -> StudySession {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try cleanup()
         let url = database
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         }
-        return try StudySession(catalog: catalog, url: url, policy: policy)
+        return try StudySession(catalog: catalog, url: url, policy: policy, history: history)
     }
 
     func export() throws -> Data {
