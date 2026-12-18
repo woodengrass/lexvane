@@ -1,0 +1,248 @@
+import CryptoKit
+import Foundation
+
+/// The bundled resource is a canonical JSON document. The digest detects damage;
+/// ContentKit verifies the document against the local rights and review records.
+public struct VocabularyPack: Sendable {
+    public enum Priority: String, Codable, Sendable {
+        case foundational, supplementary, deferred
+
+        public var rank: Int {
+            switch self {
+            case .foundational: 0
+            case .supplementary: 1
+            case .deferred: 2
+            }
+        }
+    }
+    public enum FirstUsage: Codable, Equatable, Sendable {
+        case example
+        case phrase(String, translation: String?)
+    }
+
+    public struct Word: Codable, Sendable {
+        public let id: String
+        public let entryID: String
+        public let word: String
+        public let aliases: [String]
+        public let partOfSpeech: String
+        public let meaning: String
+        public let example: String
+        public let translation: String
+        public let firstUsage: FirstUsage?
+        public let priority: Priority
+        public let priorityReason: String
+        public let excludedSenseIDs: [String]
+        public let sourceIDs: [String]
+        public let reviewSHA256: String
+
+        public init(id: String, entryID: String, word: String, aliases: [String], partOfSpeech: String,
+                    meaning: String, example: String, translation: String, firstUsage: FirstUsage?,
+                    priority: Priority, priorityReason: String, excludedSenseIDs: [String], sourceIDs: [String],
+                    reviewSHA256: String) {
+            self.id = id; self.entryID = entryID; self.word = word; self.aliases = aliases
+            self.partOfSpeech = partOfSpeech; self.meaning = meaning; self.example = example
+            self.translation = translation; self.firstUsage = firstUsage; self.priority = priority
+            self.priorityReason = priorityReason; self.excludedSenseIDs = excludedSenseIDs
+            self.sourceIDs = sourceIDs; self.reviewSHA256 = reviewSHA256
+        }
+    }
+
+    public struct Source: Codable, Sendable {
+        public let id: String
+        public let version: String
+        public let sourceVersion: String
+        public let contentSHA256: String
+        public let attribution: String
+        public let license: String
+
+        public init(id: String, version: String, sourceVersion: String, contentSHA256: String,
+                    attribution: String, license: String) {
+            self.id = id; self.version = version; self.sourceVersion = sourceVersion
+            self.contentSHA256 = contentSHA256; self.attribution = attribution; self.license = license
+        }
+    }
+
+    public struct Mapping: Codable, Sendable {
+        public let originalID: String
+        public let term: String
+        public let senseIDs: [String]
+
+        public init(originalID: String, term: String, senseIDs: [String]) {
+            self.originalID = originalID; self.term = term; self.senseIDs = senseIDs
+        }
+    }
+
+    public struct Correction: Codable, Sendable {
+        public let fromVersion: String
+        public let withdrawnQuestionIDs: [String]
+        public let affectedSenseIDs: [String]
+        public let explanation: String
+
+        /// Historical identities may have retired after a split or merge.
+        public func referencedSenseIDs() throws -> Set<String> {
+            var ids = Set(affectedSenseIDs)
+            for question in withdrawnQuestionIDs {
+                let parts = question.components(separatedBy: "|")
+                guard parts.count == 3, ["englishToChinese", "chineseToEnglish"].contains(parts[1]) else {
+                    throw Invalid.correction
+                }
+                let options = parts[2].components(separatedBy: ",")
+                guard (2...8).contains(options.count), Set(options).count == options.count,
+                      options.contains(parts[0]), options == options.sorted() else { throw Invalid.correction }
+                ids.formUnion(options)
+            }
+            guard !ids.isEmpty, ids.allSatisfy({ identity($0, kind: "sense") }) else { throw Invalid.correction }
+            return ids
+        }
+    }
+
+    public static func questionID(entryID: String, direction: String, optionIDs: [String]) -> String {
+        "\(entryID)|\(direction)|\(optionIDs.sorted().joined(separator: ","))"
+    }
+
+    public enum Invalid: Error, Equatable {
+        case integrity, manifest, sources, index, coverage, correction, word(String), exclusion(String)
+    }
+
+    private struct Payload: Codable, Sendable {
+        let schema: String
+        let version: String
+        let sources: [Source]
+        let denominator: Int
+        let coverage: [Mapping]
+        let words: [Word]
+        let index: [String: [String]]
+        let corrections: [Correction]
+    }
+
+    private struct File: Decodable {
+        let payload: Payload
+        let sha256: String
+    }
+
+    private let payload: Payload
+    public var version: String { payload.version }
+    public var sources: [Source] { payload.sources }
+    public var denominator: Int { payload.denominator }
+    public var coverage: [Mapping] { payload.coverage }
+    public var words: [Word] { payload.words }
+    public var index: [String: [String]] { payload.index }
+    public var corrections: [Correction] { payload.corrections }
+
+    public static func decode(_ data: Data) throws -> Self {
+        let file = try JSONDecoder().decode(File.self, from: data)
+        let pack = Self(payload: file.payload)
+        guard try pack.bytes() == data else { throw Invalid.integrity }
+        try pack.validate()
+        return pack
+    }
+
+    #if SWIFT_PACKAGE
+    package static func encode(version: String, sources: [Source], denominator: Int, coverage: [Mapping],
+                               words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
+        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v1", version: version, sources: sources,
+                                        denominator: denominator, coverage: coverage, words: words,
+                                        index: index, corrections: corrections))
+        try pack.validate()
+        return try pack.bytes()
+    }
+    #endif
+
+    // Use the same bytes for hashing and embedding. Comparing the full envelope
+    // also rejects duplicate or unmodeled keys, including appended private data.
+    private func bytes() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(payload)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return Data("{\"payload\":".utf8) + data + Data(",\"sha256\":\"\(digest)\"}".utf8)
+    }
+
+    private static func identity(_ id: String, kind: String) -> Bool {
+        let prefix = "lx:\(kind):"
+        return id.hasPrefix(prefix) && UUID(uuidString: String(id.dropFirst(prefix.count))) != nil
+    }
+
+    private static func key(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping.lowercased(with: Locale(identifier: "en"))
+    }
+
+    private func validate() throws {
+        func present(_ s: String) -> Bool { !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        func english(_ s: String) -> Bool {
+            s == s.trimmingCharacters(in: .whitespacesAndNewlines) && s.contains { $0.isASCII && $0.isLetter }
+        }
+        func chinese(_ s: String) -> Bool { s.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } }
+        func digest(_ s: String) -> Bool { s.utf8.count == 64 && s.allSatisfy { "0123456789abcdef".contains($0) } }
+        func identifier(_ s: String) -> Bool {
+            !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
+                && s.lowercased().split(whereSeparator: { "._:+-".contains($0) })
+                    .allSatisfy { !["demo", "debug", "preview", "test", "fixture", "draft"].contains($0) }
+        }
+        guard payload.schema == "lexvane.vocabulary.v1", identifier(version), !words.isEmpty else {
+            throw Invalid.manifest
+        }
+        let sourceIDs = Set(sources.map(\.id))
+        guard sourceIDs.count == sources.count, sourceIDs.contains("S01"), sources.allSatisfy({
+            identifier($0.id) && present($0.version) && present($0.attribution) && present($0.license)
+                && digest($0.sourceVersion) && digest($0.contentSHA256)
+        }) else { throw Invalid.sources }
+        var byID: [String: Word] = [:]
+        var expected: [String: [String]] = [:]
+        var entries = Set<String>()
+        var usedSources = Set<String>()
+        var rank = 0
+        for word in words {
+            let forms = [word.word] + word.aliases
+            let keys = Set(forms.map(Self.key))
+            guard Self.identity(word.id, kind: "sense"), byID.updateValue(word, forKey: word.id) == nil,
+                  Self.identity(word.entryID, kind: "word") || Self.identity(word.entryID, kind: "phrase"),
+                  forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
+                  ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"].contains(word.partOfSpeech),
+                  word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
+                  word.sourceIDs.contains("S01"), word.sourceIDs.count >= 2,
+                  Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
+                  (word.example.isEmpty && word.translation.isEmpty)
+                    || (english(word.example) && !keys.contains(Self.key(word.example)) && chinese(word.translation))
+            else { throw Invalid.word(word.id) }
+            switch word.firstUsage {
+            case .example: guard !word.example.isEmpty else { throw Invalid.word(word.id) }
+            case let .phrase(text, translation):
+                guard english(text), !keys.contains(Self.key(text)), translation.map(chinese) != false else {
+                    throw Invalid.word(word.id)
+                }
+            case nil: break
+            }
+            rank = word.priority.rank
+            entries.insert(word.entryID)
+            usedSources.formUnion(word.sourceIDs)
+            for key in keys { expected[key, default: []].append(word.id) }
+        }
+        guard usedSources == sourceIDs else { throw Invalid.sources }
+        guard expected == index else { throw Invalid.index }
+        for word in words {
+            guard Set(word.excludedSenseIDs).count == word.excludedSenseIDs.count,
+                  word.excludedSenseIDs.allSatisfy({ $0 != word.id && byID[$0]?.excludedSenseIDs.contains(word.id) == true })
+            else { throw Invalid.exclusion(word.id) }
+        }
+        guard denominator > 0, coverage.count == denominator,
+              Set(coverage.map(\.originalID)).count == denominator else { throw Invalid.coverage }
+        var covered = Set<String>()
+        for row in coverage {
+            guard present(row.originalID), let candidates = index[Self.key(row.term)],
+                  !row.senseIDs.isEmpty, Set(row.senseIDs).count == row.senseIDs.count,
+                  let entry = row.senseIDs.first.flatMap({ byID[$0]?.entryID }),
+                  row.senseIDs.allSatisfy({ candidates.contains($0) && byID[$0]?.entryID == entry
+                      && byID[$0]?.priority == .foundational }) else { throw Invalid.coverage }
+            covered.insert(entry)
+        }
+        guard covered == entries else { throw Invalid.coverage }
+        for correction in corrections {
+            guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
+                  Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,
+                  Set(correction.affectedSenseIDs).count == correction.affectedSenseIDs.count else { throw Invalid.correction }
+            _ = try correction.referencedSenseIDs()
+        }
+    }
+}
