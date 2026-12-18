@@ -933,24 +933,44 @@ final class LexvaneTests: XCTestCase {
 }
 
 final class ReportInputTests: XCTestCase {
-    func testReportIncludesOnlyReviewedFields() throws {
+    func testSendMatchesWorkerReports() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appending(path: "services/reports/valid-reports.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
         let words = StudyWord.previewWords
-        let exercise = Exercise(entry: words[0], mode: .delayed, direction: .chineseToEnglish,
-                                options: [words[1], words[0]])
-        func check(_ target: ReportTarget, _ fields: [String: Any], note: String = " ") throws {
-            let post = try XCTUnwrap(ReportPost(target, version: "v", issue: "其他", note: note))
-            var expected = fields
+        let options = [words[1], words[0]]
+        let choice = Exercise(entry: words[0], mode: .choice, direction: .englishToChinese, options: options)
+        let delayed = Exercise(entry: words[0], mode: .delayed, direction: .chineseToEnglish, options: options)
+        let card = Exercise(entry: words[0], mode: .card, direction: .chineseToEnglish, options: [])
+        let targets: [String: ReportTarget] = [
+            "entry": .entry(words[0]), "missing": .missing(" don't look-back "),
+            "choiceQuestion": .question(choice), "choicePrompt": .prompt(choice),
+            "delayedQuestion": .question(delayed), "delayedPrompt": .prompt(delayed), "card": .prompt(card)
+        ]
+        XCTAssertEqual(Set(targets.keys), Set(cases.keys))
+        for (name, target) in targets {
+            var expected = try XCTUnwrap(cases[name])
+            let version = try XCTUnwrap(expected["version"] as? String)
+            let issue = try XCTUnwrap(expected["issue"] as? String)
+            let post = try XCTUnwrap(ReportPost(target, version: version, issue: issue,
+                                                note: name == "missing" ? " 請核對\n" : " "))
             expected["id"] = post.id
-            expected["version"] = "v"
-            expected["issue"] = "其他"
-            XCTAssertEqual(try JSONSerialization.jsonObject(with: post.body) as? NSDictionary, expected as NSDictionary)
+            if ReportPost.endpoint == nil {
+                XCTAssertEqual(try JSONSerialization.jsonObject(with: post.body) as? NSDictionary, expected as NSDictionary, name)
+                continue
+            }
+            let result = await post.send { request in
+                XCTAssertEqual(request.url, ReportPost.endpoint)
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(request.httpBody, name)
+                XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? NSDictionary, expected as NSDictionary, name)
+                let url = try XCTUnwrap(request.url)
+                return (Data("{\"id\":\"\(post.id)\"}".utf8),
+                        try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)))
+            }
+            XCTAssertEqual(result, .received, name)
         }
-        try check(.missing(" look after "), ["kind": "missing", "term": "look after", "note": "請核對"], note: " 請核對\n")
-        try check(.entry(words[0]), ["kind": "entry", "entryID": "demo-01"])
-        try check(.question(exercise), ["kind": "question", "entryID": "demo-01", "mode": "delayed",
-                                        "direction": "chineseToEnglish", "optionIDs": ["demo-02", "demo-01"]])
-        try check(.prompt(exercise), ["kind": "prompt", "prompt": words[0].meaning,
-                                      "mode": "delayed", "direction": "chineseToEnglish"])
     }
 
     func testRetryUsesSameIDOnlyForSamePayload() throws {
