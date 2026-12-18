@@ -773,6 +773,62 @@ final class LexvaneTests: XCTestCase {
 }
 
 final class ReportInputTests: XCTestCase {
+    func testReportIncludesOnlyReviewedFields() throws {
+        let words = StudyWord.previewWords
+        let exercise = Exercise(entry: words[0], mode: .delayed, direction: .chineseToEnglish,
+                                options: [words[1], words[0]])
+        func check(_ target: ReportTarget, _ fields: [String: Any], note: String = " ") throws {
+            let post = try XCTUnwrap(ReportPost(target, version: "v", issue: "其他", note: note))
+            var expected = fields
+            expected["id"] = post.id
+            expected["version"] = "v"
+            expected["issue"] = "其他"
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: post.body) as? NSDictionary, expected as NSDictionary)
+        }
+        try check(.missing(" look after "), ["kind": "missing", "term": "look after", "note": "請核對"], note: " 請核對\n")
+        try check(.entry(words[0]), ["kind": "entry", "entryID": "demo-01"])
+        try check(.question(exercise), ["kind": "question", "entryID": "demo-01", "mode": "delayed",
+                                        "direction": "chineseToEnglish", "optionIDs": ["demo-02", "demo-01"]])
+        try check(.prompt(exercise), ["kind": "prompt", "prompt": words[0].meaning,
+                                      "mode": "delayed", "direction": "chineseToEnglish"])
+    }
+
+    func testRetryUsesSameIDOnlyForSamePayload() throws {
+        func post(_ note: String, retry: ReportPost? = nil) throws -> ReportPost {
+            try XCTUnwrap(ReportPost(.missing("take"), version: "v", issue: "其他", note: note, retry: retry))
+        }
+        let first = try post("核對")
+        XCTAssertEqual(try post(" 核對 ", retry: first).body, first.body)
+        XCTAssertNotEqual(try post("拼字", retry: first).id, first.id)
+        XCTAssertNotEqual(try post("核對").id, first.id)
+        let huge = "a" + String(repeating: "\u{301}", count: 4096)
+        XCTAssertNil(ReportPost(.missing("take"), version: "v", issue: "其他", note: huge))
+    }
+
+    func testReceiptRequiresSuccessfulStatusAndMatchingID() throws {
+        let post = try XCTUnwrap(ReportPost(.missing("take"), version: "v", issue: "其他", note: ""))
+        let receipt = Data("{\"id\":\"\(post.id)\"}".utf8)
+        XCTAssertEqual(post.result(status: 200, data: receipt), .received)
+        XCTAssertEqual(post.result(status: 201, data: receipt), .received)
+        XCTAssertEqual(post.result(status: 201, data: Data()), .failed)
+        XCTAssertEqual(post.result(status: 200, data: Data("{\"id\":\"\(UUID())\"}".utf8)), .failed)
+        for status in [202, 307, 400, 404, 405, 409, 413, 415, 429, 503] {
+            XCTAssertEqual(post.result(status: status, data: receipt), .failed)
+        }
+        XCTAssertEqual(ReportResult(error: URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(ReportResult(error: URLError(.timedOut)), .failed)
+    }
+
+    func testReportChannelForCurrentBuild() {
+        #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
+        XCTAssertEqual(ReportPost.endpoint?.absoluteString, "http://127.0.0.1:8787/v1/reports")
+        #elseif !DEBUG && LEXVANE_PRODUCTION_REPORTS
+        XCTAssertEqual(ReportPost.endpoint?.absoluteString, "https://reports.lexvane.app/v1/reports")
+        #else
+        XCTAssertNil(ReportPost.endpoint)
+        #endif
+    }
+
     func testCambridgeSearchOnlyIncludesOneValidatedQuery() {
         XCTAssertEqual(ReportTarget.missing("  don't look-back  ").cambridgeURL?.absoluteString,
                        "https://dictionary.cambridge.org/search/english-chinese-traditional/direct/?q=don't%20look-back")
@@ -784,6 +840,7 @@ final class ReportInputTests: XCTestCase {
                      "one\ttwo", "one two three four five", "  ", "---", String(repeating: "a", count: 61)] {
             let target = ReportTarget.missing(term)
             XCTAssertNil(target.text(version: "v", issue: "未收錄", note: ""), term)
+            XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: ""), term)
             XCTAssertNil(target.cambridgeURL, term)
         }
     }
@@ -795,6 +852,7 @@ final class ReportInputTests: XCTestCase {
                        "lexvane｜未收錄\n缺詞：look after\n詞庫版本：v\n備註：\(note)")
         for excess in [note + "字", String(repeating: "字", count: 100_000)] {
             XCTAssertTrue(target.text(version: "v", issue: "未收錄", note: excess) == nil)
+            XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: excess))
         }
     }
 }

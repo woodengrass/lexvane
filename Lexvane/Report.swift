@@ -53,6 +53,109 @@ enum ReportTarget {
     }
 }
 
+enum ReportResult {
+    case received, offline, failed, invalid
+
+    init(error: Error) {
+        self = (error as? URLError)?.code == .notConnectedToInternet ? .offline : .failed
+    }
+}
+
+struct ReportPost {
+    #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
+    static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
+    #elseif !DEBUG && LEXVANE_PRODUCTION_REPORTS
+    static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
+    #else
+    static let endpoint: URL? = nil
+    #endif
+
+    let id: String
+    let body: Data
+
+    init?(_ target: ReportTarget, version: String, issue: String, note: String, retry: ReportPost? = nil) {
+        guard target.issues.contains(issue), note.count <= ReportTarget.noteLimit else { return nil }
+        var fields: [String: Any] = ["version": version, "issue": issue]
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { fields["note"] = trimmed }
+        switch target {
+        case .missing:
+            guard let term = target.missingTerm else { return nil }
+            fields["kind"] = "missing"
+            fields["term"] = term
+        case .entry(let word):
+            fields["kind"] = "entry"
+            fields["entryID"] = word.id
+        case .question(let exercise):
+            let ids = exercise.options.map(\.id)
+            guard exercise.mode != .card, (2...8).contains(ids.count),
+                  Set(ids).count == ids.count, ids.contains(exercise.entry.id) else { return nil }
+            fields["kind"] = "question"
+            fields["entryID"] = exercise.entry.id
+            fields["optionIDs"] = ids
+            fields["mode"] = exercise.mode.rawValue
+            fields["direction"] = exercise.direction.rawValue
+        case .prompt(let exercise):
+            guard !exercise.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  exercise.prompt.count <= 512 else { return nil }
+            fields["kind"] = "prompt"
+            fields["prompt"] = exercise.prompt
+            fields["mode"] = exercise.mode.rawValue
+            fields["direction"] = exercise.direction.rawValue
+        }
+        if let retry {
+            fields["id"] = retry.id
+            if (try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)) == retry.body {
+                self = retry
+                return
+            }
+        }
+        id = UUID().uuidString.lowercased()
+        fields["id"] = id
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys),
+              data.count <= 8192 else { return nil }
+        body = data
+    }
+
+    func result(status: Int, data: Data) -> ReportResult {
+        struct Receipt: Decodable { let id: String }
+        guard status == 200 || status == 201,
+              (try? JSONDecoder().decode(Receipt.self, from: data))?.id == id else { return .failed }
+        return .received
+    }
+
+    func send() async -> ReportResult {
+        guard let url = Self.endpoint else { return .failed }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.waitsForConnectivity = false
+        configuration.timeoutIntervalForResource = 20
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (data, response) = try await session.data(for: request, delegate: NoRedirect())
+            guard let http = response as? HTTPURLResponse else { return .failed }
+            return result(status: http.statusCode, data: data)
+        } catch {
+            return ReportResult(error: error)
+        }
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+}
+
 private extension Exercise {
     var reportDescription: String {
         let type = switch mode {
@@ -112,6 +215,9 @@ struct ReportView: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var issue = 0
     @State private var note = ""
+    @State private var lastPost: ReportPost?
+    @State private var sending: Task<Void, Never>?
+    @State private var result: ReportResult?
     @FocusState private var noteFocused: Bool
 
     private func summary(_ title: String, type: String) -> some View {
@@ -148,24 +254,84 @@ struct ReportView: View {
         }
     }
 
+    private var attachment: String {
+        switch target {
+        case .missing: "缺詞"
+        case .entry: "詞條編號"
+        case .question: "題目與選項編號、題型和翻譯方向"
+        case .prompt: "題幹、題型和翻譯方向"
+        }
+    }
+
+    private func send() {
+        guard sending == nil, result != .received else { return }
+        noteFocused = false
+        guard let post = ReportPost(target, version: version, issue: target.issues[issue], note: note, retry: lastPost) else {
+            result = .invalid
+            return
+        }
+        lastPost = post
+        result = nil
+        sending = Task {
+            result = await post.send()
+            sending = nil
+        }
+    }
+
+    @ViewBuilder private func delivery(text: String?) -> some View {
+        if result == .received, let lastPost {
+            Text(ReportPost.endpoint?.scheme == "http" ? "本機測試已收到回報" : "已收到回報")
+                .font(.headline)
+            Text("回報編號：\(lastPost.id)").textSelection(.enabled)
+        } else {
+            if let result {
+                switch result {
+                case .offline: Text("目前離線，請連線後再送出。")
+                case .invalid: Text("回報過大或格式不符，未送出。")
+                case .failed: Text("無法確認收件，請稍後再試。")
+                case .received: EmptyView()
+                }
+                if let text {
+                    Button("複製回報文字") {
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            Button(action: send) {
+                Text(sending != nil ? "送出中…" : result == nil ? "送出" : "確認重新送出")
+                    .font(.headline).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(sending != nil || text == nil)
+        }
+    }
+
     private var submission: some View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
         return VStack(spacing: 10) {
-            Text("請勿填寫姓名、學校或其他個資。")
-                .foregroundStyle(.secondary)
+            if result != .received {
+                Text("請勿填寫姓名、學校或其他個資。")
+                    .foregroundStyle(.secondary)
+            }
             if note.count > ReportTarget.noteLimit {
                 Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
                     .foregroundStyle(.red)
             }
-            ShareLink(item: text ?? "") {
-                Text("送出").font(.headline).frame(maxWidth: .infinity)
+            if ReportPost.endpoint != nil {
+                delivery(text: text)
+            } else {
+                ShareLink(item: text ?? "") {
+                    Text("送出").font(.headline).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .simultaneousGesture(TapGesture().onEnded { noteFocused = false })
+                .disabled(text == nil)
+                Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .simultaneousGesture(TapGesture().onEnded { noteFocused = false })
-            .disabled(text == nil)
-            Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
-                .foregroundStyle(.secondary)
         }
         .font(.footnote)
         .multilineTextAlignment(.center)
@@ -175,7 +341,17 @@ struct ReportView: View {
         let inline = typeSize.isAccessibilitySize || verticalSize == .compact
         NavigationStack {
             Form {
-                Section { reportItem }
+                Section {
+                    reportItem
+                } footer: {
+                    if let endpoint = ReportPost.endpoint {
+                        Text("附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
+                        if endpoint.scheme == "http" {
+                            Text("僅供本機測試，不會送到正式服務。")
+                        }
+                        Text("正式回報僅供查核詞庫，保留 90 天後例行清理。")
+                    }
+                }
                 Section {
                     Picker("錯誤類型", selection: $issue) {
                         ForEach(target.issues.indices, id: \.self) { Text(target.issues[$0]) }
@@ -191,6 +367,7 @@ struct ReportView: View {
                     }
                     .padding(.vertical, 6)
                 }
+                .disabled(sending != nil || result == .received)
                 if inline {
                     Section {
                         submission
@@ -212,9 +389,10 @@ struct ReportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(result == .received ? "完成" : "取消") { dismiss() }
                 }
             }
         }
+        .onDisappear { sending?.cancel() }
     }
 }
