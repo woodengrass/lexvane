@@ -132,6 +132,23 @@ final class MemoryTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(status.due).timeIntervalSince(tomorrow), 12 * 86400)
     }
 
+    func testSecondGoodReviewUsesWholeElapsedDays() throws {
+        // FSRS-6 Good → Good, at 90% retention. Before 24h there is no independent review.
+        let cases: [(TimeInterval, Double)] = [
+            (86399, 2.3065), (86400, 7.3153), (86401, 7.3153), (42 * 3600, 7.3153),
+            (172799, 7.3153), (172800, 10.9643), (172801, 10.9643)
+        ]
+        for (seconds, interval) in cases {
+            var memory = MemoryModel()
+            memory.review("x", direction: forward, correct: true, at: start, day: start, eligible: true)
+            let now = start.addingTimeInterval(seconds)
+            memory.review("x", direction: forward, correct: true, at: now, day: now, eligible: true)
+            let due = try XCTUnwrap(memory.status("x", direction: forward, at: now).due)
+            XCTAssertEqual(due.timeIntervalSince(seconds < 86400 ? start : now) / 86400,
+                           interval, accuracy: 0.0001, "gap \(seconds)s")
+        }
+    }
+
     func testWaitingForOptionsCannotCreateADelayedProbe() {
         var memory = MemoryModel()
         memory.expose("x", at: start)
@@ -147,6 +164,14 @@ final class MemoryTests: XCTestCase {
 
     func testStabilityRequiresMultipleDelayedSuccessesAndALongLagAndIsLostOnFailure() {
         var memory = MemoryModel()
+        for day in [0, 7, 8, 9] {
+            let now = start.addingTimeInterval(Double(day) * 86400)
+            memory.review("early", direction: forward, correct: true, at: now, day: now, eligible: true)
+            if day > 0 {
+                XCTAssertEqual(memory.status("early", direction: forward, at: now).label,
+                               day == 9 ? "目前穩定" : "基礎已驗證", "day \(day)")
+            }
+        }
         for (days, label) in [(0, "學習中（未驗證）"), (1, "基礎已驗證"), (2, "基礎已驗證"),
                               (3, "基礎已驗證"), (10, "目前穩定"), (11, "需要加強")] {
             let now = start.addingTimeInterval(Double(days) * 86400)
