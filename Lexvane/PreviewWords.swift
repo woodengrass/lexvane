@@ -8,7 +8,8 @@ extension StudyWord {
             partOfSpeech: "動詞",
             meaning: "放棄；棄置",
             example: "The climbers had to abandon their attempt to reach the summit.",
-            translation: "登山隊員不得不放棄登頂的嘗試。"
+            translation: "登山隊員不得不放棄登頂的嘗試。",
+            firstUsage: .example
         ),
         .init(
             id: "demo-02",
@@ -17,7 +18,8 @@ extension StudyWord {
             partOfSpeech: "動詞",
             meaning: "借入；借用",
             example: "I borrowed a novel from the school library.",
-            translation: "我向學校圖書館借了一本小說。"
+            translation: "我向學校圖書館借了一本小說。",
+            firstUsage: .example
         ),
         .init(
             id: "demo-03",
@@ -62,7 +64,8 @@ extension StudyWord {
             partOfSpeech: "動詞",
             meaning: "猶豫；遲疑",
             example: "I hesitated before opening the envelope.",
-            translation: "我猶豫了一下才拆開信封。"
+            translation: "我猶豫了一下才拆開信封。",
+            firstUsage: .phrase("hesitate to ask", translation: "猶豫要不要開口問")
         ),
         .init(
             id: "demo-08",
@@ -71,7 +74,8 @@ extension StudyWord {
             partOfSpeech: "片語動詞",
             meaning: "照顧；照料",
             example: "My uncle looked after me when I had the flu.",
-            translation: "我得流感時，舅舅照顧我。"
+            translation: "我得流感時，舅舅照顧我。",
+            firstUsage: .example
         ),
         .init(
             id: "demo-09",
@@ -80,7 +84,8 @@ extension StudyWord {
             partOfSpeech: "動詞",
             meaning: "延後；延期",
             example: "The school postponed the sports day until next month.",
-            translation: "學校把運動會延到下個月。"
+            translation: "學校把運動會延到下個月。",
+            firstUsage: .phrase("postpone making a decision", translation: "延後做決定")
         ),
         .init(
             id: "demo-10",
@@ -98,7 +103,8 @@ extension StudyWord {
             partOfSpeech: "動詞",
             meaning: "提醒；使想起",
             example: "The smell of warm bread reminds me of my grandmother.",
-            translation: "熱麵包的香氣讓我想起奶奶。"
+            translation: "熱麵包的香氣讓我想起奶奶。",
+            firstUsage: .phrase("remind me to call", translation: "提醒我打電話")
         ),
         .init(
             id: "demo-12",

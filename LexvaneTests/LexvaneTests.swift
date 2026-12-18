@@ -16,6 +16,76 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
+    func testFirstCardUsesSelectedUsageThenSimplifiesOnReview() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = StudyWord.previewWords
+        let hesitate = try XCTUnwrap(words.first { $0.word == "hesitate" })
+        let repair = try XCTUnwrap(words.first { $0.word == "repair" })
+        let catalog = Catalog(words: [hesitate, repair], version: "test")
+        let session = try StudySession(catalog: catalog, url: url)
+        try session.open(hesitate)
+        try session.add(catalog.words)
+        try session.present(hesitate)
+        let first = try XCTUnwrap(session.presentation)
+        XCTAssertEqual(session.cardDetail, .standard)
+        try session.reveal(true, for: first.id)
+        XCTAssertEqual(session.cardDetail, .usage(english: "hesitate to ask", translation: "猶豫要不要開口問"))
+        let resumed = try StudySession(catalog: catalog, url: url)
+        XCTAssertEqual(resumed.cardDetail, session.cardDetail)
+        try resumed.rate(false, for: first.id)
+        try resumed.present(repair)
+        let simple = try XCTUnwrap(resumed.presentation)
+        try resumed.reveal(true, for: simple.id)
+        XCTAssertEqual(resumed.cardDetail, .standard)
+        try resumed.rate(true, for: simple.id)
+        try resumed.restart()
+        try resumed.present(hesitate)
+        let retry = try XCTUnwrap(resumed.presentation)
+        try resumed.reveal(true, for: retry.id)
+        XCTAssertEqual(resumed.cardDetail, .standard)
+        try resumed.rate(true, for: retry.id)
+        try resumed.present(repair)
+        try resumed.reveal(true, for: XCTUnwrap(resumed.presentation).id)
+        XCTAssertEqual(resumed.cardDetail, .answerOnly)
+        XCTAssertEqual(try StudySession(catalog: catalog, url: url).cardDetail, .answerOnly)
+    }
+
+    func testCardUsageNeedsTwoConsecutiveUnpausedErrors() throws {
+        let words = Array(StudyWord.previewWords.prefix(4))
+        let word = words[0]
+        let catalog = Catalog(words: words, version: "test")
+        let usage = CardDetail.usage(english: word.example, translation: word.translation)
+        for (firstCorrect, pauseSecond, expected) in [(false, false, usage), (true, false, .standard), (false, true, .standard)] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let session = try StudySession(catalog: catalog, url: url)
+            try session.add([word])
+            try session.present(word)
+            let card = try XCTUnwrap(session.presentation)
+            try session.reveal(true, for: card.id)
+            XCTAssertEqual(session.cardDetail, usage)
+            try session.rate(true, for: card.id)
+            for (correct, pause) in [(firstCorrect, false), (false, pauseSecond)] {
+                try session.restart()
+                try session.present(word)
+                let question = try XCTUnwrap(session.presentation)
+                try session.reveal(true, for: question.id)
+                let wrong = try XCTUnwrap(question.exercise.options.first { $0.id != word.id })
+                try session.answer(correct ? word.id : wrong.id, for: question.id)
+                if pause { try session.pause(question.id) }
+                try session.next(question.id)
+            }
+            let cards = PracticePolicy(choiceCount: 5, choiceDelaySeconds: 4)
+            let review = try StudySession(catalog: catalog, url: url, policy: cards)
+            try review.restart()
+            try review.present(word)
+            try review.reveal(true, for: XCTUnwrap(review.presentation).id)
+            XCTAssertEqual(review.cardDetail, expected)
+            XCTAssertEqual(try StudySession(catalog: catalog, url: url).cardDetail, expected)
+        }
+    }
+
     func testResumeFeedbackWithoutScoringTwiceAndReplay() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

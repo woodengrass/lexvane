@@ -4,6 +4,7 @@ struct ExerciseView: View {
     let exercise: Exercise
     let revealed: Bool
     let feedback: PracticeAnswer?
+    let cardDetail: CardDetail
     let select: (String) -> Void
     let reveal: (Bool) -> Void
     let rate: (Bool) -> Void
@@ -47,34 +48,35 @@ struct ExerciseView: View {
             TurningCard(angle: back ? 180 : 0) { showingBack in
                 GeometryReader { card in
                     ScrollView {
-                        Button {
-                            if revealed {
-                                returnedToFront.toggle()
-                            } else {
-                                reveal(true)
-                            }
-                        } label: {
-                            VStack(spacing: 16) {
-                                Spacer(minLength: 0)
-                                if showingBack {
-                                    cardBack
-                                } else {
-                                    headline(exercise.prompt)
+                        if showingBack {
+                            cardBack
+                                .padding(20)
+                                .frame(maxWidth: .infinity, minHeight: card.size.height)
+                                .background {
+                                    Color.clear
+                                        .contentShape(Rectangle())
+                                        .onTapGesture(perform: flip)
+                                        .accessibilityHidden(true)
                                 }
-                                Spacer(minLength: 0)
-                                Label(showingBack ? "點一下翻回" : "點一下翻面",
-                                      systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
+                        } else {
+                            Button(action: flip) {
+                                VStack(spacing: 16) {
+                                    Spacer(minLength: 0)
+                                    headline(exercise.prompt)
+                                    Spacer(minLength: 0)
+                                    Label("點一下翻面", systemImage: "arrow.triangle.2.circlepath")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                                .multilineTextAlignment(.center)
+                                .padding(20)
+                                .frame(maxWidth: .infinity, minHeight: card.size.height)
+                                .contentShape(Rectangle())
                             }
-                            .multilineTextAlignment(.center)
-                            .padding(20)
-                            .frame(maxWidth: .infinity, minHeight: card.size.height)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityHint("翻面看答案")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(showingBack ? "翻回正面" : "翻面看答案")
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .id(showingBack)
@@ -92,25 +94,35 @@ struct ExerciseView: View {
         }
     }
 
+    private func flip() {
+        if revealed {
+            returnedToFront.toggle()
+        } else {
+            reveal(true)
+        }
+    }
+
     private var cardBack: some View {
         let entry = exercise.entry
-        let example = exercise.direction == .englishToChinese ? entry.translation : entry.example
         return VStack(spacing: 32) {
-            VStack(spacing: 10) {
-                headline(exercise.label(for: entry))
-                if !entry.partOfSpeech.isEmpty {
-                    Text(entry.partOfSpeech)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.secondary)
+            Button(action: flip) {
+                VStack(spacing: 10) {
+                    headline(exercise.label(for: entry))
+                    if cardDetail != .answerOnly, !entry.partOfSpeech.isEmpty {
+                        Text(entry.partOfSpeech)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            if !example.isEmpty {
-                Text(example)
-                    .font(.title3)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.plain)
+            .accessibilityHint("翻回正面")
+            if case let .usage(english, translation) = cardDetail {
+                CardUsage(english: english, translation: translation)
             }
         }
+        .multilineTextAlignment(.center)
     }
 
     private func rating(_ familiar: Bool) -> some View {
@@ -164,7 +176,7 @@ struct ExerciseView: View {
             if wrong, let answer = feedback {
                 Text("正解：\(exercise.label(for: exercise.entry))").font(.title3.bold())
                 Text("你選了 \(answer.option.word) · \(answer.option.meaning)").foregroundStyle(.secondary)
-                Label("點題卡繼續", systemImage: "arrow.right")
+                Label("點任意處繼續", systemImage: "arrow.right")
                     .font(.headline)
                     .foregroundStyle(.tint)
             } else if feedback?.correct == true {
@@ -184,7 +196,10 @@ struct ExerciseView: View {
 
         return Group {
             if wrong {
-                Button(action: advance) { face }.buttonStyle(.plain)
+                face
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { advance() }
             } else {
                 face
             }
@@ -243,6 +258,47 @@ struct ExerciseView: View {
                 guard !Task.isCancelled else { return }
                 reveal(false)
             }
+    }
+}
+
+private struct CardUsage: View {
+    let english: String
+    let translation: String?
+    @State private var expanded = false
+
+    var body: some View {
+        let usage = Text(english)
+            .font(.title2)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+
+        if let translation, !translation.isEmpty {
+            VStack(spacing: 12) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        usage
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(expanded ? "收起中文翻譯" : "展開中文翻譯")
+                if expanded {
+                    Text(translation)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            usage
+        }
     }
 }
 

@@ -110,12 +110,14 @@ private struct QuizView: View {
     }
 
     var body: some View {
+        let wrongID = session.feedback?.correct == false && studying ? session.presentation?.id : nil
         VStack(spacing: 0) {
             if let shown = session.presentation {
                 ProgressView(value: Double(session.index + 1), total: Double(session.queue.count))
                     .padding(.horizontal)
                     .accessibilityHidden(true)
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
+                             cardDetail: session.cardDetail,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
                              rate: { familiar in
@@ -159,7 +161,12 @@ private struct QuizView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded {
+            if let wrongID { advance(wrongID) }
+        }, isEnabled: wrongID != nil)
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

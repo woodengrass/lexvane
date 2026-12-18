@@ -2,6 +2,10 @@ import Foundation
 import Observation
 import SQLite3
 
+enum CardDetail: Equatable {
+    case answerOnly, standard, usage(english: String, translation: String?)
+}
+
 struct StudyWord: Identifiable, Codable, Hashable {
     let id: String
     let word: String
@@ -10,6 +14,30 @@ struct StudyWord: Identifiable, Codable, Hashable {
     let meaning: String
     let example: String
     let translation: String
+
+    enum FirstUsage: Codable, Hashable {
+        case example
+        case phrase(String, translation: String?)
+    }
+    var firstUsage: FirstUsage? = nil
+
+    fileprivate func usageDetail() -> CardDetail {
+        let english: String
+        let chinese: String?
+        switch firstUsage {
+        case .phrase(let phrase, let meaning):
+            english = phrase
+            chinese = meaning
+        case .example, nil:
+            english = example
+            chinese = translation
+        }
+        let text = english.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains(where: { $0.isASCII && $0.isLetter }),
+              text.caseInsensitiveCompare(word) != .orderedSame else { return .standard }
+        let note = chinese?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .usage(english: text, translation: note == "" ? nil : note)
+    }
 }
 
 struct PracticePolicy: Decodable {
@@ -185,6 +213,24 @@ private enum StudyEvent: Codable {
     private(set) var presentation: Presentation?
     private var revealInfo: Reveal?
     var revealed: Bool { revealInfo != nil }
+    private var firstPresentation = false
+    private var familiarSince: [String: Int] = [:]
+
+    var cardDetail: CardDetail {
+        guard revealed, let exercise = presentation?.exercise, exercise.mode == .card else { return .standard }
+        let word = exercise.entry
+        if firstPresentation { return word.firstUsage == nil ? .standard : word.usageDetail() }
+
+        // Answer indices preserve event order even when ratings and choices share a timestamp.
+        let valid = { [paused] (answer: PracticeAnswer) in
+            answer.exercise.entry.id == word.id && !paused.contains(answer.exercise.questionID)
+        }
+        if let start = familiarSince[word.id], !answers[start...].contains(where: { !$0.correct && valid($0) }) {
+            return .answerOnly
+        }
+        let recent = answers.reversed().lazy.filter(valid).prefix(2)
+        return recent.count == 2 && recent.allSatisfy({ !$0.correct }) ? word.usageDetail() : .standard
+    }
     var current: StudyWord? {
         presentation?.exercise.entry ?? (queue.indices.contains(index) ? queue[index] : nil)
     }
@@ -368,6 +414,7 @@ private enum StudyEvent: Codable {
 
     private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
         let word = exercise.entry
+        familiarSince[word.id] = familiar ? answers.count : nil
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar else { return }
@@ -416,6 +463,7 @@ private enum StudyEvent: Codable {
         case .shown(let shown):
             step += 1
             let id = shown.exercise.entry.id
+            firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown
             // Ordinary choices are visible at presentation.
