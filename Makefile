@@ -8,8 +8,8 @@ TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate
 XCTEST := awk '{ print } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
 	END { if (!ran) { print "Missing nonzero XCTest summary" > "/dev/stderr"; exit 1 } }'
 
-.PHONY: check
-check:
+.PHONY: check check-reports
+check: check-reports
 	set -eo pipefail; \
 	if [[ -z "$$UDID" ]]; then \
 		UDID=$$(xcrun simctl list devices available | awk '\
@@ -26,3 +26,7 @@ check:
 		echo "Building tools/$$tool"; \
 		xcrun swift build --package-path "tools/$$tool"; \
 	done
+
+check-reports:
+	set -o pipefail; npm --prefix services/reports test | awk '{ print } /^# pass [1-9][0-9]*$$/ { ran=1 } \
+		END { if (!ran) { print "No passing Worker tests" > "/dev/stderr"; exit 1 } }'
