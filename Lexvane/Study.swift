@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import SQLite3
@@ -554,13 +555,31 @@ enum StudyEvent: Codable {
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
                 CREATE INDEX IF NOT EXISTS expiring_events ON events(expires) WHERE expires IS NOT NULL;
-                CREATE TABLE IF NOT EXISTS study_checkpoint (id INTEGER PRIMARY KEY, event INTEGER NOT NULL, state BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS study_checkpoint (
+                    id INTEGER PRIMARY KEY, event INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB
+                );
+                CREATE TRIGGER IF NOT EXISTS changed_study_event AFTER UPDATE ON events BEGIN
+                    DELETE FROM study_checkpoint WHERE event >= min(OLD.id, NEW.id);
+                END;
+                CREATE TRIGGER IF NOT EXISTS removed_study_event AFTER DELETE ON events BEGIN
+                    DELETE FROM study_checkpoint WHERE event >= OLD.id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS inserted_study_event AFTER INSERT ON events BEGIN
+                    DELETE FROM study_checkpoint WHERE event >= NEW.id;
+                END;
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            let needsDigest = try withStatement(db, sql: "SELECT count(*) FROM pragma_table_info('study_checkpoint') WHERE name = 'digest'") {
+                try check(sqlite3_step($0), expected: SQLITE_ROW, database: db)
+                return sqlite3_column_int($0, 0) == 0
+            }
+            if needsDigest {
+                try check(sqlite3_exec(db, "ALTER TABLE study_checkpoint ADD COLUMN digest BLOB", nil, nil, nil),
+                          expected: SQLITE_OK, database: db)
+            }
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            if sqlite3_changes(db) > 0 || populate != nil { try invalidateCheckpoint(db) }
             if populate != nil { try loadEvents(db) }
         }
         if populate == nil { try file.read(loadEvents) }
@@ -616,17 +635,22 @@ enum StudyEvent: Codable {
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         if let checkpoint {
+            let digest = checkpointDigest(event: checkpoint.id, state: checkpoint.data)
             try file.withDatabase { db in
                 try withStatement(db, sql: """
-                    INSERT OR REPLACE INTO study_checkpoint (id, event, state)
-                    SELECT 1, ?2, ?1 WHERE (SELECT max(id) FROM events) = ?2
+                    INSERT OR REPLACE INTO study_checkpoint (id, event, state, digest)
+                    SELECT 1, ?2, ?1, ?3 WHERE (SELECT max(id) FROM events) = ?2
                     """) { statement in
                     try check(sqlite3_bind_int64(statement, 2, checkpoint.id), expected: SQLITE_OK, database: db)
                     try checkpoint.data.withUnsafeBytes { bytes in
                         defer { sqlite3_clear_bindings(statement) }
                         try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
                                   expected: SQLITE_OK, database: db)
-                        try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                        try digest.withUnsafeBytes { hash in
+                            try check(sqlite3_bind_blob(statement, 3, hash.baseAddress, Int32(hash.count), nil),
+                                      expected: SQLITE_OK, database: db)
+                            try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                        }
                     }
                 }
             }
@@ -728,6 +752,13 @@ enum StudyEvent: Codable {
 
     private var restoredCheckpoint = false
 
+    private func checkpointDigest(event: Int64, state: Data) -> SHA256.Digest {
+        var hash = SHA256()
+        withUnsafeBytes(of: event.bigEndian) { hash.update(bufferPointer: $0) }
+        hash.update(data: state)
+        return hash.finalize()
+    }
+
     private func invalidateCheckpoint(_ db: OpaquePointer) throws {
         try check(sqlite3_exec(db, "DELETE FROM study_checkpoint", nil, nil, nil), expected: SQLITE_OK, database: db)
     }
@@ -754,13 +785,16 @@ enum StudyEvent: Codable {
     }
 
     private func restoreCheckpoint(_ db: OpaquePointer, calendar: Calendar) throws -> Int64 {
-        try withStatement(db, sql: "SELECT event, state FROM study_checkpoint WHERE id = 1") { statement in
+        try withStatement(db, sql: "SELECT event, state, digest FROM study_checkpoint WHERE id = 1") { statement in
             let code = sqlite3_step(statement)
             if code == SQLITE_DONE { return 0 }
             try check(code, expected: SQLITE_ROW, database: db)
-            guard let bytes = sqlite3_column_blob(statement, 1) else { return 0 }
+            let event = sqlite3_column_int64(statement, 0)
+            guard let bytes = sqlite3_column_blob(statement, 1),
+                  let digest = sqlite3_column_blob(statement, 2) else { return 0 }
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
-            guard let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
+            guard checkpointDigest(event: event, state: data) == Data(bytes: digest, count: Int(sqlite3_column_bytes(statement, 2))),
+                  let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
                   saved.revision == 1, saved.zone == calendar.timeZone.identifier,
                   saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
@@ -814,7 +848,7 @@ enum StudyEvent: Codable {
             familiarSince = saved.familiarSince
             mistakes = saved.mistakes
             restoredCheckpoint = true
-            return sqlite3_column_int64(statement, 0)
+            return event
         }
     }
 

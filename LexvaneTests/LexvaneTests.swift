@@ -630,6 +630,40 @@ final class StudyTests: XCTestCase {
 }
 
 final class LexvaneTests: XCTestCase {
+    func testCheckpointCannotSkipRecordedProgressOrReplaceTheSavedBudget() throws {
+        try withTemporaryDatabase { url in
+            let catalog = Catalog(words: StudyWord.previewWords, version: "test")
+            var clock = try Date("2026-12-18T12:00:00+08:00", strategy: .iso8601)
+            func reopen() throws -> StudySession {
+                try StudySession(catalog: catalog, url: url, history: .recent, now: { clock })
+            }
+            let initial = try reopen()
+            try initial.add(catalog.words)
+            try initial.setTodayMinutes(1)
+            try initial.prepareNext()
+            try initial.present(XCTUnwrap(initial.current))
+            let practice = try reopen()
+            let id = try XCTUnwrap(practice.presentation?.id)
+            try practice.startActivity()
+            clock.addTimeInterval(60)
+            try practice.reveal(true, for: id)
+            try practice.rate(true, for: id)
+            try rawExecute(url, sql: "UPDATE study_checkpoint SET event = (SELECT max(id) FROM events)")
+            let resumed = try reopen()
+            XCTAssertEqual(resumed.todayCompleted, 1)
+            XCTAssertEqual(resumed.spentSeconds, 60)
+            try rawExecute(url, sql: """
+                UPDATE study_checkpoint SET state = json_set(CAST(state AS TEXT), '$.overrideMinutes', 9)
+                """)
+            XCTAssertEqual(try reopen().todayMinutes, 1)
+            try rawExecute(url, sql: """
+                UPDATE events SET data = json_set(CAST(data AS TEXT), '$.todayBudget.minutes', 2)
+                WHERE json_type(CAST(data AS TEXT), '$.todayBudget') IS NOT NULL
+                """)
+            XCTAssertEqual(try reopen().todayMinutes, 2)
+        }
+    }
+
     func testLegacyPlanAndAnswerResumeWithOneSharedPresentationSnapshot() throws {
         try withTemporaryDatabase { url in
             let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
