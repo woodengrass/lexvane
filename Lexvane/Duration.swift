@@ -58,13 +58,14 @@ struct DurationModel: Sendable {
         case sense(String, Exercise.Mode, Exercise.Direction)
     }
 
-    // Cache the recent weighted P75 on writes. Forecasting only reads scalars,
-    // even when evaluating every word in a large exam.
+    // Planning sums estimates, so cache a robust mean instead of summing
+    // upper quantiles. Forecasting only reads scalars.
     private struct Window {
         private static let weights = (0..<200).map { pow(0.97, Double($0)) }
         private var sorted: [(value: Double, step: Int)] = []
         private var step = 0
-        private var p75 = 0.0
+        private var mean = 0.0
+        private var consistency = 0.0
 
         mutating func add(_ value: Double) {
             let limit = Self.weights.count
@@ -73,23 +74,32 @@ struct DurationModel: Sendable {
             }
             let index = sorted.firstIndex { $0.value > value } ?? sorted.count
             sorted.insert((value, step), at: index)
-            var target = 0.75 * (1 - 0.97 * Self.weights[sorted.count - 1]) / 0.03
+            // Winsorize the outer 10% of recent weight on each side.
+            let weight = (1 - 0.97 * Self.weights[sorted.count - 1]) / 0.03
+            let tail = weight * 0.1
+            var cumulative = 0.0, sum = 0.0, lower = 0.0, upper = 0.0
             for item in sorted {
-                target -= Self.weights[step - item.step]
-                if target <= 0 {
-                    p75 = item.value
-                    break
-                }
+                let next = cumulative + Self.weights[step - item.step]
+                if cumulative < tail && next >= tail { lower = item.value }
+                if cumulative < weight - tail && next >= weight - tail { upper = item.value }
+                let middle = min(next, weight - tail) - max(cumulative, tail)
+                sum += max(0, middle) * item.value
+                cumulative = next
             }
+            mean = (sum + tail * (lower + upper)) / weight
+            consistency = upper > 0 ? lower / upper : 1
             step += 1
         }
 
-        func predict(_ prior: Double) -> Double {
+        func predict(_ prior: Double, individual: Bool = false) -> Double {
             let n = Double(sorted.count)
+            // Consistent repeats of this exact sense and direction progressively
+            // retire the group prior. One observation still has ordinary weight.
+            let strength = individual ? 30 / (1 + max(0, n - 1) * consistency) : 30
             // The same first observation reaches every level. Limit its
             // influence, then relax the bound as corroborating samples arrive.
-            let shift = n / (n + 30) * (p75 - prior)
-            return prior + min(shift, prior * n / 30)
+            let shift = n / (n + strength) * (mean - prior)
+            return prior + min(shift, prior * n / strength)
         }
     }
 
@@ -151,7 +161,11 @@ struct DurationModel: Sendable {
         var pace = 1.0, mistake = 0.1, correction = 5.0, early = 0.0, wait = Double(delay)
         for group in groups(exercise.mode, exercise.direction, display, first, prompt, answer, exercise.entry.id) {
             guard let bucket = buckets[group] else { continue }
-            pace = bucket.pace.predict(pace)
+            if case .sense = group {
+                pace = bucket.pace.predict(pace, individual: true)
+            } else {
+                pace = bucket.pace.predict(pace)
+            }
             if !card {
                 mistake = bucket.mistakes.predict(mistake)
                 correction = bucket.correction.predict(correction)
@@ -167,7 +181,7 @@ struct DurationModel: Sendable {
         // scheduled retry is a separate presentation with its own estimate.
         let remediation = card ? 0 : mistake * max(5, correction)
         let seconds = seed * pace + waiting + animation + remediation
-        return DurationEstimate(version: 1, entryID: exercise.entry.id, mode: exercise.mode,
+        return DurationEstimate(version: 2, entryID: exercise.entry.id, mode: exercise.mode,
                                 direction: exercise.direction, first: first, display: display,
                                 promptLength: prompt, answerLength: answer, exampleLength: example,
                                 delay: delay, feedbackMS: feedbackMS, seed: seed,

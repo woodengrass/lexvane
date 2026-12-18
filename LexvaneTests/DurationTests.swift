@@ -54,6 +54,33 @@ final class DurationTests: XCTestCase {
         XCTAssertLessThan(model.errors.mae, model.errors.fixedMAE * 0.65)
     }
 
+    func testConsistentSensesOverrideOppositeLengthGroupPaces() {
+        var model = DurationModel()
+        let questions = (0..<20).map { question("sense-\($0)", prompt: $0 < 10 ? "bank" : "invest") }
+        for _ in 0..<20 {
+            for (index, q) in questions.enumerated() {
+                let slow = index == 0 || index > 10
+                answer(&model, q, seconds: slow ? 15 : 2)
+            }
+        }
+        XCTAssertEqual(estimate(model, questions[0]).seconds, 15.55, accuracy: 1)
+        XCTAssertEqual(estimate(model, questions[10]).seconds, 2.55, accuracy: 1)
+    }
+
+    func testMixedPaceBudgetTracksWholeBatchAndBeatsFixedEightOnline() {
+        var model = DurationModel()
+        let questions = (0..<30).map { question("sense-\($0)") }
+        for _ in 0..<10 {
+            for (index, q) in questions.enumerated() {
+                answer(&model, q, seconds: index.isMultiple(of: 3) ? 15 : 2)
+            }
+        }
+        let total = questions.reduce(0.0) { $0 + estimate(model, $1).seconds }
+        let actual = 10 * 15.55 + 20 * 2.55
+        XCTAssertEqual(total, actual, accuracy: actual * 0.1)
+        XCTAssertLessThan(model.errors.mae, model.errors.fixedMAE)
+    }
+
     func testSameSpellingLearnsSeparateSensesAndDirections() {
         var model = DurationModel()
         let slow = question(), fast = question("bank-2"), reverse = question(direction: .chineseToEnglish)
