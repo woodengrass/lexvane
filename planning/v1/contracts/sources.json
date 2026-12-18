@@ -222,5 +222,21 @@
     "checked_on": "2026-12-18",
     "url": "https://en.wiktionary.org/wiki/Wiktionary:Copyrights",
     "use_and_limits": "候選來源評估。正文通常採 CC BY-SA 4.0／GFDL，須逐條目核查署名與相同方式分享要求；音檔授權另行核查，暫不混入自有詞庫。"
+  },
+  {
+    "id": "S29",
+    "title": "國教院樂詞網",
+    "publisher": "國家教育研究院",
+    "checked_on": "2026-12-18",
+    "url": "https://terms.naer.edu.tw/download/3/",
+    "use_and_limits": "只供領域術語對照。資料開放宣告（https://terms.naer.edu.tw/mysite/about/2/）須署名，並排除第三方特別聲明；第三方資料不在此開放授權範圍內，須另行核查。"
+  },
+  {
+    "id": "S30",
+    "title": "SCOWL / ESDB 英語拼字詞表",
+    "publisher": "Kevin Atkinson",
+    "checked_on": "2026-12-18",
+    "url": "https://wordlist.aspell.net/hunspell-readme/",
+    "use_and_limits": "版本 2026.02.25。保留版權聲明。拼法與變體可校對，無中文譯文，不作中文義項來源。"
   }
 ]

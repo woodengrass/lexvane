@@ -1,8 +1,8 @@
 {
-  "schema_version": 7,
-  "policy_version": "baseline-8",
+  "schema_version": 8,
+  "policy_version": "1.8",
   "product": {
-    "_note": "產品規則：使用者看得到的行為，必須遵守；數值可在 beta 後調整，但程式要能不改碼就調整。",
+    "_note": "產品規則必須遵守，數值可配置並版本化。",
     "self_rating_enabled": false,
     "use_latency_for_rating": false,
     "case_sensitive_grading": false,
@@ -44,7 +44,7 @@
       "meaningful_progress_under_partial_sessions_required": true,
       "deterministic": true,
       "compare_to_fair_simple_baseline": true,
-      "allow_optional_advanced_strategy_disabled_without_evidence": true,
+      "individual_fit_and_dynamic_retention_fallback_tests_required": true,
       "original_scope_includes_unsupported_confirmed_items": true
     },
     "daily_budget_is_estimated_target_not_forced_stop": true,
@@ -68,45 +68,37 @@
     "grade_mapping_versioned_and_replayable": true,
     "unscored_exposure_cannot_count_as_success_or_failure": true,
     "explicit_primary_target_and_tested_ability_required": true,
-    "fixed_or_simple_retention_allowed_until_advanced_strategy_validated": true,
+    "dynamic_retention_implementation_and_validation_required": true,
     "dynamic_retention_requires_comparison_before_default": true,
-    "individual_parameter_refitting_not_required_for_core_release": true,
+    "individual_fit_implementation_and_validation_required": true,
+    "fallback_to_baseline_if_insufficient_data_no_gain_or_unstable": true,
     "official_ceec_wordlist_complete_learnable_coverage_required_for_v1": true,
     "user_confirmed_unlisted_exam_terms_remain_in_scope_denominator": true,
-    "missing_word_report_requires_explicit_per_item_preview_and_consent": true,
-    "content_report_cannot_share_research_consent": true,
+    "official_release_rights_required": true,
+    "debug_examples_allowed_in_release": false,
+    "content_reporting": {
+      "types": ["missing_word", "incorrect_entry", "incorrect_question"],
+      "entry_points": ["no_result_page", "dictionary_entry_page", "post_answer_feedback"],
+      "explicit_per_item_preview_and_consent_required": true,
+      "type_selectable_in_preview": true,
+      "optional_supplement_allowed": true,
+      "development_test_transport": "explicit_system_share_or_copy",
+      "production_transport": "explicit_confirmed_dedicated_https",
+      "external_paid_api_purchased": false,
+      "offline_copy_required": true,
+      "automatic_personal_data_upload_enabled": false,
+      "learning_records_included": false
+    },
     "validated_simple_baseline_must_remain_available": true,
     "small_content_and_learning_loop_engineering_check_before_mass_content": true,
-    "human_study_is_not_a_v1_release_dependency": true,
     "real_world_learning_effect_claims_require_real_human_evidence": true,
     "release_channels": {
       "beta": {
-        "dedicated_missing_word_report_server_required": false,
-        "missing_word_report_transport": "explicit_system_share_or_copy",
-        "automatic_research_contribution_upload_enabled": true,
-        "multiparty_secure_aggregation_required": false,
-        "beta_can_be_skipped_without_blocking_production": true,
-        "research_sharing_default_enabled": false,
-        "research_sharing_requires_first_use_explicit_opt_in": true,
-        "research_sharing_opt_out_and_withdrawal_available_in_settings": true,
-        "research_contribution_scope": "on_device_bounded_deidentified_summary_only",
-        "research_receiver_model": "single_receiver_with_weaker_individual_contribution_protection",
-        "research_sender_must_not_claim_anonymity": true,
-        "email_supporter_entitlement_registration_in_settings": true,
-        "email_registration_optional_and_separate_from_research": true,
-        "email_registration_requires_verification_and_recoverable_eligibility": true,
-        "beta_supporter_min_free_paid_months_if_paid_plan_launches": 12,
-        "beta_free_entitlement_independent_of_data_contribution": true,
-        "full_learning_event_donation_outside_beta_aggregate_consent": true
+        "beta_can_be_skipped_without_blocking_production": true
       },
       "production": {
-        "dedicated_missing_word_report_server_required": true,
-        "content_report_requires_explicit_single_item_confirmation": true,
-        "opt_in_group_research_secure_aggregation_required": true,
-        "research_aggregation_protocol_class": "DAP/VDAF",
-        "research_source_separation": "OHTTP_or_equivalent",
-        "independently_operated_aggregators_and_keys_required": true,
-        "do_not_downgrade_security_when_backend_unavailable": true
+        "content_reporting_required": true,
+        "physical_device_qa_required": true
       }
     }
   },
@@ -124,8 +116,8 @@
       "delayed_min_seconds": 86400,
       "intervening_distinct_targets": 3,
       "reanchor_validation_max_days": 7,
-      "optional_param_update_mean_schedule_change_reference": 0.1,
-      "optional_param_update_max_schedule_change_reference": 0.2
+      "param_update_mean_schedule_change_reference": 0.1,
+      "param_update_max_schedule_change_reference": 0.2
     },
     "evidence": {
       "foundation": {
@@ -139,16 +131,6 @@
         "required_long_lag_days": 7,
         "unseen_check_family_required": true
       }
-    },
-    "interaction": {
-      "short_passage_words": [
-        50,
-        100
-      ],
-      "short_passage_items": [
-        2,
-        3
-      ]
     },
     "time": {
       "uncertain_inactivity_seconds": 120,
@@ -165,8 +147,7 @@
         "sentence_choice": 12,
         "slot_choice": 10,
         "typed_recall": 20,
-        "feedback": 5,
-        "passage_reading": 45
+        "feedback": 5
       }
     },
     "planner": {

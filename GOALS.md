@@ -11,4 +11,5 @@
 ## Constraints
 - iPhone 原生極簡
 - 首批詞庫額外一次性預算上限 NT$2,000
-- 優先使用 OpenCode subagent 或直接呼叫 agy 等方式，不額外要求 API
+- 詞庫優先採用網路上由人編修維護的資料。
+- 優先使用 OpenCode 子代理或 `agy -p` 呼叫 Gemini 工作與複核，不額外要求 API。
