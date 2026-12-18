@@ -112,6 +112,7 @@ struct ReportView: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var issue = 0
     @State private var note = ""
+    @FocusState private var noteFocused: Bool
 
     private func summary(_ title: String, type: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -161,6 +162,7 @@ struct ReportView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .simultaneousGesture(TapGesture().onEnded { noteFocused = false })
             .disabled(text == nil)
             Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
                 .foregroundStyle(.secondary)
@@ -184,6 +186,7 @@ struct ReportView: View {
                                 .font(.footnote.monospacedDigit())
                         }
                         TextField("備註（選填）", text: $note, prompt: Text("請描述哪裡有誤"), axis: .vertical)
+                            .focused($noteFocused)
                             .lineLimit(2...8)
                     }
                     .padding(.vertical, 6)
