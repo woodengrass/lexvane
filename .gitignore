@@ -17,6 +17,7 @@ CACHEDIR.TAG
 # Keep only lexicon content, rules, code and rights records in git.
 # Agent work logs, review rounds and job receipts stay on local disk.
 .omo/
+content/sources/originals/
 content/jobs/
 content/reviews/*
 !content/reviews/REVIEW-INSTRUCTIONS.md
