@@ -17,13 +17,21 @@ struct DictionaryView: View {
                 }
                 Section(term.isEmpty ? "範例詞庫 · 未審核" : "搜尋結果") {
                     if matches.isEmpty {
+                        let target = ReportTarget.missing(query)
                         ContentUnavailableView {
-                            Label("尚未收錄「\(term)」", systemImage: "magnifyingglass")
+                            Label("尚未收錄「\(term)」", systemImage: "magnifyingglass").lineLimit(2)
                         } description: {
                             Text("請確認拼字，或試試原形。")
                         } actions: {
-                            ReportButton(target: .missing(term), version: session.catalog.version, title: "回報缺詞")
-                                .buttonStyle(.bordered)
+                            VStack(spacing: 16) {
+                                ReportButton(target: target, version: session.catalog.version, title: "回報缺詞")
+                                    .buttonStyle(.bordered)
+                                if let url = target.cambridgeURL {
+                                    Link("到 Cambridge 查詢", destination: url)
+                                        .buttonStyle(.borderless)
+                                }
+                            }
+                            .labelStyle(.titleAndIcon)
                         }
                     } else {
                         rows(matches)
@@ -131,6 +139,7 @@ private struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    @FocusState private var editing: Bool
     @State private var failed = false
 
     var body: some View {
@@ -139,6 +148,7 @@ private struct BatchView: View {
             Form {
                 Section("貼上英文單字，每行一個") {
                     TextEditor(text: $input)
+                        .focused($editing)
                         .frame(minHeight: 110)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -159,6 +169,10 @@ private struct BatchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成輸入") { editing = false }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("加入 \(batch.newWords.count) 個") {
                         do {

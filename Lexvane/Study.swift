@@ -66,7 +66,10 @@ struct PracticeAnswer: Codable {
 private enum StudyEvent: Codable {
     case opened(String, Date)
     case added([String])
+    case presented(StudyWord, String, Date)
+    case selected(String, String, Date)
     case answered(PracticeAnswer)
+    case paused(String, Date)
     case next
     case restart
 }
@@ -79,8 +82,15 @@ private enum StudyEvent: Codable {
     private(set) var answers: [PracticeAnswer] = []
     private(set) var index = 0
     private(set) var feedback: PracticeAnswer?
-    var current: StudyWord? { queue.indices.contains(index) ? queue[index] : nil }
-    var enrolled: Set<String> { Set(queue.map(\.id)) }
+    private(set) var selection: String?
+    private(set) var paused: Set<String> = []
+    private var lastOpened: [String: Date] = [:]
+    private var presentation: (question: StudyWord, version: String)?
+    var current: StudyWord? {
+        feedback?.question ?? presentation?.question ?? (queue.indices.contains(index) ? queue[index] : nil)
+    }
+    var enrolled: Set<String> { Set(queue.map(\.id)).union(paused) }
+    var allPaused: Bool { !paused.isEmpty && queue.allSatisfy { paused.contains($0.id) } }
 
     init(catalog: Catalog, url: URL) throws {
         self.catalog = catalog
@@ -102,8 +112,9 @@ private enum StudyEvent: Codable {
         }
     }
 
-    func open(_ entry: StudyWord) throws {
-        try record(.opened(entry.id, Date()))
+    func open(_ entry: StudyWord, at date: Date = Date()) throws {
+        if let last = lastOpened[entry.id], (0..<60).contains(date.timeIntervalSince(last)) { return }
+        try record(.opened(entry.id, date))
     }
 
     func add(_ words: [StudyWord]) throws {
@@ -112,9 +123,25 @@ private enum StudyEvent: Codable {
         if !ids.isEmpty { try record(.added(ids)) }
     }
 
+    func present(_ entry: StudyWord) throws {
+        guard current == entry, feedback == nil, presentation == nil else { return }
+        try record(.presented(entry, catalog.version, Date()))
+    }
+
+    func select(_ option: String, for entry: StudyWord) throws {
+        guard feedback == nil, current == entry, entry.options.contains(option), selection != option else { return }
+        try present(entry)
+        try record(.selected(entry.id, option, Date()))
+    }
+
     func submit(_ choice: String, for entry: StudyWord) throws {
         guard feedback == nil, current == entry, entry.options.contains(choice) else { return }
-        try record(.answered(PracticeAnswer(question: entry, choice: choice, version: catalog.version, date: Date())))
+        try record(.answered(PracticeAnswer(question: entry, choice: choice, version: presentation?.version ?? catalog.version, date: Date())))
+    }
+
+    func pause(_ entry: StudyWord) throws {
+        guard feedback?.question == entry, !paused.contains(entry.id) else { return }
+        try record(.paused(entry.id, Date()))
     }
 
     func next() throws {
@@ -147,18 +174,31 @@ private enum StudyEvent: Codable {
     private func apply(_ event: StudyEvent) {
         func entry(_ id: String) -> StudyWord? { catalog.words.first { $0.id == id } }
         switch event {
-        case .opened(let id, _):
+        case .opened(let id, let date):
+            lastOpened[id] = date
             if let word = entry(id) {
                 recent.removeAll { $0.id == id }
                 recent.insert(word, at: 0)
             }
         case .added(let ids):
             queue.append(contentsOf: ids.compactMap(entry))
+        case .presented(let question, let version, _):
+            presentation = (question, version)
+        case .selected(let id, let option, _):
+            if current?.id == id { selection = option }
         case .answered(let answer):
             answers.append(answer)
             feedback = answer
+            presentation = nil
+            selection = nil
+        case .paused(let id, _):
+            paused.insert(id)
         case .next:
-            index += 1
+            if let feedback, paused.contains(feedback.question.id) {
+                queue.removeAll { $0.id == feedback.question.id }
+            } else {
+                index += 1
+            }
             feedback = nil
         case .restart:
             index = 0

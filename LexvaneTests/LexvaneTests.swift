@@ -49,6 +49,55 @@ final class StudyTests: XCTestCase {
 }
 
 final class LexvaneTests: XCTestCase {
+    func testResumeSelectionBeforeScoringAndPauseAfterFeedback() throws {
+        try withTemporaryDatabase { url in
+            let words = StudyWord.previewWords
+            let catalog = Catalog(words: words, version: "demo-1")
+            let first = words[0]
+            let session = try StudySession(catalog: catalog, url: url)
+            try session.add([first])
+            try session.present(first)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_extract(CAST(data AS TEXT), '$.presented._0.options[0]') = 'inspect'"), 1)
+            try session.select("inspect", for: first)
+            let resumed = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(resumed.selection, "inspect")
+            XCTAssertTrue(resumed.answers.isEmpty)
+            try resumed.submit("inspect", for: first)
+            try resumed.pause(first)
+            let review = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(review.feedback?.question, first)
+            XCTAssertEqual(review.answers.map(\.correct), [false])
+            XCTAssertTrue(review.paused.contains(first.id))
+            try review.next()
+            try review.restart()
+            XCTAssertNil(review.current)
+            try review.add([first, words[1]])
+            XCTAssertEqual(review.current, words[1])
+            XCTAssertNil(review.selection)
+            try review.submit(words[1].word, for: words[1])
+            try review.next()
+            let again = try StudySession(catalog: catalog, url: url)
+            try again.restart()
+            XCTAssertEqual(again.current, words[1])
+        }
+    }
+
+    func testLookupWindowIsPerWordAcrossReopen() throws {
+        try withTemporaryDatabase { url in
+            let words = StudyWord.previewWords
+            let catalog = Catalog(words: words, version: "demo-1")
+            let session = try StudySession(catalog: catalog, url: url)
+            let start = Date()
+            try session.open(words[0], at: start)
+            try session.open(words[1], at: start)
+            let reopened = try StudySession(catalog: catalog, url: url)
+            try reopened.open(words[0], at: start.addingTimeInterval(59))
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 2)
+            try reopened.open(words[0], at: start.addingTimeInterval(60))
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 3)
+        }
+    }
+
     func testAppIdentity() {
         XCTAssertEqual(Bundle.main.bundleIdentifier, "app.lexvane")
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "lexvane")
@@ -135,6 +184,33 @@ final class LexvaneTests: XCTestCase {
             let statement = try XCTUnwrap(handle)
             XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
             return sqlite3_column_int64(statement, 0)
+        }
+    }
+}
+
+final class ReportInputTests: XCTestCase {
+    func testCambridgeSearchOnlyIncludesOneValidatedQuery() {
+        XCTAssertEqual(ReportTarget.missing("  don't look-back  ").cambridgeURL?.absoluteString,
+                       "https://dictionary.cambridge.org/search/english-chinese-traditional/direct/?q=don't%20look-back")
+        XCTAssertNil(ReportTarget.missing("one&other=two").cambridgeURL)
+    }
+
+    func testInvalidMissingTermsProduceNoReport() {
+        for term in ["borrow, abandon, clarify, look after, repair", "one;two", "one/two", "zero\n",
+                     "one\ttwo", "one two three four five", "  ", "---", String(repeating: "a", count: 61)] {
+            let target = ReportTarget.missing(term)
+            XCTAssertNil(target.text(version: "v", issue: "未收錄", note: ""), term)
+            XCTAssertNil(target.cambridgeURL, term)
+        }
+    }
+
+    func testNoteLimitRejectsInsteadOfTruncating() {
+        let target = ReportTarget.missing("look after")
+        let note = String(repeating: "字", count: 300)
+        XCTAssertEqual(target.text(version: "v", issue: "未收錄", note: note),
+                       "lexvane｜未收錄\n缺詞：look after\n詞庫版本：v\n備註：\(note)")
+        for excess in [note + "字", String(repeating: "字", count: 100_000)] {
+            XCTAssertTrue(target.text(version: "v", issue: "未收錄", note: excess) == nil)
         }
     }
 }

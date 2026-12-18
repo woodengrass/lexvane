@@ -13,11 +13,33 @@ enum ReportTarget {
         }
     }
 
-    func text(version: String, issue: String, note: String) -> String {
-        let item = switch self {
-        case .missing(let term): "缺詞：\(term)"
-        case .entry(let word): "詞條：\(word.word)（\(word.id)）"
-        case .question(let word): "題目：\(word.id)"
+    static let noteLimit = 300
+
+    fileprivate var missingTerm: String? {
+        guard case .missing(let input) = self else { return nil }
+        let term = input.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard term.utf8.count <= 60,
+              term.wholeMatch(of: #/[A-Za-z]+(?:[-' ][A-Za-z]+)*/#) != nil,
+              term.split(separator: " ").count <= 4 else { return nil }
+        return term
+    }
+
+    var cambridgeURL: URL? {
+        guard let missingTerm else { return nil }
+        var components = URLComponents(string: "https://dictionary.cambridge.org/search/english-chinese-traditional/direct/")
+        components?.queryItems = [URLQueryItem(name: "q", value: missingTerm)]
+        return components?.url
+    }
+
+    func text(version: String, issue: String, note: String) -> String? {
+        guard note.count <= Self.noteLimit else { return nil }
+        let item: String
+        switch self {
+        case .missing:
+            guard let missingTerm else { return nil }
+            item = "缺詞：\(missingTerm)"
+        case .entry(let word): item = "詞條：\(word.word)（\(word.id)）"
+        case .question(let word): item = "題目：\(word.id)"
         }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return "lexvane｜\(issue)\n\(item)\n詞庫版本：\(version)" + (trimmed.isEmpty ? "" : "\n備註：\(trimmed)")
@@ -31,10 +53,15 @@ struct ReportButton: View {
     @State private var showing = false
 
     var body: some View {
-        Button(title, systemImage: "flag") { showing = true }
-            .sheet(isPresented: $showing) {
-                ReportView(target: target, version: version)
-            }
+        if case .missing = target, target.missingTerm == nil {
+            Text("一次只能回報一個英文單字或短片語（最多 4 個詞、60 字元）。清單請用「批次加入」，每行一個。")
+                .font(.footnote)
+        } else {
+            Button(title, systemImage: "flag") { showing = true }
+                .sheet(isPresented: $showing) {
+                    ReportView(target: target, version: version)
+                }
+        }
     }
 }
 
@@ -57,19 +84,24 @@ private struct ReportView: View {
                     TextField("備註（選填）", text: $note, axis: .vertical)
                         .lineLimit(2...5)
                 } footer: {
-                    Text("請勿填寫姓名、學校或其他個人資料。")
-                }
-                Section("回報預覽") {
-                    Text(text).fixedSize(horizontal: false, vertical: true)
-                }
-                Section {
-                    ShareLink(item: text) { Label("分享回報", systemImage: "square.and.arrow.up") }
-                    Button(copied ? "已複製" : "複製回報", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = text
-                        copied = true
+                    Text("備註 \(note.count) / \(ReportTarget.noteLimit) 字。請勿填寫姓名、學校或其他個人資料。")
+                    if note.count > ReportTarget.noteLimit {
+                        Text("備註過長，請縮短後再分享或複製。").foregroundStyle(.red)
                     }
-                } footer: {
-                    Text("請確認預覽內容，再自行分享或複製。App 不會自動送出。")
+                }
+                if let text {
+                    Section("回報預覽") {
+                        Text(text).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Section {
+                        ShareLink(item: text) { Label("分享回報", systemImage: "square.and.arrow.up") }
+                        Button(copied ? "已複製" : "複製回報", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                            UIPasteboard.general.string = text
+                            copied = true
+                        }
+                    } footer: {
+                        Text("分享可能揭露寄件者姓名或帳號。請先確認預覽內容，App 不會自動送出。")
+                    }
                 }
             }
             .onChange(of: text) { copied = false }
