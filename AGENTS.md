@@ -1,5 +1,7 @@
 ## Project Commands
 
+- 完整檢查：`make check`（自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）
+- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`
 - 設定開發者目錄：`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
 - 列出可用模擬器：`xcrun simctl list devices available`
 - 設定模擬器 UDID（可換可用 iPhone）：`export UDID=9435BA6D-674B-42F0-A060-AC1FB0A28B81`

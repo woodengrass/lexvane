@@ -10,6 +10,7 @@ native-build/
 CACHEDIR.TAG
 *.pif
 *.lock
+!.github/workflows/actions.lock
 *.d
 *.dia
 
