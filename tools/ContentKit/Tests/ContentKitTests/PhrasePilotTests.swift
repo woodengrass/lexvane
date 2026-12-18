@@ -70,9 +70,6 @@ final class PhrasePilotTests: XCTestCase {
         let phrases = data.entries.filter { $0.payload.entryKind == .phrase }
         try ContractRules.require(Set(phrases.map(\.recordId)).count == phrases.count, "duplicate_phrase_identity")
         try ContractRules.require(phrases.count == expectedPhrases, "phrase_count_mismatch:\(phrases.count)/\(expectedPhrases)")
-        // Whitespace never splits a phrase: count entries, not space tokens.
-        let tokenCount = phrases.reduce(0) { $0 + $1.payload.lemma.split(separator: " ").count }
-        try ContractRules.require(phrases.count == expectedPhrases, "whitespace_split_inflation:\(tokenCount)")
         try ContractRules.require(Set(phrases.map { $0.payload.lemma }).count == phrases.count, "duplicate_phrase_lemma")
         let phraseIds = Set(phrases.map(\.recordId))
         // No word state may stand in for a phrase; no auto-concatenated dupe.
@@ -96,13 +93,21 @@ final class PhrasePilotTests: XCTestCase {
         }
     }
 
-    func testPhrasePilotCountIsThirtyDistinct() throws {
+    func testThirtyDistinctPhrasesResolveAsWholeEntries() throws {
         let data = try load()
         let phrases = data.entries.filter { $0.payload.entryKind == .phrase }
         // Count derived from the file itself; expectation is 30.
         XCTAssertEqual(phrases.count, 30)
         XCTAssertEqual(Set(phrases.map(\.recordId)).count, 30)
         XCTAssertEqual(Set(phrases.map { $0.payload.lemma }).count, 30)
+        let index = try SearchIndex.build(records: phrases.map(ContractRecord.entry))
+        XCTAssertEqual(index.entryCount, 30)
+        for phrase in phrases {
+            XCTAssertTrue(phrase.payload.lemma.contains(" "))
+            let match = SearchIndex.resolve(query: phrase.payload.lemma, index: index)
+            XCTAssertEqual(match.matchKind, .exact)
+            XCTAssertEqual(match.entryIds, [phrase.recordId])
+        }
     }
 
     func testEveryActivePhraseTargetHasTeachingTrainProvenance() throws {
@@ -136,26 +141,6 @@ final class PhrasePilotTests: XCTestCase {
         XCTAssertThrowsError(try validateCandidate(mutated, expectedPhrases: 30)) { error in
             XCTAssertTrue(String(describing: error).contains("word_state_as_phrase"), "\(error)")
             print("PhrasePilot word-state rejected: \(error)")
-        }
-    }
-
-    func testWhitespaceDoesNotSplitPhrase() throws {
-        let data = try load()
-        let phrases = data.entries.filter { $0.payload.entryKind == .phrase }
-        // Given: every real phrase lemma is multiword (contains whitespace).
-        XCTAssertFalse(phrases.isEmpty)
-        for entry in phrases {
-            XCTAssertTrue(entry.payload.lemma.contains(" "), "Expected whole multiword phrase: \(entry.payload.lemma)")
-        }
-        // Splitting on whitespace would inflate 30 phrases into far more tokens.
-        let tokenCount = phrases.reduce(0) { $0 + $1.payload.lemma.split(separator: " ").count }
-        XCTAssertGreaterThan(tokenCount, 30)
-        XCTAssertEqual(phrases.count, 30)
-        try validateCandidate(data, expectedPhrases: 30)
-        // A whitespace-split counter must be rejected as inflation.
-        XCTAssertThrowsError(try ContractRules.require(tokenCount == 30, "whitespace_split_inflation:\(tokenCount)")) { error in
-            XCTAssertTrue(String(describing: error).contains("whitespace_split_inflation"), "\(error)")
-            print("PhrasePilot whitespace split rejected: \(error)")
         }
     }
 

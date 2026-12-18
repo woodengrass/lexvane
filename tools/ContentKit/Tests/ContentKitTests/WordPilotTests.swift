@@ -64,9 +64,6 @@ final class WordPilotTests: XCTestCase {
         let wordEntries = data.entries.filter { $0.payload.entryKind == .word }
         try ContractRules.require(Set(wordEntries.map(\.recordId)).count == wordEntries.count, "duplicate_word_identity")
         try ContractRules.require(wordEntries.count == expectedWords, "word_count_mismatch:\(wordEntries.count)/\(expectedWords)")
-        // Aliases and variants must not inflate the word count.
-        let inflated = wordEntries.count + wordEntries.flatMap { $0.payload.aliases + $0.payload.variants }.count
-        try ContractRules.require(wordEntries.count == expectedWords, "alias_or_variant_inflation:\(inflated)")
         // All 50 pilot-50 subset IDs must be present.
         for id in subsetIds {
             try ContractRules.require(wordEntries.contains { $0.recordId == id }, "subset_not_covered:\(id)")
@@ -99,13 +96,21 @@ final class WordPilotTests: XCTestCase {
         }
     }
 
-    func testWordPilotCountIsTwoHundredDistinct() throws {
+    func testTwoHundredDistinctWordsIncludeVariantsWithoutInflatingIndex() throws {
         let data = try load()
         let words = data.entries.filter { $0.payload.entryKind == .word }
         // Counts derived from the files themselves; expectation is 200.
         XCTAssertEqual(words.count, 200)
         XCTAssertEqual(Set(words.map(\.recordId)).count, 200)
         XCTAssertEqual(Set(words.map { $0.payload.lemma }).count, 200)
+        XCTAssertTrue(words.contains { !$0.payload.variants.isEmpty })
+        let index = try SearchIndex.build(records: words.map(ContractRecord.entry))
+        XCTAssertEqual(index.entryCount, 200)
+        for word in words {
+            for variant in word.payload.variants {
+                XCTAssertTrue(SearchIndex.resolve(query: variant.text, index: index).entryIds.contains(word.recordId))
+            }
+        }
     }
 
     func testPilotFiftySubsetContained() throws {
@@ -162,24 +167,6 @@ final class WordPilotTests: XCTestCase {
         XCTAssertThrowsError(try validateCandidate(mutated, expectedWords: 200, subsetIds: subset)) { error in
             XCTAssertTrue(String(describing: error).contains("sense_target_reuse"), "\(error)")
             print("WordPilot reuse rejected: \(error)")
-        }
-    }
-
-    func testVariantCannotInflateWordCount() throws {
-        let data = try load()
-        let words = data.entries.filter { $0.payload.entryKind == .word }
-        // Given: the real dataset carries a genuine variant spelling.
-        let variantCount = words.flatMap { $0.payload.variants }.count
-        XCTAssertGreaterThan(variantCount, 0, "Expected a real variant spelling in word rows")
-        XCTAssertEqual(words.flatMap { $0.payload.aliases }.count, 0)
-        // Naive spelling expansion would inflate the count past 200.
-        let inflated = words.count + words.flatMap { $0.payload.aliases + $0.payload.variants }.count
-        XCTAssertGreaterThan(inflated, 200)
-        // When/Then: identity counting stays at 200; inflation is rejected.
-        XCTAssertEqual(Set(words.map(\.recordId)).count, 200)
-        XCTAssertThrowsError(try ContractRules.require(inflated == 200, "alias_or_variant_inflation:\(inflated)")) { error in
-            XCTAssertTrue(String(describing: error).contains("alias_or_variant_inflation"), "\(error)")
-            print("WordPilot variant inflation rejected: \(error)")
         }
     }
 
