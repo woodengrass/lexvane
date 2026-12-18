@@ -1,0 +1,93 @@
+import Foundation
+
+struct DailyPlan {
+    struct Attempt {
+        let wordID: String
+        let date: Date
+        let correct: Bool
+        let direction: String
+    }
+
+    private let calendar: Calendar
+    private let dayStartHour: Int
+
+    init(calendar: Calendar, dayStartHour: Int = 4) {
+        precondition((0..<24).contains(dayStartHour))
+        self.calendar = calendar
+        self.dayStartHour = dayStartHour
+    }
+
+    func day(containing date: Date) -> Date {
+        let start = calendar.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: date)!
+        if date >= start { return start }
+        let previous = calendar.date(byAdding: .day, value: -1, to: date)!
+        return calendar.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: previous)!
+    }
+
+    func canBegin(remainingSeconds: TimeInterval, estimatedSeconds: TimeInterval) -> Bool {
+        remainingSeconds.isFinite && estimatedSeconds > 0 && remainingSeconds >= estimatedSeconds
+    }
+
+    private struct Recall {
+        var lastDay: Date?
+        var streak = 0
+
+        mutating func record(correct: Bool, on day: Date) {
+            if !correct {
+                streak = 0
+            } else if streak == 0 || day != lastDay {
+                // Immediate repetitions are not independent evidence of retention.
+                streak += 1
+            }
+            lastDay = day
+        }
+    }
+
+    func order(wordIDs: [String], attempts: [Attempt], priority: Set<String>, now: Date) -> [String] {
+        var seen = Set<String>()
+        let words = wordIDs.filter { seen.insert($0).inserted }
+        let valid = attempts.filter {
+            seen.contains($0.wordID) && $0.date <= now && $0.date.timeIntervalSinceReferenceDate.isFinite
+                && !$0.direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        var history: [String: [String: Recall]] = [:]
+        for answer in valid.sorted(by: { $0.date < $1.date }) {
+            history[answer.wordID, default: [:]][answer.direction, default: Recall()]
+                .record(correct: answer.correct, on: day(containing: answer.date))
+        }
+
+        let today = day(containing: now)
+        let intervals = [1, 3, 7, 14, 30, 60]
+        var result: [String] = []
+        var unseen: [String] = []
+        var reviews: [(id: String, risk: Double)] = []
+        for id in words {
+            if priority.contains(id) {
+                result.append(id)
+            } else if let directions = history[id] {
+                // The weakest direction sets the deadline. An untested reverse direction
+                // keeps the word on a shorter interval.
+                let risk = directions.values.map { recall -> Double in
+                    guard recall.streak > 0 else { return .infinity }
+                    let age = calendar.dateComponents([.day], from: recall.lastDay!, to: today).day!
+                    let interval = intervals[min(recall.streak, intervals.count) - 1]
+                    let days = directions.count == 1 ? (interval + 1) / 2 : interval
+                    return Double(age) / Double(days)
+                }.max()!
+                reviews.append((id, risk))
+            } else {
+                unseen.append(id)
+            }
+        }
+
+        reviews.sort { $0.risk > $1.risk }
+        var newWords = unseen.makeIterator()
+        for review in reviews where review.risk >= 1 {
+            result.append(review.id)
+            if let next = newWords.next() { result.append(next) }
+        }
+        while let next = newWords.next() { result.append(next) }
+        for review in reviews where review.risk < 1 { result.append(review.id) }
+        return result
+    }
+}
