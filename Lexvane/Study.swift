@@ -181,6 +181,7 @@ private enum StudyEvent: Codable {
 
     var todayFinished: Bool { !canFit(1) }
     private var step = 0
+    private var lastRegularStep: [String: Int] = [:]
     private(set) var presentation: Presentation?
     private var revealInfo: Reveal?
     var revealed: Bool { revealInfo != nil }
@@ -251,7 +252,8 @@ private enum StudyEvent: Codable {
                          direction: answer.exercise.direction.rawValue)
         }
         let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
-        var order = plan.order(wordIDs: enrolledWords.map(\.id), attempts: attempts, priority: pending, now: date)
+        var order = plan.order(wordIDs: enrolledWords.map(\.id), attempts: attempts, priority: pending, now: date,
+                               stepsSinceSeen: lastRegularStep.mapValues { step - $0 })
         if let id = presentation?.exercise.entry.id {
             order.removeAll { $0 == id }
             order.insert(id, at: 0)
@@ -289,10 +291,10 @@ private enum StudyEvent: Codable {
         try record(.revealed(id, Reveal(date: now(), manual: manual)))
     }
 
-    func rate(_ familiar: Bool, for id: UUID) throws {
+    func rate(_ familiar: Bool, for id: UUID, extraPractice: Bool = false) throws {
         guard let presentation, presentation.id == id, revealed, presentation.exercise.mode == .card else { return }
         let gap = policy.retryGapWords
-        let fits = gap < queue.count - index && canFit(gap + 1)
+        let fits = gap < queue.count - index && (extraPractice || canFit(gap + 1))
         try record(.rated(id, familiar: familiar, gap: fits ? gap : nil, now()))
     }
 
@@ -413,6 +415,8 @@ private enum StudyEvent: Codable {
             break
         case .shown(let shown):
             step += 1
+            let id = shown.exercise.entry.id
+            if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown
             // Ordinary choices are visible at presentation.
             revealInfo = shown.exercise.mode == .choice ? Reveal(date: shown.date, manual: false) : nil

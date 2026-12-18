@@ -217,6 +217,73 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(resumed.queue.first, words[2])
     }
 
+    @MainActor
+    func testShortDaysReachWordsBeyondACardOnlyEntry() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let words = StudyWord.previewWords
+        let session = try StudySession(catalog: Catalog(words: words, version: "demo-2"), url: url, now: { now })
+        try session.add(words)
+        try session.setDailyMinutes(1)
+        var counts: [String: Int] = [:]
+        for _ in 0..<90 {
+            try session.prepareToday()
+            try session.startActivity()
+            while !session.todayFinished {
+                let word = try XCTUnwrap(session.current)
+                counts[word.id, default: 0] += 1
+                try session.present(word)
+                let shown = try XCTUnwrap(session.presentation)
+                now.addTimeInterval(27)
+                try session.reveal(true, for: shown.id)
+                if shown.exercise.mode == .card {
+                    try session.rate(true, for: shown.id)
+                } else {
+                    try session.answer(word.id, for: shown.id)
+                    try session.next(shown.id)
+                }
+            }
+            try session.stopActivity()
+            now.addTimeInterval(86400)
+        }
+        let exposures = words.map { counts[$0.id, default: 0] }
+        XCTContext.runActivity(named: "90-day exposures: \(exposures)") { _ in
+            XCTAssertFalse(exposures.contains(0), "\(exposures)")
+        }
+        XCTAssertEqual(Set(session.answers.map(\.exercise.entry.word)), Set(words.map(\.word)).subtracting(["look after"]))
+    }
+
+    func testExtraPracticeRetriesOnceAfterThreeOtherWordsWithoutExtendingBudget() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let words = StudyWord.previewWords
+        let session = try StudySession(catalog: Catalog(words: words, version: "demo-2"), url: url, now: { now })
+        try session.add(words)
+        try session.setDailyMinutes(1)
+        try session.startActivity()
+        let target = words[5]
+        var seen: [StudyWord] = []
+        while let word = session.current {
+            XCTAssertEqual(session.todayFinished, seen.count >= 5)
+            seen.append(word)
+            try session.present(word)
+            let shown = try XCTUnwrap(session.presentation)
+            now.addTimeInterval(12)
+            try session.reveal(true, for: shown.id)
+            if shown.exercise.mode == .card {
+                try session.rate(word != target, for: shown.id, extraPractice: seen.count > 5)
+            } else {
+                try session.answer(word.id, for: shown.id)
+                try session.next(shown.id)
+            }
+        }
+        XCTAssertEqual(seen.map(\.word), (words.prefix(9) + [target] + words.dropFirst(9)).map(\.word))
+        XCTAssertEqual(session.dailyMinutes, 1)
+        XCTAssertTrue(session.todayFinished)
+    }
+
     func testActivityCheckpointsAndBudgetPersistWithoutCountingBackgroundOrIdleTime() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

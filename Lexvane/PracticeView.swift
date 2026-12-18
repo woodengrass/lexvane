@@ -118,7 +118,12 @@ private struct QuizView: View {
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
-                             rate: { familiar in save { try session.rate(familiar, for: shown.id) } },
+                             rate: { familiar in
+                                 save {
+                                     try session.rate(familiar, for: shown.id,
+                                                      extraPractice: mode == .extra || extraPractice)
+                                 }
+                             },
                              advance: { advance(shown.id) },
                              delay: .seconds(shown.delaySeconds))
                 .id(shown.id)

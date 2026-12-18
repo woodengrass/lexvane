@@ -43,7 +43,8 @@ struct DailyPlan {
         }
     }
 
-    func order(wordIDs: [String], attempts: [Attempt], priority: Set<String>, now: Date) -> [String] {
+    func order(wordIDs: [String], attempts: [Attempt], priority: Set<String>, now: Date,
+               stepsSinceSeen: [String: Int] = [:]) -> [String] {
         var seen = Set<String>()
         let words = wordIDs.filter { seen.insert($0).inserted }
         let valid = attempts.filter {
@@ -75,12 +76,19 @@ struct DailyPlan {
                     return Double(age) / Double(days)
                 }.max()!
                 reviews.append((id, risk))
+            } else if let steps = stepsSinceSeen[id] {
+                // Give an unverified word another turn after one pass through the list.
+                // A card rating supplies no evidence for the recall streak.
+                reviews.append((id, Double(steps + 1) / Double(words.count)))
             } else {
                 unseen.append(id)
             }
         }
 
-        reviews.sort { $0.risk > $1.risk }
+        reviews.sort {
+            if $0.risk != $1.risk { return $0.risk > $1.risk }
+            return stepsSinceSeen[$0.id, default: 0] > stepsSinceSeen[$1.id, default: 0]
+        }
         var newWords = unseen.makeIterator()
         for review in reviews where review.risk >= 1 {
             result.append(review.id)
