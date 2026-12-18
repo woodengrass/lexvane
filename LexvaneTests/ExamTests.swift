@@ -21,6 +21,19 @@ final class ExamTests: XCTestCase {
                        ["carry", "ride"])
     }
 
+    func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
+        let old = ExamScope(catalog: Catalog(words: StudyWord.previewWords, version: "demo-2"))
+        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:])
+        let scope = ExamScope(catalog: .preview)
+        let habitat = ExamItem(term: "habitat", wordID: "demo-13")
+        let expected = [habitat, ExamItem(term: "abandon", wordID: "demo-01"),
+                        ExamItem(term: "unknown", wordID: nil)]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept), expected)
+        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept), expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat]), expected)
+    }
+
     func testEditedExamAndSharedEnrollmentSurviveDeadlineAndRemoval() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
