@@ -108,6 +108,8 @@ struct ReportView: View {
     let target: ReportTarget
     let version: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var issue = 0
     @State private var note = ""
 
@@ -145,8 +147,30 @@ struct ReportView: View {
         }
     }
 
-    var body: some View {
+    private var submission: some View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
+        return VStack(spacing: 10) {
+            Text("請勿填寫姓名、學校或其他個資。")
+                .foregroundStyle(.secondary)
+            if note.count > ReportTarget.noteLimit {
+                Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
+                    .foregroundStyle(.red)
+            }
+            ShareLink(item: text ?? "") {
+                Text("送出").font(.headline).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(text == nil)
+            Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
+                .foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .multilineTextAlignment(.center)
+    }
+
+    var body: some View {
+        let inline = typeSize.isAccessibilitySize || verticalSize == .compact
         NavigationStack {
             Form {
                 Section { reportItem }
@@ -160,32 +184,27 @@ struct ReportView: View {
                                 .font(.footnote.monospacedDigit())
                         }
                         TextField("備註（選填）", text: $note, prompt: Text("請描述哪裡有誤"), axis: .vertical)
-                            .lineLimit(4...8)
+                            .lineLimit(2...8)
                     }
                     .padding(.vertical, 6)
-                } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if note.count > ReportTarget.noteLimit {
-                            Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
-                                .foregroundStyle(.red)
-                        }
-                        Text("請勿填寫姓名、學校或其他個資。")
-                    }
                 }
-                Section {
-                    ShareLink(item: text ?? "") {
-                        Text("送出").font(.headline).frame(maxWidth: .infinity)
+                if inline {
+                    Section {
+                        submission
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(text == nil)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                } footer: {
-                    Text("點「送出」會開啟系統分享，由你選擇收件人或複製內容。分享時可能顯示你的姓名或帳號。")
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !inline {
+                    submission
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
             .navigationTitle("回報錯誤")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
