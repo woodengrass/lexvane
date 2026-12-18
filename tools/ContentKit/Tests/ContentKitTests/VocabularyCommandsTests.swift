@@ -30,6 +30,66 @@ final class VocabularyCommandsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: pack.path), file: file, line: line)
     }
 
+    private func use(_ variant: VocabularyFixture.Variant) throws {
+        root = root.deletingLastPathComponent().appendingPathComponent(String(describing: variant))
+        try VocabularyFixture.write(to: root, variant: variant)
+        try capture(String(describing: variant))
+    }
+
+    private func capture(_ name: String) throws {
+        if let path = ProcessInfo.processInfo.environment["LEXVANE_CAPTURE"] {
+            try FileManager.default.copyItem(at: root, to: URL(fileURLWithPath: path).appendingPathComponent(name))
+        }
+    }
+
+    func testParseableVerbCannotBeIgnoredEvenWithMatchingApprovals() throws {
+        try use(.ignoredVerb)
+        blocked()
+    }
+
+    func testChecklistFromModelCannotReplaceHumanSampleAndBlindSolve() throws {
+        try VocabularyFixture.records(root, reviewerModel: "gemini")
+        try capture("model")
+        blocked()
+    }
+
+    func testRelabeledAncestorOperationInvalidatesTheReviewedPack() throws {
+        XCTAssertEqual(CKCLI.run(build), 0)
+        try VocabularyFixture.registry(root, denied: ("BASE", .extract, .rejected), ancestor: .reference)
+        try capture("relabeled")
+        XCTAssertEqual(CKCLI.run(verify), 65)
+    }
+
+    func testCompoundPOSNeedsFoundationalSensesForEveryPart() throws {
+        try use(.missingVerb)
+        blocked()
+        try use(.bothParts)
+        XCTAssertEqual(CKCLI.run(build), 0)
+        let words = try VocabularyPack.decode(Data(contentsOf: pack))
+        XCTAssertEqual(words.coverage.first?.senseIDs, [1, 7].map(VocabularyFixture.sense))
+    }
+
+    func testPureReferenceNeedsNoOriginalOrRedistributionAndShipsNoLicenseText() throws {
+        try use(.pureReference)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("sources/originals/BASE"))
+        XCTAssertEqual(CKCLI.run(build), 0)
+        let words = try VocabularyPack.decode(Data(contentsOf: pack))
+        let source = try XCTUnwrap(words.sources.first { $0.id == "BASE" })
+        XCTAssertFalse(source.license.contains("本機合成資料"))
+        XCTAssertEqual(source.attribution, "自造底稿，僅供本機整合")
+        try VocabularyFixture.registry(root, denied: ("BASE", .reference, .rejected), referenceOnly: true)
+        XCTAssertEqual(CKCLI.run(verify), 65)
+    }
+
+    func testReferenceOnOnePathCannotWaiveDistributionOnAnother() throws {
+        try use(.mixedUse)
+        XCTAssertEqual(CKCLI.run(build), 0)
+        let words = try VocabularyPack.decode(Data(contentsOf: pack))
+        XCTAssertTrue(try XCTUnwrap(words.sources.first { $0.id == "BASE" }).license.contains("本機合成資料"))
+        try VocabularyFixture.registry(root, denied: ("BASE", .distribution, .pending))
+        XCTAssertEqual(CKCLI.run(verify), 65)
+    }
+
     func testRebuildWithNoQuestionBankKeepsStudyWordsAndStableIndex() throws {
         if let path = ProcessInfo.processInfo.environment["LEXVANE_VOCABULARY_FIXTURE_DIR"] {
             try FileManager.default.copyItem(at: root, to: URL(fileURLWithPath: path))
