@@ -7,6 +7,7 @@ final class VocabularySources {
     private let root: URL
     private let registry: [SourceRecord]
     private let versions: [String: String]
+    let simulation: Bool
     private var used: [String: VocabularyPack.Source] = [:]
     var sources: [VocabularyPack.Source] { used.values.sorted { $0.id < $1.id } }
 
@@ -15,6 +16,8 @@ final class VocabularySources {
         let url = root.appendingPathComponent("sources/registry.jsonl")
         registry = try SourceRegistry.read(at: url)
         versions = try SourceRegistry.validate(registry, at: url).sourceVersions
+        let locator = registry.first { $0.sourceID == "S01" }?.locator
+        simulation = locator.flatMap { URL(string: $0)?.host?.lowercased() }?.hasSuffix(".invalid") == true
         // Fail on the legal decision first, before opening any originals or
         // requiring a release directory that cannot yet lawfully be populated.
         _ = try SourcePermissionGate.authorize(sourceID: "S01", purpose: .distribution, registry: registry)
@@ -28,6 +31,7 @@ final class VocabularySources {
     }
 
     func mapping(release: VocabularyBuilder.Release, ledger: IdentitySnapshot) throws -> [CoverageRow] {
+        guard simulation == release.version.hasPrefix("local-") else { throw ContractFailure("wrong_vocabulary_scope") }
         let map = root.appendingPathComponent("coverage/ceec-map.jsonl")
         let (header, rows) = try CoverageMap.read(at: map)
         let report = try CoverageMap.audit(header: header, rows: rows, identities: ledger)

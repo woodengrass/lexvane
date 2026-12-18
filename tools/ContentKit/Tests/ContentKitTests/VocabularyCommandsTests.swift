@@ -33,13 +33,6 @@ final class VocabularyCommandsTests: XCTestCase {
     private func use(_ variant: VocabularyFixture.Variant) throws {
         root = root.deletingLastPathComponent().appendingPathComponent(String(describing: variant))
         try VocabularyFixture.write(to: root, variant: variant)
-        try capture(String(describing: variant))
-    }
-
-    private func capture(_ name: String) throws {
-        if let path = ProcessInfo.processInfo.environment["LEXVANE_CAPTURE"] {
-            try FileManager.default.copyItem(at: root, to: URL(fileURLWithPath: path).appendingPathComponent(name))
-        }
     }
 
     func testParseableVerbCannotBeIgnoredEvenWithMatchingApprovals() throws {
@@ -49,7 +42,6 @@ final class VocabularyCommandsTests: XCTestCase {
 
     func testChecklistFromModelCannotReplaceHumanSampleAndBlindSolve() throws {
         try VocabularyFixture.records(root, reviewerModel: "gemini")
-        try capture("model")
         blocked()
     }
 
@@ -73,7 +65,6 @@ final class VocabularyCommandsTests: XCTestCase {
     func testRelabeledAncestorOperationInvalidatesTheReviewedPack() throws {
         XCTAssertEqual(CKCLI.run(build), 0)
         try VocabularyFixture.registry(root, denied: ("BASE", .extract, .rejected), ancestor: .reference)
-        try capture("relabeled")
         XCTAssertEqual(CKCLI.run(verify), 65)
     }
 

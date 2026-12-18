@@ -12,9 +12,12 @@ enum VocabularyCommands {
           vocabulary/records.jsonl (approved entry and sense documents)
           vocabulary/lessons.jsonl (one provenance and usage record per sense)
           vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
+          vocabulary/audit.json (human risk decisions and seeded, two-direction blind responses)
           vocabulary/release.json (version, denominator, coverageSHA256, ruleSHA256, corrections)
         Lessons and release use sorted compact JSON without escaped slashes. See VocabularyFixture.swift
         for the input hash calculation. Build never overwrites a pack. Verify rebuilds and compares bytes.
+        Validation checks records only. It cannot authenticate a reviewer or establish legal authorization.
+        Simulation receipts are restricted to local-* versions with an .invalid wordlist origin.
         """
 
     static func run(_ arguments: [String]) -> Int32 {
@@ -46,7 +49,8 @@ enum VocabularyCommands {
                     throw ContractFailure("vocabulary_does_not_match_reviewed_inputs")
                 }
             }
-            print("valid=true command=vocabulary-\(operation) version=\(pack.version) mapped=\(pack.coverage.count)/\(pack.denominator) senses=\(pack.words.count) sha256=\(CKHash.sha256Hex(of: expected))")
+            let scope = pack.version.hasPrefix("local-") ? "simulation" : "records-only"
+            print("valid=true command=vocabulary-\(operation) version=\(pack.version) mapped=\(pack.coverage.count)/\(pack.denominator) senses=\(pack.words.count) scope=\(scope) sha256=\(CKHash.sha256Hex(of: expected))")
             return 0
         } catch let error as SourceGateFailure {
             if case let .permission(operation, status) = error.reason {
@@ -134,7 +138,7 @@ enum VocabularyBuilder {
                 throw ContractFailure("invalid_or_duplicate_provenance:\(lesson.ref)")
             }
         }
-        var reviews = try Reviews(root: root, releaseHash: CKHash.sha256Hex(of: releaseData))
+        var reviews = try Reviews(root: root, releaseHash: CKHash.sha256Hex(of: releaseData), simulation: rights.simulation)
         var words: [VocabularyPack.Word] = []
         for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
             let e = entry.payload
@@ -161,7 +165,7 @@ enum VocabularyBuilder {
             guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
         }
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
-        guard reviews.sampled && reviews.highRisk else { throw ContractFailure("missing_release_sample_or_high_risk_review") }
+        try reviews.validateAudit(words: words)
         words.sort { ($0.priority.rank, $0.word, $0.id) < ($1.priority.rank, $1.word, $1.id) }
         let terms = try SearchIndex.build(records: entries.values.map(ContractRecord.entry)).terms
         let grouped = Dictionary(grouping: words, by: \.entryID)
@@ -196,12 +200,19 @@ enum VocabularyBuilder {
         let root: URL
         let releaseHash: String
         var remaining: [String: Review] = [:]
-        var sampled = false
-        var highRisk = false
+        private let audit: VocabularyAudit
+        private var sampled: [String: String] = [:]
+        private var highRisk: [String: String] = [:]
+        private var inputs: [String: String] = [:]
         private var evidence: [String: String] = [:]
 
-        init(root: URL, releaseHash: String) throws {
+        init(root: URL, releaseHash: String, simulation: Bool) throws {
             self.root = root; self.releaseHash = releaseHash
+            inputs["release"] = releaseHash
+            let bytes = try Data(contentsOf: JobLedger.localURL(VocabularyAudit.path, base: root))
+            audit = try canonical(VocabularyAudit.self, bytes)
+            guard (audit.kind == .simulation) == simulation else { throw ContractFailure("wrong_review_scope") }
+            evidence[VocabularyAudit.path] = CKHash.sha256Hex(of: bytes)
             var ids = Set<String>()
             for line in try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/reviews.jsonl")) {
                 guard case .review(let review) = try ContractJSON.decode(Data(line.utf8)),
@@ -219,15 +230,22 @@ enum VocabularyBuilder {
             let checks = Set(r.checklist.map(\.item))
             guard r.subjectKind == .sense, r.subjectRevision == sense.revision,
                   r.subjectContentSha256 == sense.contentSha256, r.verdict == .passed,
+                  audit.kind == .simulation || r.reviewerModel != "simulated-human",
                   r.reviewerSession != lesson.author, checks.isSuperset(of: ["zh-Hant", "priority", "usage", "exclusions", "sources"]),
                   r.checklist.allSatisfy({ $0.result == .passed && Set($0.sourceEvidence).isSubset(of: lesson.sourceVersions.keys) })
             else { throw ContractFailure("incomplete_or_stale_review:\(id)") }
             var binding = ["entry": entry.contentSha256, "sense": sense.contentSha256, "lesson": hash, "ancestry": ancestry]
-            // Only sampled reviews also sign off the release-wide map and corrections.
+            // Hash the reviewed inputs before adding receipts so the audit can
+            // cover every sense without depending on its own digest.
+            inputs[id] = try CKHash.sha256Hex(of: Data(CKJSONL.canonicalJSON(binding).utf8))
             if checks.contains("random-sample") || checks.contains("high-risk") {
+                guard r.receiptRefs.contains(VocabularyAudit.path),
+                      r.reviewerModel == (audit.kind == .simulation ? "simulated-human" : "human") else {
+                    throw ContractFailure("human_review_receipt_required:\(id)")
+                }
                 binding["release"] = releaseHash
-                sampled = sampled || checks.contains("random-sample")
-                highRisk = highRisk || checks.contains("high-risk")
+                if checks.contains("random-sample") { sampled[id] = r.reviewerSession }
+                if checks.contains("high-risk") { highRisk[id] = r.reviewerSession }
             }
             for ref in r.receiptRefs {
                 guard ref.hasPrefix("vocabulary/") else { throw ContractFailure("invalid_review_receipt:\(ref)") }
@@ -245,6 +263,10 @@ enum VocabularyBuilder {
                 throw ContractFailure("review_input_mismatch:\(id)")
             }
             return review.contentSha256
+        }
+
+        func validateAudit(words: [VocabularyPack.Word]) throws {
+            try audit.validate(words: words, inputs: inputs, highRisk: highRisk, sampled: sampled)
         }
     }
 }
