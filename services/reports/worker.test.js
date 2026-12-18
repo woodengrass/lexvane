@@ -69,7 +69,7 @@ test("accept preview fields only, count graphemes and match issues to mode", asy
   await send(prompt, 201);
 });
 
-test("retry keeps original options and status, counts distinct reports, expires only old rows", async t => {
+test("retry keeps original options and status, counts distinct reports, expires both databases at 90 days", async t => {
   const { mf, db, send, init } = await runtime(t);
   await init();
   const betaDB = await mf.getD1Database("BETA_DB");
@@ -82,14 +82,21 @@ test("retry keeps original options and status, counts distinct reports, expires 
   await db.prepare("UPDATE reports SET status='resolved', received_at=unixepoch()-90*86400").run();
   await send(Object.fromEntries(Object.entries(question).reverse()), 200);
   await send({ ...question, optionIDs: [...question.optionIDs].reverse() }, 409);
-  await send({ ...question, id: crypto.randomUUID(), note: "check" }, 201);
+  const pending = { ...question, id: crypto.randomUUID(), note: "check" };
+  await send(pending, 201);
   assert.deepEqual((await db.prepare("SELECT total FROM report_counts").all()).results, [{ total: 2 }]);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM reports").first("n"), 2);
   const saved = await db.prepare("SELECT payload FROM reports WHERE status='resolved'").first("payload");
   assert.deepEqual(JSON.parse(saved).optionIDs, question.optionIDs);
+  for (const [target, report] of [[db, pending], [betaDB, recent]]) {
+    await target.prepare("UPDATE reports SET received_at=unixepoch()-89*86400 WHERE id=?").bind(report.id).run();
+  }
   await (await mf.getWorker()).scheduled();
-  assert.deepEqual((await db.prepare("SELECT status FROM reports").all()).results, [{ status: "pending" }]);
-  assert.deepEqual((await betaDB.prepare("SELECT id FROM reports").all()).results, [{ id: recent.id }]);
+  const remaining = async target => (await target.prepare("SELECT id, status FROM reports").all()).results;
+  assert.deepEqual({ DB: await remaining(db), BETA_DB: await remaining(betaDB) }, {
+    DB: [{ id: pending.id, status: "pending" }],
+    BETA_DB: [{ id: recent.id, status: "pending" }],
+  });
 });
 
 test("no receipt on missing table, limiter stops request 31 before storage", async t => {
