@@ -31,7 +31,8 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
         XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept), expected)
         XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept), expected)
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat]), expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat], newDictionaryIDs: ["demo-13"]),
+                       expected)
     }
 
     func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {

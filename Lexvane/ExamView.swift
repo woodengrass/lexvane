@@ -78,12 +78,15 @@ private struct ExamEditor: View {
         _kept = State(initialValue: original?.items ?? [])
     }
 
+    @State private var newDictionaryIDs = Set<String>()
+
     private var draft: StudyExam {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         return StudyExam(id: original?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                          deadline: calendar.startOfDay(for: date), timeZoneID: zone.identifier,
-                         items: scope.resolve(text, selections: selections, keeping: kept))
+                         items: scope.resolve(text, selections: selections, keeping: kept,
+                                              newDictionaryIDs: newDictionaryIDs))
     }
 
     var body: some View {
@@ -138,8 +141,12 @@ private struct ExamEditor: View {
         let selected = Set(kept.compactMap(\.wordID))
         return List(session.catalog.search(query)) { word in
             Button {
-                if selected.contains(word.id) { kept.removeAll { $0.wordID == word.id } }
-                else { kept.append(ExamItem(term: word.word, wordID: word.id)) }
+                if selected.contains(word.id) {
+                    kept.removeAll { $0.wordID == word.id }
+                } else {
+                    newDictionaryIDs.insert(word.id)
+                    kept.append(ExamItem(term: word.word, wordID: word.id))
+                }
             } label: {
                 HStack {
                     WordLabel(entry: word).foregroundStyle(.primary)
