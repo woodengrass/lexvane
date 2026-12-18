@@ -48,6 +48,9 @@ jobs:
     name: Deploy reports Worker
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.reports == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: reports-production
@@ -61,11 +64,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Skip superseded service revisions
+      - name: Require a merged PR and the current service revision
         id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           changes=$(git diff --name-only HEAD origin/main -- services/reports/)
-          if [[ -z "$changes" ]]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; fi
+          if [[ -n "$changes" ]]; then exit 0; fi
+          merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq 'any(.[]; .base.ref == "main" and .merged_at != null)')
+          if [[ "$merged" == true ]]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; fi
       - name: Update lexvane-reports
         if: steps.current.outputs.deploy == 'true'
         env:
