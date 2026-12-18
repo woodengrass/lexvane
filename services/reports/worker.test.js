@@ -4,8 +4,9 @@ import test from "node:test";
 import { Miniflare } from "miniflare";
 import config from "./cloudflare.config.ts";
 
-const entry = { id: crypto.randomUUID().toUpperCase(), version: "demo-2", kind: "entry", entryID: "lx:word:a", issue: "詞義或詞性" };
-const question = { ...entry, kind: "question", issue: "選項或正解", mode: "choice", direction: "englishToChinese", optionIDs: ["b", entry.entryID] };
+const reports = JSON.parse(readFileSync(new URL("./valid-reports.json", import.meta.url)));
+const entry = { ...reports.entry, id: crypto.randomUUID().toUpperCase() };
+const question = { ...reports.choiceQuestion, id: entry.id };
 
 const beta = "/beta/v1/reports";
 
@@ -25,7 +26,7 @@ async function runtime(t, omit) {
       method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
       body: JSON.stringify(report), ...options,
     });
-    assert.equal(response.status, status);
+    assert.equal(response.status, status, `${report.mode ?? ""} ${report.kind ?? path}: ${response.status} !== ${status}`);
     if (response.ok) assert.deepEqual(await response.json(), { id: report.id });
     else assert.equal(await response.text(), "");
   };
@@ -52,8 +53,8 @@ test("only JSON POST without query, bounded even without Content-Length", async 
 test("accept preview fields only, count graphemes and match issues to mode", async t => {
   const { send, init } = await runtime(t);
   await init();
-  const missing = { id: crypto.randomUUID(), version: "v1", kind: "missing", term: "don't look-back", issue: "未收錄" };
-  const prompt = { ...missing, kind: "prompt", term: undefined, prompt: "字".repeat(512), mode: "card", direction: "chineseToEnglish", issue: "例句或翻譯" };
+  const missing = { ...reports.missing, id: crypto.randomUUID() };
+  const prompt = { ...reports.card, id: crypto.randomUUID(), prompt: "字".repeat(512) };
   const note = "👩‍🏫".repeat(300);
   for (const invalid of [
     { ...entry, note: note + "a" }, { ...entry, note: null }, { ...entry, version: 1 },
@@ -63,9 +64,9 @@ test("accept preview fields only, count graphemes and match issues to mode", asy
     { ...question, optionIDs: [entry.entryID, entry.entryID] }, { ...question, mode: "card" },
     { ...prompt, mode: "choice" }, { ...prompt, prompt: prompt.prompt + "a" },
   ]) await send(invalid, 400);
-  await send({ ...entry, note }, 201);
-  await send(missing, 201);
-  await send({ ...prompt, id: crypto.randomUUID() }, 201);
+  for (const report of Object.values(reports)) await send({ ...report, id: crypto.randomUUID() }, 201);
+  await send({ ...entry, entryID: "lx:word:a", note }, 201);
+  await send(prompt, 201);
 });
 
 test("retry keeps original options and status, counts distinct reports, expires only old rows", async t => {
