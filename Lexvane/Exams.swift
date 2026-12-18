@@ -94,17 +94,38 @@ struct ExamScope {
 
     func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = []) -> [ExamItem] {
         var result = items
-        var ids = Set(items.compactMap(\.wordID))
-        var missing = Set(items.filter { $0.wordID == nil }.map { Self.key($0.term) })
+        var replacements = [String: ExamItem]()
         for term in terms(text) {
             let key = Self.key(term)
             if let matches = candidates[key], let entry = matches.first(where: { $0.id == selections[key] }) ?? matches.first {
-                if ids.insert(entry.id).inserted { result.append(ExamItem(term: entry.word, wordID: entry.id)) }
-            } else if missing.insert(key).inserted {
+                let item = ExamItem(term: entry.word, wordID: entry.id)
+                replacements[key] = item
+                result.append(item)
+            } else {
                 result.append(ExamItem(term: term, wordID: nil))
             }
         }
-        return result
+
+        for item in result {
+            guard let id = item.wordID, let entry = entries[id] else { continue }
+            let key = Self.key(entry.word)
+            if replacements[key] == nil { replacements[key] = item }
+            for alias in entry.aliases {
+                let key = Self.key(alias)
+                if let matches = candidates[key], matches.count == 1, matches[0].id == id {
+                    replacements[key] = item
+                }
+            }
+        }
+
+        var ids = Set<String>()
+        var missing = Set<String>()
+        return result.compactMap { original in
+            let key = Self.key(original.term)
+            let item = original.wordID == nil ? replacements[key] ?? original : original
+            if let id = item.wordID { return ids.insert(id).inserted ? item : nil }
+            return missing.insert(key).inserted ? item : nil
+        }
     }
 }
 
