@@ -309,7 +309,8 @@ final class StudyTests: XCTestCase {
         try resumed.prepareNext()
         XCTAssertEqual(resumed.todayCompleted, 1)
         XCTAssertEqual(resumed.presentation?.id, choice.id)
-        try resumed.next(choice.id)
+        XCTAssertNil(resumed.correctionTapID(studying: false))
+        try resumed.next(XCTUnwrap(resumed.correctionTapID(studying: true)))
         XCTAssertEqual(resumed.todayCompleted, 2)
         XCTAssertNil(resumed.current)
         try resumed.restart()
@@ -328,6 +329,7 @@ final class StudyTests: XCTestCase {
         try resumed.answer(entry.id, for: delayed.id)
         XCTAssertEqual(resumed.answers.map(\.correct), [false, true])
         XCTAssertEqual(resumed.feedback?.choice, entry.meaning)
+        XCTAssertNil(resumed.correctionTapID(studying: true))
         XCTAssertEqual(resumed.feedback?.reveal.manual, false)
     }
 

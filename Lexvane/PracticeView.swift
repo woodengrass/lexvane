@@ -170,6 +170,12 @@ struct PracticeView: View {
     }
 }
 
+extension StudySession {
+    func correctionTapID(studying: Bool) -> UUID? {
+        feedback?.correct == false && studying ? presentation?.id : nil
+    }
+}
+
 private struct QuizView: View {
     let session: StudySession
     let mode: PracticeMode
@@ -214,7 +220,7 @@ private struct QuizView: View {
     }
 
     var body: some View {
-        let wrongID = session.feedback?.correct == false && studying ? session.presentation?.id : nil
+        let wrongID = session.correctionTapID(studying: studying)
         VStack(spacing: 0) {
             if let shown = session.presentation {
                 if showTotal {
