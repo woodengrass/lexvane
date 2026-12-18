@@ -16,3 +16,7 @@
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
 - 執行固定種子等時對照：`.agent/learning-simulation`
+- 安裝回報服務開發工具：`npm --prefix services/reports install --no-package-lock --no-audit --no-fund`
+- 測試本機 Worker 與 D1：`npm --prefix services/reports test`
+- 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（初始化本機 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
+- 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（預設與測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
