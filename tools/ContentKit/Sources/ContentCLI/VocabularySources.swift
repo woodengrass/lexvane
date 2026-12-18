@@ -45,7 +45,18 @@ final class VocabularySources {
               CKHash.sha256Hex(of: ruleData) == release.ruleSHA256 else { throw ContractFailure("S01_edition_or_map_mismatch") }
         let file = try original("S01")
         guard try CKHash.sha256Hex(ofFileAt: file) == hash else { throw ContractFailure("original_sha256_mismatch:S01") }
-        let extracted = try PDFExtractor.extract(file: file, rule: JSONDecoder().decode(PDFParseRule.self, from: ruleData))
+        let rule = try JSONDecoder().decode(PDFParseRule.self, from: ruleData)
+        let extracted = try PDFExtractor.extract(file: file, rule: rule)
+        // The historical extractor applies ignore rules first. A release must
+        // account for every parseable line, even if the stored map agrees.
+        let expression = try NSRegularExpression(pattern: rule.pattern)
+        for ignored in extracted.ignoredLines {
+            let line = ignored.text.trimmingCharacters(in: .whitespaces)
+            let range = NSRange(line.startIndex..<line.endIndex, in: line)
+            if !line.isEmpty, expression.firstMatch(in: line, range: range)?.range == range {
+                throw ContractFailure("S01_ignored_parseable_item:p\(ignored.page):l\(ignored.line)")
+            }
+        }
         // Alias links are editorial annotations; they may not change a parsed
         // line, its locator, or the accounting for ignored material.
         let rawItems = audit.items.map {

@@ -177,8 +177,12 @@ enum VocabularyBuilder {
                   let candidates = index[SearchIndex.normalizeKey(item.term)], candidates == matches.map(\.id) else {
                 throw ContractFailure("coverage_spelling_mismatch:\(row.item?.originalId ?? "unknown")")
             }
-            let core = matches.filter { $0.priority == .foundational && $0.partOfSpeech == PartOfSpeech.label(for: item.pos) }
-            guard !core.isEmpty else { throw ContractFailure("missing_core_pos:\(item.originalId)") }
+            let parts = item.pos.components(separatedBy: "/")
+            let labels = parts.compactMap(PartOfSpeech.label)
+            let core = matches.filter { $0.priority == .foundational && labels.contains($0.partOfSpeech) }
+            guard labels.count == parts.count, Set(core.map(\.partOfSpeech)) == Set(labels) else {
+                throw ContractFailure("missing_core_pos:\(item.originalId)")
+            }
             if row.recordType == .originalItem {
                 coverage.append(.init(originalID: item.originalId, term: item.term, senseIDs: core.map(\.id)))
             }
