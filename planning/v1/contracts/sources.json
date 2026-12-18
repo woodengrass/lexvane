@@ -237,6 +237,6 @@
     "publisher": "Kevin Atkinson",
     "checked_on": "2026-12-18",
     "url": "https://wordlist.aspell.net/hunspell-readme/",
-    "use_and_limits": "版本 2026.02.25。保留版權聲明。拼法與變體可校對，無中文譯文，不作中文義項來源。"
+    "use_and_limits": "美式 hunspell-en_US-2026.02.25.zip（SHA-256 ac8e73310e951d88c52c2cf2ba54ceaca34f8486a81630ac8a75dc5f931179f9）。保留版權與許可聲明。試查 pilot-230 的 200 個單字，按原形或一層詞綴規則對上 199 個；連字詞 well-known 須另核。只供拼法校對，不能據此判定錯字、釋義或官方涵蓋率。"
   }
 ]
