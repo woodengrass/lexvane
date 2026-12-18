@@ -258,10 +258,13 @@ final class CurrentRecheckTests: XCTestCase {
             var second = questionRow(question, revision: 1)
             payload["stem"] = "Second stem"
             second["payload"] = payload
-            try writeSealed([first, second], dataset.appendingPathComponent("rows.jsonl"))
+            try writeSealed([first, questionRow(question, revision: 2), second], dataset.appendingPathComponent("rows.jsonl"))
             try Data().write(to: reviews.appendingPathComponent("reviews-disambiguated.jsonl"))
         }
         defer { teardown(fixture) }
+        XCTAssertThrowsError(try QualityInventory.loadRecords(at: [fixture.dataset])) {
+            XCTAssertEqual(($0 as? QualityFailure)?.reason, "conflicting_current_revision:question|\(question)")
+        }
         XCTAssertNotEqual(run("current-recheck", fixture), 0)
     }
 
