@@ -206,5 +206,53 @@
     "checked_on": "2026-10-04",
     "url": "https://europepmc.org/article/PMC/PMC6410796",
     "use_and_limits": "提供在記憶模型與成本假設下最佳化的研究方向；不把理論最適性套到本產品未校準的規則上。"
+  },
+  {
+    "id": "S27",
+    "title": "ECDICT",
+    "publisher": "skywind3000",
+    "checked_on": "2026-12-18",
+    "url": "https://github.com/skywind3000/ECDICT",
+    "use_and_limits": "候選來源評估。倉庫採 MIT 授權；惟詞形／簡中譯文為混合來源，缺乏逐欄權利證明，暫不直接打包。"
+  },
+  {
+    "id": "S28",
+    "title": "English Wiktionary",
+    "publisher": "Wikimedia",
+    "checked_on": "2026-12-18",
+    "url": "https://en.wiktionary.org/wiki/Wiktionary:Copyrights",
+    "use_and_limits": "候選來源評估。正文通常採 CC BY-SA 4.0／GFDL，須逐條目核查署名與相同方式分享要求；音檔授權另行核查，暫不混入自有詞庫。"
+  },
+  {
+    "id": "S29",
+    "title": "國教院樂詞網",
+    "publisher": "國家教育研究院",
+    "checked_on": "2026-12-18",
+    "url": "https://terms.naer.edu.tw/download/3/",
+    "use_and_limits": "只供領域術語對照。資料開放宣告（https://terms.naer.edu.tw/mysite/about/2/）須署名，並排除第三方特別聲明；第三方資料不在此開放授權範圍內，須另行核查。"
+  },
+  {
+    "id": "S30",
+    "title": "SCOWL / ESDB 英語拼字詞表",
+    "publisher": "Kevin Atkinson",
+    "checked_on": "2026-12-18",
+    "url": "https://wordlist.aspell.net/hunspell-readme/",
+    "use_and_limits": "美式 hunspell-en_US-2026.02.25.zip（SHA-256 ac8e73310e951d88c52c2cf2ba54ceaca34f8486a81630ac8a75dc5f931179f9）。保留版權與許可聲明。試查 pilot-230 的 200 個單字，按原形或一層詞綴規則對上 199 個；連字詞 well-known 須另核。只供拼法校對，不能據此判定錯字、釋義或官方涵蓋率。"
+  },
+  {
+    "id": "S31",
+    "title": "Effects of retrieval formats on second language vocabulary learning",
+    "publisher": "Tatsuya Nakata, 2016, IRAL",
+    "checked_on": "2026-12-18",
+    "url": "https://doi.org/10.1515/iral-2015-0022",
+    "use_and_limits": "64 位英語大學生學斯瓦希里語：拼寫產出型回想較有利，無拼寫要求的辨認練習亦具效率。未證對台灣高中生有直接優勢，只作混合題型之參考。"
+  },
+  {
+    "id": "S32",
+    "title": "Optimizing multiple-choice questions for retrieval practice: Delayed display of answer alternatives enhances vocabulary learning",
+    "publisher": "van den Broek et al., 2023, Journal of Educational Psychology",
+    "checked_on": "2026-12-18",
+    "url": "https://doi.org/10.1037/edu0000810",
+    "use_and_limits": "先呈現詞彙、約 4 秒後才顯示三個翻譯選項；4 個實驗中 3 個在數天後延遲測驗顯著提升保留。未證 4 秒為最佳延遲，亦不保證台灣四選一情境效果；對應延遲選擇題設計，仍須本產品驗證。"
   }
 ]

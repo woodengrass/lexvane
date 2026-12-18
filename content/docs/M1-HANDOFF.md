@@ -1,6 +1,6 @@
 # M1 handoff: private pilot, human review pending
 
-Private pilot. Unpublished. Nothing below is approved for release.
+Historical private pilot. Nothing below is approved for release. Under [plan 1.9](../../planning/v1/docs/05-content-pipeline.md), review the word entries and senses needed for cards and bilingual choices. The sentence-question backlog below is deferred.
 
 ## Start here: your recheck packet
 

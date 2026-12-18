@@ -1,0 +1,544 @@
+import XCTest
+import SQLite3
+@testable import Lexvane
+
+final class SessionTests: XCTestCase {
+    private let words = StudyWord.previewWords
+    private var now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
+    override func tearDownWithError() throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func session(delay: Int = 4, url: URL? = nil) throws -> StudySession {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return try StudySession(catalog: Catalog(words: words, version: "test"), url: url ?? self.url,
+                                policy: PracticePolicy(choiceCount: 4, choiceDelaySeconds: delay),
+                                calendar: calendar, now: { self.now })
+    }
+
+    private func show(_ session: StudySession, extra: Bool = false) throws -> Presentation {
+        try session.prepareNext(extraPractice: extra)
+        try session.present(XCTUnwrap(session.current))
+        return try XCTUnwrap(session.presentation)
+    }
+
+    func testChangingAnAlreadyPlannedBudgetUsesTheNewLoadForUnstartedReviews() throws {
+        let other = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: other) }
+        let revised = try session()
+        let direct = try session(url: other)
+        let exam = StudyExam(id: UUID(), name: "考試", deadline: now.addingTimeInterval(3 * 86400),
+                             timeZoneID: "UTC", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        for study in [revised, direct] {
+            for word in words.prefix(9) { try study.open(word) }
+            try study.add(words)
+            try study.saveExam(exam)
+        }
+        try revised.setDailyMinutes(2)
+        now.addTimeInterval(2 * 86400)
+        try revised.prepareToday()
+        try direct.prepareToday()
+        XCTAssertNotEqual(revised.queue, direct.queue)
+        try revised.setDailyMinutes(15)
+        let replay = try session()
+        let adjusted = try show(replay)
+        let expected = try show(direct)
+        XCTAssertEqual(replay.queue, direct.queue)
+        XCTAssertEqual(replay.todayTarget, direct.todayTarget)
+        XCTAssertGreaterThan(try XCTUnwrap(expected.load), 0)
+        XCTAssertEqual(adjusted.load, expected.load)
+        XCTAssertEqual(adjusted.reason, expected.reason)
+        try replay.answer(adjusted.exercise.entry.id, for: adjusted.id)
+        XCTAssertEqual(try session().feedback?.evidence?.load, expected.load)
+    }
+
+    func testTodayBudgetReordersOnlyPendingWordsKeepingChoiceAndRetryGap() throws {
+        let study = try session()
+        try study.add(words)
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(false, for: card.id)
+        let choice = try show(study)
+        try study.setTodayMinutes(4)
+        try study.setDailyMinutes(20)
+        let resumed = try session()
+        XCTAssertEqual(resumed.dailyMinutes, 4)
+        XCTAssertEqual(resumed.todayCompleted, 1)
+        XCTAssertEqual(resumed.presentation?.id, choice.id)
+        XCTAssertEqual(resumed.presentation?.exercise, choice.exercise)
+        XCTAssertEqual(resumed.presentation?.load, choice.load)
+        XCTAssertEqual(resumed.queue.count, words.count + 1)
+        XCTAssertEqual(Set(resumed.queue), Set(words))
+        try resumed.answer(choice.exercise.entry.id, for: choice.id)
+        try resumed.next(choice.id)
+        var intervening = Set([choice.exercise.entry])
+        for _ in 0..<2 {
+            let shown = try show(resumed)
+            XCTAssertGreaterThan(try XCTUnwrap(shown.load), 0)
+            intervening.insert(shown.exercise.entry)
+            try resumed.reveal(true, for: shown.id)
+            try resumed.answer(shown.exercise.entry.id, for: shown.id)
+            try resumed.next(shown.id)
+        }
+        XCTAssertEqual(intervening.count, 3)
+        XCTAssertFalse(intervening.contains(card.exercise.entry))
+        XCTAssertTrue(resumed.isRetry)
+        XCTAssertEqual(try show(resumed).exercise, card.exercise)
+    }
+
+    func testResumingVisibleAnswersStartsANewExposureWithoutAwardingDelayedSuccess() throws {
+        let word = words[0]
+        for resumeCorrection in [false, true] {
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let original = try session(url: file)
+            try original.add([word])
+            try original.startActivity()
+            let card = try show(original)
+            try original.reveal(true, for: card.id)
+            if resumeCorrection {
+                try original.rate(true, for: card.id)
+                let choice = try show(original)
+                let wrong = try XCTUnwrap(choice.exercise.options.first { $0.id != word.id })
+                try original.answer(wrong.id, for: choice.id)
+            }
+            try original.stopActivity()
+            now.addTimeInterval(2 * 86400)
+            let resumed = try session(url: file)
+            let id = try XCTUnwrap(resumed.presentation).id
+            try resumed.startActivity()
+            XCTAssertEqual(resumed.memory.status(word.id, direction: .englishToChinese, at: now).lastExposure, now)
+            now.addTimeInterval(3)
+            if resumeCorrection { try resumed.next(id) } else { try resumed.rate(true, for: id) }
+            let next = try show(resumed)
+            try resumed.reveal(true, for: next.id)
+            try resumed.answer(word.id, for: next.id)
+            XCTAssertEqual(resumed.feedback?.correct, true)
+            let replay = try session(url: file)
+            let status = replay.memory.status(word.id, direction: next.exercise.direction, at: now)
+            XCTAssertEqual(status.delayedSuccesses, 0)
+        }
+    }
+
+    func testFeedbackReadTomorrowKeepsCompletionOnSubmissionDay() throws {
+        let original = try session()
+        try original.add(words)
+        let card = try show(original)
+        try original.reveal(true, for: card.id)
+        try original.rate(true, for: card.id)
+        let question = try show(original)
+        try original.answer(question.exercise.entry.id, for: question.id)
+        let submitted = original.plan.day(containing: now)
+        now.addTimeInterval(86400)
+        let resumed = try session()
+        try resumed.startActivity()
+        now.addTimeInterval(8)
+        try resumed.next(question.id)
+        let replay = try session()
+        XCTAssertEqual(replay.todayCompleted, 0)
+        XCTAssertEqual(replay.completed[submitted], 2)
+        XCTAssertEqual(replay.spentSeconds, 8)
+    }
+
+    func testYesterdayExtraActivityCannotSpendTodaysRegularMinute() throws {
+        let original = try session()
+        try original.add(words)
+        try original.setDailyMinutes(1)
+        try original.startActivity()
+        let card = try show(original)
+        now.addTimeInterval(60)
+        try original.reveal(true, for: card.id)
+        try original.rate(true, for: card.id)
+        let extra = try show(original, extra: true)
+        try original.stopActivity()
+        now.addTimeInterval(86400)
+        let resumed = try session()
+        try resumed.startActivity()
+        now.addTimeInterval(60)
+        XCTAssertEqual(resumed.spentSeconds, 0)
+        try resumed.answer(extra.exercise.entry.id, for: extra.id)
+        try resumed.next(extra.id)
+        let replay = try session()
+        XCTAssertEqual(replay.spentSeconds, 0)
+        XCTAssertEqual(replay.todayExtraCompleted, 1)
+        XCTAssertEqual(replay.extraElapsed[replay.plan.day(containing: now)], 60)
+        XCTAssertEqual(replay.completed[replay.plan.day(containing: now), default: 0], 0)
+        try replay.prepareNext()
+        XCTAssertNotNil(replay.current)
+    }
+
+    private func lookupBeforeChoice() throws -> StudySession {
+        let study = try session()
+        try study.add(Array(words.prefix(2)))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        for word in words[1...4] {
+            try study.open(word)
+            now.addTimeInterval(1)
+        }
+        return study
+    }
+
+    func testExpiredInterveningLookupsPreserveIndependentAnswerAndDueDate() throws {
+        let study = try lookupBeforeChoice()
+        now.addTimeInterval(605)
+        let question = try show(study)
+        let word = words[1]
+        XCTAssertEqual(question.exercise.entry, word)
+        try study.answer(word.id, for: question.id)
+        let direction = question.exercise.direction
+        let before = study.memory.status(word.id, direction: direction, at: now)
+        XCTAssertEqual(before.lastReview, now)
+        XCTAssertNotNil(before.due)
+        try expireLookups()
+        let replay = try session()
+        XCTAssertTrue(replay.recent.isEmpty)
+        let after = replay.memory.status(word.id, direction: direction, at: now)
+        XCTAssertEqual(after.lastReview, before.lastReview)
+        XCTAssertEqual(after.due, before.due)
+    }
+
+    func testRepeatLookupInsidePromptWindowStillRestartsTheExposureClock() throws {
+        let study = try lookupBeforeChoice()
+        let word = words[1]
+        now.addTimeInterval(41)
+        try study.open(word)
+        XCTAssertEqual(study.memory.status(word.id, direction: .chineseToEnglish, at: now).lastExposure, now)
+        let resumed = try session()
+        XCTAssertEqual(resumed.memory.status(word.id, direction: .chineseToEnglish, at: now).lastExposure, now)
+        now.addTimeInterval(564)
+        let question = try show(resumed)
+        XCTAssertEqual(question.exercise.entry, word)
+        try resumed.answer(word.id, for: question.id)
+        let replay = try session()
+        XCTAssertEqual(replay.feedback?.correct, true)
+        XCTAssertNil(replay.memory.status(word.id, direction: question.exercise.direction, at: now).lastReview)
+    }
+
+    func testComparisonUsesFinishedCorrectionTimeWithTheSamePreAnswerPace() throws {
+        func comparison(correction: Double) throws -> Double {
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let study = try session(url: file)
+            try study.add(Array(words.prefix(6)))
+            for _ in 0..<7 {
+                try practiceForComparison(study, correction: correction)
+                now.addTimeInterval(86400)
+            }
+            let comparison = study.memory.snapshot.retention
+            XCTAssertEqual(comparison, try session(url: file).memory.snapshot.retention)
+            XCTAssertEqual(comparison.fixed.seconds, comparison.dynamic.seconds)
+            return comparison.fixed.seconds
+        }
+        let slow = try comparison(correction: 14)
+        let fast = try comparison(correction: 2)
+        XCTAssertGreaterThan(slow, fast)
+    }
+
+    private func practiceForComparison(_ study: StudySession, correction: Double) throws {
+        try study.startActivity()
+        for _ in study.enrolledWords {
+            let shown = try show(study)
+            now.addTimeInterval(3)
+            try study.reveal(true, for: shown.id)
+            if shown.exercise.mode == .card {
+                now.addTimeInterval(correction)
+                try study.rate(true, for: shown.id)
+            } else {
+                let wrong = try XCTUnwrap(shown.exercise.options.first { $0.id != shown.exercise.entry.id })
+                try study.answer(wrong.id, for: shown.id)
+                now.addTimeInterval(correction)
+                try study.next(shown.id)
+            }
+        }
+        try study.stopActivity()
+    }
+
+    func testChangedBudgetOrScopeCancelsOnlyTodaysComparisonOnReplay() throws {
+        func days(after change: (StudySession) throws -> Void) throws -> Int {
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let study = try session(url: file)
+            try study.add(Array(words.prefix(6)))
+            for day in 0..<4 {
+                try practiceForComparison(study, correction: 2)
+                if day == 1 { try change(study) }
+                now.addTimeInterval(86400)
+            }
+            let days = study.memory.snapshot.retention.days
+            XCTAssertEqual(try session(url: file).memory.snapshot.retention.days, days)
+            return days
+        }
+        XCTAssertEqual(try days { _ in }, 1)
+        XCTAssertEqual(try days { study in
+            try study.setTodayMinutes(15)
+            try study.setDailyMinutes(10)
+        }, 1)
+        XCTAssertEqual(try days { try $0.setTodayMinutes(5) }, 0)
+        XCTAssertEqual(try days { try $0.add([words[6]]) }, 0)
+        XCTAssertEqual(try days { study in
+            try study.saveExam(StudyExam(id: UUID(), name: "考試", deadline: now.addingTimeInterval(7 * 86400),
+                                         timeZoneID: "UTC", items: [ExamItem(term: "unlisted", wordID: nil)]))
+        }, 0)
+    }
+
+    func testLongerDelayedChoicesReduceTheDailyPlanBeforePractice() throws {
+        let otherURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: otherURL) }
+        let short = try session(delay: 1)
+        let long = try session(delay: 30, url: otherURL)
+        for session in [short, long] {
+            try session.add(words)
+            try session.setDailyMinutes(2)
+            try session.prepareToday()
+        }
+        XCTAssertLessThan(long.todayTarget, short.todayTarget)
+        XCTAssertEqual(try session(delay: 1, url: otherURL).todayTarget, long.todayTarget)
+    }
+
+    func testAnIndividualsRecordedPaceChangesTomorrowsTargetOnly() throws {
+        let otherURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: otherURL) }
+        let fast = try session()
+        let slow = try session(url: otherURL)
+        let cardOnly = try XCTUnwrap(words.first { $0.word == "look after" })
+        for (student, seconds) in [(fast, 1.0), (slow, 15.0)] {
+            try student.add([cardOnly])
+            try student.startActivity()
+            let target = student.todayTarget
+            for _ in 0..<20 {
+                let card = try show(student)
+                now.addTimeInterval(seconds)
+                try student.reveal(true, for: card.id)
+                now.addTimeInterval(seconds)
+                try student.rate(true, for: card.id)
+            }
+            try student.stopActivity()
+            XCTAssertEqual(student.todayTarget, target)
+        }
+        XCTAssertEqual(fast.todayTarget, slow.todayTarget)
+        now.addTimeInterval(86400)
+        let a = try session()
+        let b = try session(url: otherURL)
+        try a.prepareToday()
+        try b.prepareToday()
+        XCTAssertGreaterThan(a.todayTarget, b.todayTarget)
+    }
+
+    func testDelayedChoiceMustFitRemainingBudgetEvenWhenCountIsBelowTarget() throws {
+        let session = try session(delay: 30)
+        try session.add(words)
+        try session.setDailyMinutes(2)
+        try session.startActivity()
+        let card = try show(session)
+        now.addTimeInterval(30)
+        try session.reveal(true, for: card.id)
+        now.addTimeInterval(20)
+        try session.rate(true, for: card.id)
+        let choice = try show(session)
+        now.addTimeInterval(50)
+        try session.answer(choice.exercise.entry.id, for: choice.id)
+        try session.next(choice.id)
+        XCTAssertEqual(session.spentSeconds, 100)
+        XCTAssertLessThan(session.todayCompleted, session.todayTarget)
+        try session.prepareNext()
+        XCTAssertNil(session.current)
+        let extra = try show(session, extra: true)
+        XCTAssertEqual(extra.exercise.mode, .delayed)
+        XCTAssertEqual(extra.delaySeconds, 30)
+        XCTAssertEqual(extra.extra, true)
+        try session.reveal(true, for: extra.id)
+        try session.answer(extra.exercise.entry.id, for: extra.id)
+        try session.next(extra.id)
+        XCTAssertEqual(session.todayCompleted, 3)
+        XCTAssertEqual(session.todayExtraCompleted, 1)
+        XCTAssertEqual(try self.session().todayExtraCompleted, 1)
+    }
+
+    func testTodayOverrideResetsAtFourWithoutReplacingOrGradingTheOpenQuestion() throws {
+        now = try Date("2027-01-15T03:59:56Z", strategy: .iso8601)
+        let original = try session()
+        try original.add(words)
+        try original.setTodayMinutes(2)
+        let target = original.todayTarget
+        try original.setDailyMinutes(7)
+        let card = try show(original)
+        try original.reveal(true, for: card.id)
+        try original.rate(true, for: card.id)
+        let question = try show(original)
+        let resumed = try session()
+        XCTAssertEqual(resumed.dailyMinutes, 2)
+        XCTAssertEqual(resumed.todayTarget, target)
+        now.addTimeInterval(5)
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.presentation?.id, question.id)
+        XCTAssertNil(resumed.todayMinutes)
+        XCTAssertEqual(resumed.dailyMinutes, 7)
+        XCTAssertGreaterThan(resumed.todayTarget, target)
+        try resumed.answer(question.exercise.entry.id, for: question.id)
+        try resumed.next(question.id)
+        let replay = try session()
+        XCTAssertEqual(replay.todayCompleted, 1)
+        XCTAssertEqual(replay.answers.map(\.correct), [true])
+        let status = replay.memory.status(question.exercise.entry.id, direction: question.exercise.direction, at: now)
+        XCTAssertNil(status.lastReview)
+        XCTAssertEqual(status.lastExposure, now)
+    }
+
+    func testTodayOnlyAdjustmentKeepsTheNormalBudgetObservationWindow() throws {
+        let original = try session()
+        try original.add(words)
+        try original.prepareToday()
+        now.addTimeInterval(14 * 86400)
+        try original.prepareToday()
+        XCTAssertTrue(original.recentUsage.remind)
+        try original.setTodayMinutes(5)
+        XCTAssertEqual(try session().recentDailySeconds, 0)
+        now.addTimeInterval(86400)
+        try original.prepareToday()
+        XCTAssertTrue(try session().recentUsage.remind)
+        try original.setDailyMinutes(5)
+        XCTAssertNil(try session().recentDailySeconds)
+    }
+
+    func testReviewRetainsTheFullScopeAtPresentationAcrossExamEdits() throws {
+        let study = try session()
+        try study.add(Array(words.prefix(4)))
+        func exam(_ terms: [String], days: Int) -> StudyExam {
+            StudyExam(id: UUID(), name: "段考", deadline: now.addingTimeInterval(Double(days) * 86400),
+                      timeZoneID: "Asia/Taipei", items: terms.map { ExamItem(term: $0, wordID: nil) })
+        }
+        let first = exam(["unlisted", "another"], days: 1)
+        try study.saveExam(first)
+        try study.saveExam(exam(["UNLISTED"], days: 2))
+        try study.saveExam(exam(["expired"], days: -1))
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        let question = try show(study)
+        try study.removeExam(first.id)
+        try study.add([words[4], words[5]])
+        try study.answer(question.exercise.entry.id, for: question.id)
+        let replay = try session()
+        XCTAssertEqual(replay.answers.first?.evidence?.scopeCount, 6)
+    }
+
+    func testSavedPhasesTrainOnceIncludingLastSliceAndExcludeBackground() throws {
+        let original = try session()
+        try original.add(words)
+        try original.startActivity()
+        let target = original.todayTarget
+        let card = try show(original)
+        let prediction = try XCTUnwrap(card.duration)
+        XCTAssertNotNil(card.snapshot)
+        now.addTimeInterval(2)
+        try original.reveal(true, for: card.id)
+        now.addTimeInterval(3)
+        try original.cardPhase(.example, for: card.id)
+        now.addTimeInterval(4)
+        try original.stopActivity()
+        now.addTimeInterval(600)
+        let resumed = try session()
+        XCTAssertEqual(resumed.phase, .example)
+        XCTAssertEqual(resumed.slices.map(\.phase), [.recall, .reading, .example])
+        XCTAssertEqual(resumed.slices.map(\.seconds), [2, 3, 4])
+        try resumed.startActivity()
+        now.addTimeInterval(1)
+        try resumed.rate(true, for: card.id)
+        XCTAssertEqual(resumed.durations.errors.bias, prediction.seconds - 10, accuracy: 0.001)
+        XCTAssertTrue(resumed.answers.isEmpty)
+        let choice = try show(resumed)
+        now.addTimeInterval(6)
+        try resumed.answer(choice.exercise.entry.id, for: choice.id)
+        now.addTimeInterval(0.5)
+        try resumed.next(choice.id)
+        let delayed = try show(resumed)
+        now.addTimeInterval(1.5)
+        try resumed.stopActivity()
+        now.addTimeInterval(90)
+        let waiting = try session()
+        XCTAssertEqual(waiting.waitedSeconds, 1.5)
+        try waiting.startActivity()
+        now.addTimeInterval(0.5)
+        try waiting.reveal(true, for: delayed.id)
+        now.addTimeInterval(7)
+        try waiting.answer(XCTUnwrap(delayed.exercise.options.first { $0 != delayed.exercise.entry }).id,
+                           for: delayed.id)
+        now.addTimeInterval(5)
+        try waiting.stopActivity()
+        XCTAssertEqual(waiting.slices.map(\.phase), [.waiting, .waiting, .choosing, .correction])
+        XCTAssertEqual(waiting.slices.map(\.seconds), [1.5, 0.5, 7, 5])
+        try waiting.next(delayed.id)
+        let replay = try session()
+        XCTAssertEqual(replay.waitedSeconds, 0)
+        XCTAssertEqual(replay.spentSeconds, 30.5)
+        XCTAssertEqual(replay.durations.errors.count, 3)
+        let sum = prediction.seconds + (try XCTUnwrap(choice.duration)).seconds + (try XCTUnwrap(delayed.duration)).seconds
+        XCTAssertEqual(replay.durations.errors.bias, (sum - 30.5) / 3, accuracy: 0.001)
+        XCTAssertEqual(replay.todayTarget, target)
+    }
+
+    func testLookupExpiryAndSuspensionCannotAddEvidenceDuringReplay() throws {
+        let original = try session()
+        try original.add(words)
+        let card = try show(original)
+        try original.reveal(true, for: card.id)
+        try original.rate(false, for: card.id)
+        let question = try show(original)
+        let word = question.exercise.entry
+        try original.open(word, at: now)
+        now.addTimeInterval(2)
+        try original.answer(word.id, for: question.id)
+        try original.next(question.id)
+        let delayed = try show(original)
+        let other = delayed.exercise
+        try original.reveal(false, for: delayed.id)
+        try original.answer(other.entry.id, for: delayed.id)
+        XCTAssertEqual(original.memory.status(other.entry.id, direction: other.direction, at: now).lastReview, now)
+        try original.pause(delayed.id)
+        XCTAssertNil(original.memory.status(other.entry.id, direction: other.direction, at: now).lastReview)
+        try expireLookups()
+        let replay = try session()
+        XCTAssertTrue(replay.recent.isEmpty)
+        XCTAssertEqual(replay.answers.map(\.correct), [true, true])
+        for exercise in [card.exercise, question.exercise, other] {
+            let status = replay.memory.status(exercise.entry.id, direction: exercise.direction, at: now)
+            XCTAssertNil(status.lastReview)
+            XCTAssertNotNil(status.lastExposure)
+        }
+    }
+
+    private func expireLookups() throws {
+        try SQLiteFile(fileURL: url, schema: "").withDatabase { db in
+            try check(sqlite3_exec(db, "UPDATE events SET expires = 0 WHERE expires IS NOT NULL", nil, nil, nil),
+                      expected: SQLITE_OK, database: db)
+        }
+    }
+
+    func testMerelyReopeningDoesNotRenewAnUnansweredQuestion() throws {
+        let original = try session()
+        try original.add(words)
+        let card = try show(original)
+        try original.reveal(true, for: card.id)
+        try original.rate(true, for: card.id)
+        let question = try show(original)
+        now.addTimeInterval(71 * 3600)
+        let reopened = try session()
+        try reopened.prepareNext()
+        XCTAssertEqual(reopened.presentation?.id, question.id)
+        now.addTimeInterval(3601)
+        let resumed = try session()
+        try resumed.prepareNext()
+        XCTAssertNil(resumed.presentation)
+        try resumed.answer(question.exercise.entry.id, for: question.id)
+        XCTAssertTrue(resumed.answers.isEmpty)
+        XCTAssertEqual(resumed.todayCompleted, 0)
+        XCTAssertNotNil(resumed.current)
+    }
+}

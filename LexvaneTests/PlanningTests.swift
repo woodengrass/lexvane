@@ -1,0 +1,177 @@
+import XCTest
+@testable import Lexvane
+
+final class PlanningTests: XCTestCase {
+    private let planner = LearningPlanner()
+    private let words = Array(StudyWord.previewWords.prefix(6))
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)
+
+    private func exam(_ indices: [Int], days: Int) -> StudyExam {
+        StudyExam(id: UUID(), name: "期末", deadline: now.addingTimeInterval(Double(days) * 86400),
+                  timeZoneID: "Asia/Taipei", items: indices.map { ExamItem(term: words[$0].word, wordID: words[$0].id) })
+    }
+
+    private func question(_ memory: MemoryModel, step: Int = 0, diagnostic: Bool = false,
+                          paused: Set<Exercise.QuestionID> = []) -> Exercise {
+        planner.exercise(entry: words[step], catalog: Catalog(words: words, version: "test"), step: step,
+                         policy: policy, paused: paused, memory: memory, at: now, diagnostic: diagnostic)
+    }
+
+    func testColdStartKeepsEnrollmentAndInitialMix() {
+        let memory = MemoryModel()
+        let order = planner.order(words: words.reversed(), memory: memory, exams: [], diagnostics: [],
+                                  seen: [:], at: now, budget: 20, costs: [words[0].id: 1, words[5].id: 12])
+        XCTAssertEqual(order, words.reversed().map(\.id))
+        XCTAssertEqual((0...2).map { question(memory, step: $0).mode }, [.card, .choice, .delayed])
+    }
+
+    func testSharedExamScopePrioritizesAffordableNearGapAndReleasesExpiredPressure() {
+        let near = exam([3, 4], days: 1)
+        let later = exam([1, 3], days: 10)
+        let costs = [words[3].id: 50.0, words[4].id: 9.0]
+        func order(_ exams: [StudyExam], _ budget: Double) -> [String] {
+            planner.order(words: words, memory: MemoryModel(), exams: exams, diagnostics: [],
+                          seen: [:], at: now, budget: budget, costs: costs)
+        }
+        let constrained = order([later, near], 10)
+        XCTAssertEqual(constrained.first, words[4].id)
+        XCTAssertEqual(constrained.sorted(), words.map(\.id).sorted())
+        XCTAssertEqual(constrained, order([near, later], 10))
+        XCTAssertEqual(order([exam([3], days: -1)], 60), words.map(\.id))
+        XCTAssertEqual(order([exam([3], days: 1)], 60).first, words[3].id)
+    }
+
+    func testOverdueFailuresShareEarlyBudgetWithNewExamCoverage() {
+        var memory = MemoryModel()
+        let old = now.addingTimeInterval(-7 * 86400)
+        for word in words.prefix(3) {
+            memory.review(word.id, direction: .chineseToEnglish, correct: false, at: old, day: old, eligible: true)
+        }
+        let costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 10.0) })
+        let plan = planner.decisions(words: words, memory: memory, exams: [exam([3, 4, 5], days: 1)],
+                                     diagnostics: [], seen: [:], at: now, budget: 20, costs: costs)
+        XCTAssertEqual(Set(plan.prefix(2).map(\.id)), [words[0].id, words[3].id])
+        XCTAssertTrue(plan.last?.reason.contains("延後") == true)
+        XCTAssertTrue(plan.first?.reason.contains("延後") == true)
+        let review = question(memory)
+        XCTAssertEqual(review.direction, .chineseToEnglish)
+        XCTAssertEqual(review.options.count, 4)
+        XCTAssertEqual(question(memory, paused: [review.questionID]).mode, .card)
+    }
+
+    func testDiagnosticChecksUntestedDirectionAfterExposureHasAged() {
+        var memory = MemoryModel()
+        let old = now.addingTimeInterval(-2 * 86400)
+        memory.review(words[0].id, direction: .englishToChinese, correct: true, at: old, day: old, eligible: true)
+        let check = question(memory, diagnostic: true)
+        XCTAssertEqual(check.direction, .chineseToEnglish)
+        XCTAssertEqual(check.options.count, 4)
+        memory.expose(words[0].id, at: now)
+        XCTAssertEqual(question(memory, diagnostic: true).mode, .card)
+    }
+
+    func testAffordableDiagnosisGetsOneShortSessionSlotAndSharesLongerBudgets() {
+        let scope = (0..<1000).map { i in
+            StudyWord(id: "\(i)", word: "word \(i)", aliases: [], partOfSpeech: "名詞",
+                      meaning: "詞 \(i)", example: "", translation: "")
+        }
+        let diagnostics = Set(scope.suffix(10).map(\.id))
+        var memory = MemoryModel()
+        for id in diagnostics { memory.expose(id, at: now) }
+        let costs = Dictionary(uniqueKeysWithValues: scope.map { ($0.id, 10.0) })
+        func order(_ budget: Double, day: Int = 1) -> [String] {
+            planner.order(words: scope, memory: memory, exams: [], diagnostics: diagnostics, seen: [:],
+                          at: now.addingTimeInterval(86400 * Double(day)), budget: budget, costs: costs)
+        }
+        let best = (1...89).compactMap { order(60, day: $0).firstIndex(where: diagnostics.contains) }.min()
+        XCTAssertLessThan(best ?? scope.count, 6)
+        XCTAssertEqual(order(60).prefix(6).filter(diagnostics.contains).count, 1)
+        XCTAssertEqual(order(300).prefix(30).filter(diagnostics.contains).count, 3)
+        let expensive = [scope[0].id: 55.0, scope[1].id: 70.0, scope[2].id: 12.0]
+        memory.expose(scope[1].id, at: now)
+        memory.expose(scope[2].id, at: now)
+        let tight = planner.order(words: Array(scope.prefix(3)), memory: memory, exams: [],
+                                  diagnostics: [scope[1].id, scope[2].id], seen: [scope[1].id: 10],
+                                  at: now.addingTimeInterval(86400), budget: 60, costs: expensive)
+        XCTAssertEqual(tight.first, scope[2].id)
+    }
+
+    func testPersistentFailureGetsRemediationAndACrossDayCheckOfTheOtherDirection() {
+        let catalog = Catalog(words: words, version: "test")
+        let id = words[0].id
+        var memory = MemoryModel()
+        memory.review(id, direction: .englishToChinese, correct: false, at: now, day: now, eligible: true)
+        var directions: [Exercise.Direction] = []
+        for day in 1...30 {
+            let date = now.addingTimeInterval(Double(day) * 86400)
+            let exercise = planner.exercise(entry: words[0], catalog: catalog, step: day, policy: policy, paused: [],
+                                            memory: memory, at: date, diagnostic: false)
+            guard exercise.mode != .card else { continue }
+            directions.append(exercise.direction)
+            memory.review(id, direction: exercise.direction, correct: exercise.direction == .chineseToEnglish,
+                          at: date, day: date, eligible: true)
+        }
+        XCTAssertEqual(directions.first, .englishToChinese)
+        XCTAssertGreaterThan(directions.filter { $0 == .englishToChinese }.count, 15)
+        XCTAssertGreaterThan(directions.filter { $0 == .chineseToEnglish }.count, 0)
+    }
+
+    func testCandidateUsesActualReviewLoadBeforeAdoptionWhileDefaultKeepsFixedOrder() throws {
+        let id = words[0].id
+        var memory = MemoryModel()
+        for word in words { memory.expose(word.id, at: now) }
+        for day in 1...4 {
+            let date = now.addingTimeInterval(Double(day) * 86400)
+            memory.review(id, direction: day.isMultiple(of: 2) ? .chineseToEnglish : .englishToChinese,
+                          correct: true, at: date, day: date, eligible: true)
+        }
+        let last = now.addingTimeInterval(4 * 86400)
+        let due = try XCTUnwrap(memory.status(id, direction: .englishToChinese, at: last).due)
+        let costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 10.0) })
+        func plan(_ engine: LearningPlanner, _ model: MemoryModel) -> [LearningPlanner.Decision] {
+            engine.decisions(words: words, memory: model, exams: [], diagnostics: [], seen: [:],
+                             at: due.addingTimeInterval(60), budget: 10, costs: costs)
+        }
+        var fixed = planner
+        fixed.fixedTarget = true
+        var candidate = planner
+        candidate.candidateTarget = true
+        let baseline = plan(fixed, memory)
+        XCTAssertEqual(baseline.first?.id, id)
+        XCTAssertEqual(plan(planner, memory).map(\.id), baseline.map(\.id))
+        let proposal = plan(candidate, memory)
+        XCTAssertEqual(proposal.last?.id, id)
+        XCTAssertEqual(Set(proposal.map(\.load)), [11])
+        XCTAssertEqual(Set(plan(candidate, MemoryModel()).map(\.load)), [0])
+    }
+
+    func testTomorrowLoadReducesNewAdmissionsWithoutStarvingThem() {
+        let catalog = StudyWord.previewWords
+        let costs = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, 10.0) })
+        let new = Set(catalog[4..<8].map(\.id))
+        func admissions(_ recent: ArraySlice<StudyWord>) -> Int {
+            var memory = MemoryModel()
+            let old = now.addingTimeInterval(-7 * 86400)
+            for word in catalog.prefix(4) { memory.expose(word.id, at: old) }
+            for word in recent { memory.expose(word.id, at: now) }
+            let order = planner.order(words: Array(catalog.prefix(8)) + recent, memory: memory, exams: [],
+                                      diagnostics: [], seen: [:], at: now, budget: 40, costs: costs)
+            return order.prefix(4).filter(new.contains).count
+        }
+        let busy = admissions(catalog.suffix(4))
+        XCTAssertGreaterThan(busy, 0)
+        XCTAssertLessThan(busy, admissions(catalog.prefix(0)))
+    }
+
+    func testAnotherSenseBlocksItsSynonymEvenWhenCatalogVersionIsReused() {
+        let ambiguous = StudyWord(id: "other", word: words[1].word, aliases: [], partOfSpeech: "動詞",
+                                  meaning: words[2].meaning, example: "", translation: "")
+        func mode(_ entries: [StudyWord]) -> Exercise.Mode {
+            planner.exercise(entry: words[1], catalog: Catalog(words: entries, version: "same"), step: 1,
+                             policy: policy, paused: [], memory: MemoryModel(), at: now, diagnostic: false).mode
+        }
+        XCTAssertEqual(mode(Array(words.prefix(5))), .choice)
+        XCTAssertEqual(mode(Array(words.prefix(4)) + [ambiguous]), .card)
+    }
+}

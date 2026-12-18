@@ -1,0 +1,265 @@
+import Foundation
+
+// FSRS-6, fsrs-rs v6.6.2 (BSD-3-Clause), src/{model,inference,simulation}.rs
+// https://github.com/open-spaced-repetition/fsrs-rs/tree/6088949b99d44f46f5328fd7289d209b9a842b68
+struct FSRS6: Sendable {
+    enum Grade: Int { case again = 1, hard, good, easy }
+    struct State: Sendable {
+        let stability: Double
+        let difficulty: Double
+    }
+
+    static let baseline = FSRS6([
+        0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666,
+        0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542
+    ])
+    let weights: [Double]
+    private let decay: Double
+    private let factor: Double
+
+    private init(_ weights: [Double]) {
+        self.weights = weights
+        decay = -weights[20]
+        factor = expm1(log(0.9) / decay)
+    }
+
+    // Binary grading identifies initial stability for Again and Good, and
+    // subsequent recall/lapse growth. Keep the other weights at their priors.
+    static let models: [FSRS6] = [1.0, 0.96, 1.04].flatMap { initial in
+        [0.0, -0.035, 0.035, -0.18, 0.18].map { growth in
+            var w = baseline.weights
+            w[0] *= initial
+            w[2] *= initial
+            w[8] += growth
+            w[11] *= exp(growth)
+            return FSRS6(w)
+        }
+    }
+
+    func probability(stability: Double, days: Double) -> Double? {
+        guard stability.isFinite, stability > 0, days.isFinite, days >= 0 else { return nil }
+        return pow(1 + days / stability * factor, decay)
+    }
+
+    func interval(stability: Double, target: Double) -> Double? {
+        guard stability.isFinite, stability > 0, target > 0, target < 1 else { return nil }
+        let result = stability * expm1(log(target) / decay) / factor
+        return result.isFinite ? result : nil
+    }
+
+    func step(_ previous: State?, grade: Grade, days: Double) -> State? {
+        guard days.isFinite, days >= 0 else { return nil }
+        let w = weights
+        let rating = Double(grade.rawValue)
+        func initialDifficulty(_ g: Double) -> Double { w[4] - exp(w[5] * (g - 1)) + 1 }
+        guard let previous else {
+            return State(stability: w[grade.rawValue - 1], difficulty: min(10, max(1, initialDifficulty(rating))))
+        }
+        let s = previous.stability, d = previous.difficulty
+        guard (0.001...36500).contains(s), (1...10).contains(d),
+              let r = probability(stability: s, days: days) else { return nil }
+        let stability: Double
+        if days == 0 {
+            let scale = exp(w[17] * (rating - 3 + w[18])) * pow(s, -w[19])
+            stability = s * (grade == .again ? scale : max(1, scale))
+        } else if grade == .again {
+            let lapse = w[11] * pow(d, -w[12]) * (pow(s + 1, w[13]) - 1) * exp((1 - r) * w[14])
+            stability = min(lapse, s / exp(w[17] * w[18]))
+        } else {
+            let bonus = grade == .hard ? w[15] : (grade == .easy ? w[16] : 1)
+            let gain = exp(w[8]) * (11 - d) * pow(s, -w[9]) * expm1((1 - r) * w[10])
+            stability = s * (1 + gain * bonus)
+        }
+        let damped = d - (10 - d) * w[6] * (rating - 3) / 9
+        let difficulty = damped + w[7] * (initialDifficulty(4) - damped)
+        return State(stability: min(36500, max(0.001, stability)), difficulty: min(10, max(1, difficulty)))
+    }
+}
+
+struct MemoryStatus: Sendable {
+    let probability: Double?
+    let due: Date?
+    let delayedSuccesses: Int
+    let lastDelayedCorrect: Bool?
+    let lastReview: Date?
+    let label: String
+    let lastExposure: Date?
+}
+
+struct MemoryKey: Hashable, Sendable {
+    let id: String
+    let direction: Exercise.Direction
+}
+
+struct MemoryModel: Sendable {
+    private struct Record: Sendable {
+        var states: [FSRS6.State]
+        var at: Date
+        var day: Date
+        var due: Date
+        var attemptsToday = 0
+        var successes = 0
+        var delayedSuccesses = 0
+        var lastDelayedCorrect: Bool?
+        var longLag = false
+
+        func label(probability: Double?) -> String {
+            if successes == 0 || (probability ?? 1) < 0.8 { return "需要加強" }
+            if delayedSuccesses >= 3 && longLag { return "目前穩定" }
+            if successes >= 2 && delayedSuccesses > 0 { return "基礎已驗證" }
+            return "學習中（未驗證）"
+        }
+    }
+
+    private var records: [MemoryKey: Record] = [:]
+    private var exposures: [String: Date] = [:]
+    private var recent: [String] = []
+    private var fit = MemoryFit()
+    private var retention = DynamicRetention()
+    var simulation = false
+    var hasReviews: Bool { !records.isEmpty }
+
+    var snapshot: MemorySnapshot {
+        MemorySnapshot(parameters: FSRS6.models[fit.active].weights, fit: fit.summary, retention: retention.summary)
+    }
+
+    func snapshot(at date: Date) -> MemorySnapshot {
+        var current = self
+        current.fit.expire(at: date)
+        current.retention.expire(at: date)
+        return current.snapshot
+    }
+
+    func hasSpacing(_ id: String) -> Bool {
+        recent.count == 3 && !recent.contains(id)
+    }
+
+    mutating func beginComparison(_ plan: RetentionPlan, day: Date) {
+        guard !simulation else { return }
+        retention.begin(plan, day: day)
+    }
+
+    mutating func cancelComparison(on day: Date) {
+        guard !simulation else { return }
+        retention.cancel(on: day)
+    }
+
+    mutating func finishActivity(_ id: String, direction: Exercise.Direction, at: Date, day: Date, seconds: Double) {
+        guard !simulation else { return }
+        let key = MemoryKey(id: id, direction: direction)
+        let stability = records[key]?.states[fit.model(at: at)].stability ?? 1
+        retention.complete(key, at: at, day: day, seconds: seconds, stability: stability)
+    }
+
+    mutating func expose(_ id: String, at: Date) {
+        guard at.timeIntervalSinceReferenceDate.isFinite, at > (exposures[id] ?? .distantPast) else { return }
+        exposures[id] = at
+        recent.removeAll { $0 == id }
+        // An expired lookup may be restored from the answer snapshot after
+        // intervening events have already replayed.
+        let position = recent.firstIndex { exposures[$0]! > at } ?? recent.count
+        recent.insert(id, at: position)
+        if recent.count > 3 { recent.removeFirst() }
+    }
+
+    mutating func review(_ id: String, direction: Exercise.Direction, correct: Bool, at: Date,
+                         day: Date, eligible: Bool, seconds: Double? = nil, daysLeft: Int? = nil,
+                         budget: Double? = nil, presentedAt: Date? = nil, scopeCount: Int? = nil,
+                         spacedAtPresentation: Bool? = nil, load: Double? = nil) {
+        let exposure = exposures[id]
+        defer { expose(id, at: at) }
+        let shown = presentedAt ?? at
+        guard eligible, at.timeIntervalSinceReferenceDate.isFinite, day.timeIntervalSinceReferenceDate.isFinite,
+              day <= shown, shown <= at else { return }
+        let key = MemoryKey(id: id, direction: direction)
+        let prior = records[key]
+        let sameDay = prior?.day == day
+        let gap = exposure.map { shown.timeIntervalSince($0) }
+        let delayed = !sameDay && (gap ?? 0) >= 86400
+        if let gap, !delayed {
+            // A short-term retry needs both a real pause and three other senses.
+            guard gap >= 600, spacedAtPresentation ?? hasSpacing(id) else { return }
+        }
+        if let prior {
+            guard day >= prior.day, at > prior.at else { return }
+            if sameDay && (prior.successes > 0 || prior.attemptsToday >= 3) { return }
+        }
+
+        let grade: FSRS6.Grade = correct ? .good : .again
+        // The prediction precedes this answer. For the update, a lookup or the
+        // opposite direction shortens the demonstrated interval, never extends it.
+        let elapsed = prior.map { shown.timeIntervalSince($0.at) / 86400 } ?? 0
+        let days = delayed ? floor((gap ?? 0) / 86400) : 0
+        if !simulation { fit.expire(at: shown) }
+        let active = fit.model(at: shown)
+        let models = FSRS6.models
+        var states = prior?.states ?? []
+        var predictions: [Double] = []
+        for i in models.indices {
+            let old = prior?.states[i]
+            if let old, delayed && !simulation {
+                predictions.append(models[i].probability(stability: old.stability, days: elapsed)!)
+            }
+            if simulation && i != active && i != 0 && old != nil { continue }
+            let next = models[i].step(old, grade: grade, days: days)!
+            if old == nil { states.append(next) } else { states[i] = next }
+        }
+        var record = prior ?? Record(states: states, at: at, day: day, due: at)
+        record.states = states
+        record.at = at
+        record.day = day
+        record.attemptsToday = sameDay ? record.attemptsToday + 1 : 1
+        record.successes = correct ? record.successes + 1 : 0
+        if delayed { record.lastDelayedCorrect = correct }
+        if !correct {
+            record.longLag = false
+            record.delayedSuccesses = 0
+        } else if delayed {
+            record.longLag = record.longLag || days >= 7
+            record.delayedSuccesses += 1
+        }
+        // Keep existing due dates across policy changes. Only a new grade can
+        // reschedule this direction; sparse evidence cannot relax maintenance.
+        let stability = record.delayedSuccesses >= 2 ? states[active].stability
+            : min(states[active].stability, states[0].stability)
+        let prediction = prior.flatMap { models[active].probability(stability: $0.states[active].stability, days: elapsed) }
+        let target = retention.appliedTarget(at: shown, probability: prediction,
+                                             successes: min(prior?.delayedSuccesses ?? 0, record.delayedSuccesses),
+                                             daysLeft: daysLeft, load: load ?? 1)
+        let interval = target == 0.9 ? stability : models[active].interval(stability: stability, target: target)!
+        record.due = at.addingTimeInterval(interval * 86400)
+        records[key] = record
+        guard !simulation else { return }
+        if !predictions.isEmpty {
+            fit.observe(id: id, at: at, day: day, predictions: predictions, correct: correct)
+            if let candidate = fit.pendingDecision {
+                var change = ScheduleChange()
+                for existing in records.values {
+                    change.add(old: existing.states[active].stability, proposed: existing.states[candidate].stability)
+                }
+                fit.decide(change)
+            }
+        }
+        if delayed { retention.observe(key, day: day, correct: correct) }
+    }
+
+    func status(_ id: String, direction: Exercise.Direction, at: Date) -> MemoryStatus {
+        let record = records[MemoryKey(id: id, direction: direction)]
+        let active = fit.model(at: at)
+        let probability = record.flatMap {
+            FSRS6.models[active].probability(stability: $0.states[active].stability,
+                                            days: at.timeIntervalSince($0.at) / 86400)
+        }
+        let label = record?.label(probability: probability) ?? (exposures[id] == nil ? "未開始" : "學習中（未驗證）")
+        return MemoryStatus(probability: probability, due: record?.due, delayedSuccesses: record?.delayedSuccesses ?? 0,
+                            lastDelayedCorrect: record?.lastDelayedCorrect, lastReview: record?.at, label: label,
+                            lastExposure: exposures[id])
+    }
+
+    func target(_ id: String, direction: Exercise.Direction, at: Date, daysLeft: Int?, load: Double) -> Double {
+        guard retention.summary.reason == .adopted else { return 0.9 }
+        let status = status(id, direction: direction, at: at)
+        return retention.appliedTarget(at: at, probability: status.probability, successes: status.delayedSuccesses,
+                                       daysLeft: daysLeft, load: load)
+    }
+}

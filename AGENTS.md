@@ -1,0 +1,23 @@
+## Project Commands
+
+- 完整檢查：`make check`（自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）
+- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`
+- 設定開發者目錄：`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
+- 列出可用模擬器：`xcrun simctl list devices available`
+- 設定模擬器 UDID（可換可用 iPhone）：`export UDID=9435BA6D-674B-42F0-A060-AC1FB0A28B81`
+- 測試 App：`xcodebuild -scheme Lexvane -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/build test`
+- 啟動模擬器：`xcrun simctl boot "$UDID"`
+- 安裝 App：`xcrun simctl install "$UDID" .agent/build/Build/Products/Debug-iphonesimulator/Lexvane.app`
+- 啟動 App：`xcrun simctl launch "$UDID" app.lexvane`
+- 結束 App：`xcrun simctl terminate "$UDID" app.lexvane`
+- 關閉模擬器：`xcrun simctl shutdown "$UDID"`
+- 初次開啟：字典與範例詞即 ready
+- 測試 ContentKit：`xcrun swift test --package-path tools/ContentKit`
+- 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
+- 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
+- 執行固定種子等時對照：`.agent/learning-simulation`
+- 安裝回報服務開發工具：`npm --prefix services/reports ci --no-audit --no-fund`
+- 測試本機 Worker 與 D1：`make check-reports`（完整 `make check` 也會執行；首次使用先用 Node 24.22+ 安裝上列工具）
+- 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`
+- 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（同時初始化本機正式與 beta 兩個 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
+- 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）

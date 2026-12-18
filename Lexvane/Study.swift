@@ -1,0 +1,998 @@
+import Foundation
+import Observation
+import SQLite3
+
+enum CardDetail: Equatable {
+    case answerOnly, standard, usage(english: String, translation: String?)
+}
+
+struct StudyWord: Identifiable, Codable, Hashable {
+    let id: String
+    let word: String
+    let aliases: [String]
+    let partOfSpeech: String
+    let meaning: String
+    let example: String
+    let translation: String
+
+    enum FirstUsage: Codable, Hashable {
+        case example
+        case phrase(String, translation: String?)
+    }
+    var firstUsage: FirstUsage? = nil
+
+    fileprivate func usageDetail() -> CardDetail {
+        let english: String
+        let chinese: String?
+        switch firstUsage {
+        case .phrase(let phrase, let meaning):
+            english = phrase
+            chinese = meaning
+        case .example, nil:
+            english = example
+            chinese = translation
+        }
+        let text = english.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains(where: { $0.isASCII && $0.isLetter }),
+              text.caseInsensitiveCompare(word) != .orderedSame else { return .standard }
+        let note = chinese?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .usage(english: text, translation: note == "" ? nil : note)
+    }
+}
+
+struct PracticePolicy: Decodable {
+    let choiceCount: Int
+    let choiceDelaySeconds: Int
+    let retryGapWords: Int
+    let correctFeedbackMilliseconds: Int
+
+    init(choiceCount: Int, choiceDelaySeconds: Int, retryGapWords: Int? = nil, correctFeedbackMilliseconds: Int? = nil) {
+        self.choiceCount = choiceCount
+        self.choiceDelaySeconds = choiceDelaySeconds
+        self.retryGapWords = retryGapWords ?? 3
+        self.correctFeedbackMilliseconds = correctFeedbackMilliseconds ?? 550
+    }
+
+    private enum CodingKeys: CodingKey {
+        case choiceCount, choiceDelaySeconds, retryGapWords, correctFeedbackMilliseconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(choiceCount: values.decode(Int.self, forKey: .choiceCount),
+                      choiceDelaySeconds: values.decode(Int.self, forKey: .choiceDelaySeconds),
+                      retryGapWords: values.decodeIfPresent(Int.self, forKey: .retryGapWords),
+                      correctFeedbackMilliseconds: values.decodeIfPresent(Int.self, forKey: .correctFeedbackMilliseconds))
+    }
+
+    static func bundled() throws -> PracticePolicy {
+        struct Policy: Decodable {
+            struct Product: Decodable { let practice: PracticePolicy }
+            let product: Product
+        }
+        guard let url = Bundle.main.url(forResource: "policy-v1", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let practice = try decoder.decode(Policy.self, from: Data(contentsOf: url)).product.practice
+        guard (2...8).contains(practice.choiceCount), (1...30).contains(practice.choiceDelaySeconds),
+              practice.retryGapWords > 0, practice.correctFeedbackMilliseconds > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return practice
+    }
+}
+
+struct Catalog {
+    let words: [StudyWord]
+    let version: String
+
+    func search(_ text: String) -> [StudyWord] {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return words.filter { entry in
+            key.isEmpty || ([entry.word] + entry.aliases).contains { $0.lowercased().hasPrefix(key) }
+        }
+    }
+
+    struct Batch {
+        var newWords: [StudyWord] = []
+        var missing: [String] = []
+        var duplicates = 0
+    }
+
+    func preview(_ text: String, enrolled: Set<String>) -> Batch {
+        var result = Batch()
+        var seen = enrolled
+        var missing = Set<String>()
+        for line in text.split(whereSeparator: \.isNewline) {
+            let term = line.trimmingCharacters(in: .whitespaces)
+            if term.isEmpty { continue }
+            let key = term.lowercased()
+            if let entry = words.first(where: { ($0.aliases + [$0.word]).contains { $0.lowercased() == key } }) {
+                if seen.insert(entry.id).inserted {
+                    result.newWords.append(entry)
+                    continue
+                }
+            } else if missing.insert(key).inserted {
+                result.missing.append(term)
+                continue
+            }
+            result.duplicates += 1
+        }
+        return result
+    }
+}
+
+struct Presentation: Codable, Identifiable {
+    let id: UUID
+    let exercise: Exercise
+    let version: String
+    let date: Date
+    let delaySeconds: Int
+    var day: Date?
+    var duration: DurationEstimate?
+    var probability: Double?
+    var snapshot: MemorySnapshot?
+    var reason: String?
+    var extra: Bool?
+    var scopeCount: Int?
+    var daysLeft: Int?
+    var budget: Double?
+    var spacedAtPresentation: Bool?
+    var load: Double?
+}
+
+struct Reveal: Codable {
+    let date: Date
+    let manual: Bool
+}
+
+struct PracticeAnswer {
+    let exercise: Exercise
+    let version: String
+    let reveal: Reveal
+    let option: StudyWord
+    let choice: String
+    let date: Date
+    let evidence: ReviewEvidence?
+    var correct: Bool { option.id == exercise.entry.id }
+}
+
+struct ReviewEvidence: Codable {
+    let version: Int
+    let day: Date
+    let presentedAt: Date?
+    let scopeCount: Int?
+    let eligible: Bool
+    let lastExposure: Date?
+    let daysLeft: Int?
+    let budget: Double
+    var spacedAtPresentation: Bool?
+    var load: Double?
+}
+
+enum StudyEvent: Codable {
+    case opened(String, Date)
+    case added([String], day: Date? = nil, target: Int? = nil)
+    // Decode the demo-1 case names without reading the retired sentence payloads.
+    case presented, selected, answered, paused, next, restart
+    case shown(Presentation)
+    case resumedAnswer(UUID, Date)
+    case revealed(UUID, Reveal)
+    case draft(UUID, String, Date)
+    case recognized(UUID, optionID: String, choice: String, Date, evidence: ReviewEvidence? = nil)
+    case rated(UUID, familiar: Bool, gap: Int?, Date, day: Date? = nil)
+    case suspended(UUID, Date)
+    case advanced(UUID, Date, day: Date? = nil)
+    case expired(UUID, Date)
+    case newRound
+    case planned(day: Date, order: [String]?, target: Int? = nil, reasons: [String: String]? = nil,
+                 load: Double? = nil, comparison: RetentionPlan? = nil, keepProgress: Bool? = nil)
+    case cancelComparison(Date)
+    case budget(minutes: Int, day: Date? = nil, target: Int? = nil)
+    case todayBudget(minutes: Int?, day: Date, target: Int?)
+    case activity(day: Date, seconds: TimeInterval, extra: Bool? = nil)
+    case phase(UUID, StudyPhase, Date)
+    case slice(TimeSlice)
+    case exam(StudyExam)
+    case removeExam(UUID)
+    case insight(InsightEvent)
+}
+
+@Observable final class StudySession {
+    let catalog: Catalog
+    private let file: SQLiteFile
+    private let entries: [String: StudyWord]
+    private(set) var enrolled: Set<String> = []
+    private(set) var queue: [StudyWord] = []
+    private(set) var enrolledWords: [StudyWord] = []
+    private var retries: [String: Exercise.Direction] = [:]
+    private var priority: [String: Exercise.Direction] = [:]
+    private var nextPriority: [String: Exercise.Direction] = [:]
+    private(set) var recent: [StudyWord] = []
+    private(set) var answers: [PracticeAnswer] = []
+    private(set) var index = 0
+    private(set) var feedback: PracticeAnswer?
+    private(set) var selection: String?
+    private(set) var paused: Set<Exercise.QuestionID> = []
+    private var lastOpened: [String: Date] = [:]
+    let policy: PracticePolicy
+    let plan: DailyPlan
+    let now: () -> Date
+    let planner = LearningPlanner()
+    var memory = MemoryModel()
+    var durations = DurationModel()
+    var exams: [StudyExam] = []
+    private var activeExams: (from: Date, until: Date, deadlines: [String: Date], missing: Int)?
+    var insights = StudyInsights()
+    private var plannedDay: Date?
+    private var comparisonDay: Date?
+    private var needsPlan = false
+    private var reasons: [String: String] = [:]
+    private var reviewLoad: Double?
+    private var activityStart: Date?
+    private(set) var elapsed: [Date: TimeInterval] = [:]
+    private(set) var extraElapsed: [Date: TimeInterval] = [:]
+    private(set) var completed: [Date: Int] = [:]
+    private var extraCompleted: [Date: Int] = [:]
+    private var extraDay: Date?
+    private var nextExtra = false
+    private var recentWords: [String] = []
+    private var stoppedForToday = false
+    private(set) var normalMinutes = 15
+    private var override: (day: Date, minutes: Int)?
+    private var target: (day: Date, count: Int)?
+    private var today: Date { plan.day(containing: now()) }
+    var todayMinutes: Int? { override?.day == today ? override?.minutes : nil }
+    var dailyMinutes: Int { todayMinutes ?? normalMinutes }
+    private(set) var phase: StudyPhase?
+    private var lastInteraction: Date?
+    private(set) var slices: [TimeSlice] = []
+    var waitedSeconds: Double { slices.reduce(0) { $0 + ($1.phase == .waiting ? $1.seconds : 0) } }
+
+    private func activeSeconds(on day: Date, until end: Date) -> TimeInterval {
+        guard let activityStart else { return 0 }
+        // Without another interaction, only the first minute is evidence of activity.
+        let activeEnd = min(end, activityStart.addingTimeInterval(60))
+        return max(0, activeEnd.timeIntervalSince(max(day, activityStart)))
+    }
+
+    private var practicingExtra: Bool { presentation?.extra ?? nextExtra }
+
+    private func addSeconds(_ seconds: Double, on day: Date, extra: Bool) {
+        if extra { extraElapsed[day, default: 0] += seconds }
+        else { elapsed[day, default: 0] += seconds }
+    }
+
+    var spentSeconds: TimeInterval {
+        let date = now()
+        let day = plan.day(containing: date)
+        return elapsed[day, default: 0] + (practicingExtra ? 0 : activeSeconds(on: day, until: date))
+    }
+
+    private var remainingSeconds: Double { Double(dailyMinutes) * 60 - spentSeconds }
+    var todayTarget: Int {
+        if let target, target.day == today { return target.count }
+        return plannedCount(minutes: dailyMinutes, words: enrolledWords, at: now())
+    }
+    var todayCompleted: Int { completed[today, default: 0] + todayExtraCompleted }
+    var todayExtraCompleted: Int { extraCompleted[today, default: 0] }
+    private var remainingCount: Int { todayTarget - completed[today, default: 0] }
+    private var submissionDay: Date? { feedback.map { $0.evidence?.day ?? plan.day(containing: $0.date) } }
+    var todayFinished: Bool {
+        if remainingCount <= 0 || extraDay == today || remainingSeconds <= 0 { return true }
+        let next = presentation == nil ? index : index + 1
+        guard queue.indices.contains(next) else { return false }
+        let entry = queue[next]
+        let question = exercise(entry, step: step, at: now(), diagnostics: diagnosticIDs)
+        return !plan.canBegin(remainingSeconds: remainingSeconds,
+                              estimatedSeconds: estimate(question, first: lastRegularStep[entry.id] == nil).seconds)
+    }
+    private(set) var step = 0
+    private(set) var lastRegularStep: [String: Int] = [:]
+    private(set) var presentation: Presentation?
+    private var revealInfo: Reveal?
+    var revealed: Bool { revealInfo != nil }
+    private var firstPresentation = false
+    private var familiarSince: [String: Int] = [:]
+    private var mistakes: [String: (last: Int, consecutive: Int)] = [:]
+
+    var cardDetail: CardDetail {
+        guard revealed, let exercise = presentation?.exercise, exercise.mode == .card else { return .standard }
+        return detail(exercise.entry, first: firstPresentation)
+    }
+
+    private func detail(_ word: StudyWord, first: Bool) -> CardDetail {
+        if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
+        // Answer indices preserve event order even when ratings and choices share a timestamp.
+        let errors = mistakes[word.id]
+        if let start = familiarSince[word.id], (errors?.last ?? -1) < start { return .answerOnly }
+        return (errors?.consecutive ?? 0) >= 2 ? word.usageDetail() : .standard
+    }
+    var current: StudyWord? {
+        presentation?.exercise.entry ?? (!stoppedForToday && queue.indices.contains(index) ? queue[index] : nil)
+    }
+    var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
+    var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
+
+    init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
+         calendar: Calendar = .current, now: @escaping () -> Date = Date.init) throws {
+        self.catalog = catalog
+        self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
+        self.policy = policy
+        self.plan = DailyPlan(calendar: calendar)
+        self.now = now
+        file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+        try file.withDatabase { db in
+            // Only the latest repeated exposure matters. Keep the original lookup
+            // events and their 60-second prompt window intact.
+            try check(sqlite3_exec(db, """
+                CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
+                DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
+                try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+            }
+            let decoder = JSONDecoder()
+            try withStatement(db, sql: "SELECT data FROM events ORDER BY id") { statement in
+                while true {
+                    let code = sqlite3_step(statement)
+                    if code == SQLITE_DONE { break }
+                    try check(code, expected: SQLITE_ROW, database: db)
+                    guard let bytes = sqlite3_column_blob(statement, 0) else { throw CocoaError(.fileReadCorruptFile) }
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                    apply(try decoder.decode(StudyEvent.self, from: data))
+                }
+            }
+            // Earlier answers already carry their own exposure and spacing facts.
+            try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
+                while true {
+                    let code = sqlite3_step(statement)
+                    if code == SQLITE_DONE { break }
+                    try check(code, expected: SQLITE_ROW, database: db)
+                    let id = String(cString: sqlite3_column_text(statement, 0))
+                    let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
+                    remember(.exposure(id, date))
+                }
+            }
+        }
+        replaying = false
+        rebuildMemory()
+    }
+
+    func setDailyMinutes(_ value: Int) throws {
+        guard value > 0, value != normalMinutes else { return }
+        try changeBudget(to: todayMinutes ?? value) { .budget(minutes: value, day: $0, target: $1) }
+    }
+
+    func setTodayMinutes(_ minutes: Int?) throws {
+        guard minutes != todayMinutes, minutes.map({ $0 > 0 }) ?? true else { return }
+        try changeBudget(to: minutes ?? normalMinutes) { .todayBudget(minutes: minutes, day: $0, target: $1) }
+    }
+
+    private func changeBudget(to minutes: Int, event: (Date, Int?) -> StudyEvent) throws {
+        let date = now()
+        let day = plan.day(containing: date)
+        if minutes == dailyMinutes {
+            try record(event(day, todayTarget))
+        } else if plannedDay == day, !enrolledWords.isEmpty {
+            // Persist the new time, target, ranking and load in the same SQLite transaction.
+            try record(event(day, nil), revision: schedule(at: date, minutes: minutes))
+        } else {
+            try record(event(day, plannedCount(minutes: minutes, words: queue, starting: index, at: date)))
+        }
+    }
+
+    func estimate(_ exercise: Exercise, first: Bool) -> DurationEstimate {
+        durations.predict(exercise, first: first, detail: exercise.mode == .card ? detail(exercise.entry, first: first) : .standard,
+                          delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
+    }
+
+    private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
+                          pending: Bool = true) -> Exercise {
+        if pending, let direction = retries[entry.id] ?? priority[entry.id] ?? nextPriority[entry.id] {
+            return Exercise(entry: entry, mode: .card, direction: direction, options: [])
+        }
+        return planner.exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
+                                memory: memory, at: date, diagnostic: diagnostics.contains(entry.id))
+    }
+
+    // Freeze the projected mix for this budget. Short queues cycle with new steps,
+    // but only the first encounter can incur the cost of first teaching.
+    private func plannedCount(minutes: Int, words: [StudyWord], starting start: Int = 0, at date: Date) -> Int {
+        guard !words.isEmpty else { return 0 }
+        let diagnostics = diagnosticIDs
+        let skipCurrent = presentation?.extra == true || submissionDay.map { $0 != plan.day(containing: date) } == true
+        var remaining = Double(minutes) * 60
+        var count = 0
+        var seen = Set<String>()
+        while remaining > 0 {
+            let offset = count + (skipCurrent ? 1 : 0)
+            let word = words[(start + offset) % words.count]
+            let unique = seen.insert(word.id).inserted
+            let cost: Double
+            if offset == 0, let shown = presentation, let duration = shown.duration {
+                cost = duration.seconds
+            } else {
+                let position = step + offset - (presentation == nil ? 0 : 1)
+                let question = exercise(word, step: position, at: date, diagnostics: diagnostics, pending: unique)
+                cost = estimate(question, first: unique && lastRegularStep[word.id] == nil).seconds
+            }
+            guard plan.canBegin(remainingSeconds: remaining, estimatedSeconds: cost) else { break }
+            remaining -= cost
+            count += 1
+        }
+        return count
+    }
+
+    func startActivity() throws {
+        guard activityStart == nil else { return }
+        try prepareToday()
+        if let presentation, phase == .reading || phase == .example || feedback != nil {
+            try record(.resumedAnswer(presentation.id, now()))
+        }
+        activityStart = now()
+    }
+
+    func stopActivity() throws {
+        guard activityStart != nil else { return }
+        try record(nil)
+        activityStart = nil
+    }
+
+    func prepareToday(extraPractice: Bool = false) throws {
+        let date = now()
+        let day = plan.day(containing: date)
+        if let presentation, feedback == nil, date.timeIntervalSince(lastInteraction ?? presentation.date) > 72 * 3600 {
+            try record(.expired(presentation.id, date))
+        }
+        guard day != plannedDay || needsPlan || target?.day != day else { return }
+        // Existing demo-2 sessions have no day marker. Keep their queue intact.
+        if !needsPlan && (plannedDay == day || (plannedDay == nil && (index > 0 || presentation != nil))) {
+            try record(.planned(day: day, order: nil, target: todayTarget))
+        } else {
+            try record(schedule(at: date, extraPractice: extraPractice))
+        }
+    }
+
+    func prepareNext(extraPractice: Bool = false) throws {
+        try prepareToday(extraPractice: extraPractice)
+        guard presentation == nil else { return }
+        nextExtra = extraPractice
+        if !queue.indices.contains(index), !enrolledWords.isEmpty, extraPractice || !todayFinished {
+            try record(schedule(at: now(), continuing: true))
+        }
+        stoppedForToday = !extraPractice && todayFinished
+    }
+
+    private func schedule(at date: Date, continuing: Bool = false, extraPractice: Bool = false,
+                          minutes: Int? = nil) -> StudyEvent {
+        let day = plan.day(containing: date)
+        let keepProgress = minutes != nil || (needsPlan && plannedDay == day)
+        let diagnostics = diagnosticIDs
+        let seen = lastRegularStep.mapValues { step - $0 }
+        let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
+        var costs: [String: Double] = [:]
+        for (offset, word) in enrolledWords.enumerated() {
+            let question = exercise(word, step: step + offset, at: date, diagnostics: diagnostics)
+            costs[word.id] = estimate(question, first: lastRegularStep[word.id] == nil).seconds
+        }
+        let decisions = planner.decisions(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
+                                          seen: seen, at: date, budget: budget, costs: costs)
+        let comparison: RetentionPlan?
+        if !continuing, !extraPractice, comparisonDay != day, !enrolledWords.isEmpty {
+            comparison = RetentionPlan.make(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
+                                            seen: seen, at: date, budget: budget, costs: costs)
+        } else {
+            comparison = nil
+        }
+        var order: [String]
+        if keepProgress {
+            // Keep completed rows, the open question and spaced retry slots in place.
+            order = queue.map(\.id)
+            let start = index + (presentation == nil ? 0 : 1)
+            let slots = queue.indices.dropFirst(start).filter {
+                retries[order[$0]] == nil && priority[order[$0]] == nil
+            }
+            let pending = Set(slots.map { order[$0] })
+            let ranked = decisions.lazy.map(\.id).filter(pending.contains)
+            for (position, id) in zip(slots, ranked) { order[position] = id }
+        } else {
+            let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
+            order = enrolledWords.map(\.id).filter(pending.contains)
+            order += decisions.map(\.id).filter { !pending.contains($0) }
+            if let id = presentation?.exercise.entry.id {
+                order.removeAll { $0 == id }
+                order.insert(id, at: 0)
+            } else if continuing {
+                plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
+            }
+        }
+        let count = minutes == nil && plannedDay == day && target?.day == day ? todayTarget :
+            plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
+                         starting: keepProgress ? index : 0, at: date)
+        let reasons = Dictionary(uniqueKeysWithValues: decisions.map { ($0.id, $0.reason) })
+        return .planned(day: day, order: order, target: count, reasons: reasons,
+                        load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
+    }
+
+    func open(_ entry: StudyWord, at time: Date? = nil) throws {
+        let date = time ?? now()
+        if let last = lastOpened[entry.id], (0..<60).contains(date.timeIntervalSince(last)) {
+            try file.withDatabase { db in
+                try withStatement(db, sql: """
+                    INSERT INTO repeat_exposure (word, latest) VALUES (?, ?)
+                    ON CONFLICT(word) DO UPDATE SET latest = max(latest, excluded.latest)
+                    """) { statement in
+                    try entry.id.withCString { word in
+                        defer { sqlite3_clear_bindings(statement) }
+                        try check(sqlite3_bind_text(statement, 1, word, -1, nil), expected: SQLITE_OK, database: db)
+                        try check(sqlite3_bind_double(statement, 2, date.timeIntervalSince1970), expected: SQLITE_OK, database: db)
+                        try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                    }
+                }
+            }
+            remember(.exposure(entry.id, date))
+            return
+        }
+        try record(.opened(entry.id, date))
+    }
+
+    func add(_ words: [StudyWord]) throws {
+        var seen = enrolled
+        let ids = words.map(\.id).filter { seen.insert($0).inserted }
+        guard !ids.isEmpty else { return }
+        let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
+        try record(.added(ids, day: today, target: count))
+    }
+
+    func enroll(_ ids: [String]) {
+        for id in ids {
+            guard let word = entries[id], enrolled.insert(id).inserted else { continue }
+            enrolledWords.append(word)
+            queue.append(word)
+        }
+    }
+
+    private func scope(for id: String, at date: Date) -> (count: Int, daysLeft: Int?) {
+        if let activeExams, activeExams.from <= date, date < activeExams.until {
+            let days = activeExams.deadlines[id].map { Int(ceil($0.timeIntervalSince(date) / 86400)) }
+            return (enrolled.count + activeExams.missing, days)
+        }
+        var deadlines: [String: Date] = [:]
+        var missing = Set<String>()
+        let active = exams.filter { $0.isActive(at: date) }
+        for exam in active {
+            for item in exam.items {
+                if let id = item.wordID, enrolled.contains(id) {
+                    deadlines[id] = min(deadlines[id] ?? exam.deadline, exam.deadline)
+                } else {
+                    missing.insert(item.term.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .precomposedStringWithCanonicalMapping.lowercased())
+                }
+            }
+        }
+        activeExams = (date, active.first?.deadline ?? .distantFuture, deadlines, missing.count)
+        let days = deadlines[id].map { Int(ceil($0.timeIntervalSince(date) / 86400)) }
+        return (enrolled.count + missing.count, days)
+    }
+
+    func present(_ entry: StudyWord) throws {
+        guard current == entry, feedback == nil, presentation == nil else { return }
+        let date = now()
+        let exercise = exercise(entry, step: step, at: date, diagnostics: diagnosticIDs)
+        let duration = estimate(exercise, first: lastRegularStep[entry.id] == nil)
+        let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
+        let scope = scope(for: entry.id, at: date)
+        var reason = reasons[entry.id] ?? "加入學習"
+        if retries[entry.id] != nil || priority[entry.id] != nil {
+            reason = "不熟，優先補練同方向"
+        } else if exercise.mode == .card, Exercise.initialMix(step: step).mode != .card {
+            reason += "，缺少可用選項或題目已暫停，改用單字卡"
+        }
+        try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: date,
+                                       delaySeconds: policy.choiceDelaySeconds, day: plan.day(containing: date),
+                                       duration: duration, probability: probability, snapshot: memory.snapshot(at: date),
+                                       reason: reason, extra: nextExtra, scopeCount: scope.count,
+                                       daysLeft: scope.daysLeft, budget: Double(dailyMinutes) * 60,
+                                       spacedAtPresentation: memory.hasSpacing(entry.id), load: reviewLoad)))
+    }
+
+    func reveal(_ manual: Bool, for id: UUID) throws {
+        guard let presentation, presentation.id == id, !revealed,
+              manual || presentation.exercise.mode == .delayed else { return }
+        try record(.revealed(id, Reveal(date: now(), manual: manual)))
+    }
+
+    func cardPhase(_ phase: StudyPhase, for id: UUID) throws {
+        guard let presentation, presentation.id == id, presentation.exercise.mode == .card,
+              revealed, phase != self.phase, [.recall, .reading, .example].contains(phase) else { return }
+        try record(.phase(id, phase, now()))
+    }
+
+    func rate(_ familiar: Bool, for id: UUID, extraPractice: Bool = false) throws {
+        guard let presentation, presentation.id == id, revealed, presentation.exercise.mode == .card else { return }
+        let date = now()
+        let gap = policy.retryGapWords
+        let fits = !familiar && !isRetry && gap < queue.count - index
+            && (extraPractice || presentation.extra == true || canRetry(presentation.exercise, gap: gap, at: date))
+        try record(.rated(id, familiar: familiar, gap: fits ? gap : nil, date, day: plan.day(containing: date)))
+    }
+
+    private func canRetry(_ card: Exercise, gap: Int, at date: Date) -> Bool {
+        let diagnostics = diagnosticIDs
+        var total = estimate(card, first: false).seconds
+        var seen = Set<String>()
+        for position in queue.indices.dropFirst(index + 1) {
+            let word = queue[position]
+            let offset = position - index
+            let question = exercise(word, step: step + offset - 1, at: date, diagnostics: diagnostics)
+            total += estimate(question, first: lastRegularStep[word.id] == nil).seconds
+            seen.insert(word.id)
+            if seen.count == gap {
+                return remainingCount >= offset + 2 && plan.canBegin(remainingSeconds: remainingSeconds, estimatedSeconds: total)
+            }
+        }
+        return false
+    }
+
+    func answer(_ optionID: String, for id: UUID) throws {
+        guard let presentation, presentation.id == id, revealed, feedback == nil,
+              let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
+        let date = now()
+        let day = plan.day(containing: date)
+        let question = presentation.exercise
+        let wordID = question.entry.id
+        let exposure = memory.status(wordID, direction: question.direction, at: date).lastExposure
+        let eligible = presentation.version == catalog.version && presentation.day == day && date >= presentation.date
+            && (exposure ?? .distantPast) < presentation.date && !paused.contains(question.questionID)
+        let evidence = ReviewEvidence(version: 2, day: day, presentedAt: presentation.date, scopeCount: presentation.scopeCount,
+                                      eligible: eligible, lastExposure: exposure, daysLeft: presentation.daysLeft,
+                                      budget: presentation.budget ?? Double(dailyMinutes) * 60,
+                                      spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load)
+        try record(.recognized(id, optionID: option.id, choice: question.label(for: option), date, evidence: evidence))
+    }
+
+    func pause(_ id: UUID) throws {
+        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.questionID) else { return }
+        try record(.suspended(id, now()))
+    }
+
+    func next(_ id: UUID) throws {
+        guard presentation?.id == id, feedback != nil else { return }
+        let date = now()
+        try record(.advanced(id, date, day: plan.day(containing: date)))
+    }
+
+    func restart() throws {
+        if current == nil && !queue.isEmpty { try record(schedule(at: now())) }
+    }
+
+    private func invalidatesComparison(_ event: StudyEvent) -> Bool {
+        switch event {
+        case .added, .exam, .removeExam: return true
+        case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
+        case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
+        default: return false
+        }
+    }
+
+    func record(_ event: StudyEvent?) throws {
+        try record(event, revision: nil)
+    }
+
+    private func record(_ event: StudyEvent?, revision: StudyEvent?) throws {
+        let end = now()
+        var events: [StudyEvent] = []
+        if let activityStart, end > activityStart {
+            let firstDay = plan.day(containing: activityStart)
+            let lastDay = plan.day(containing: min(end, activityStart.addingTimeInterval(60)))
+            func append(on day: Date, until date: Date) {
+                let seconds = activeSeconds(on: day, until: date)
+                guard seconds > 0 else { return }
+                if let presentation, let phase {
+                    events.append(.slice(TimeSlice(id: presentation.id, day: day, phase: phase, seconds: seconds,
+                                                   uncertain: end.timeIntervalSince(activityStart) > 60)))
+                } else {
+                    events.append(.activity(day: day, seconds: seconds, extra: practicingExtra))
+                }
+            }
+            if firstDay != lastDay { append(on: firstDay, until: lastDay) }
+            append(on: lastDay, until: end)
+        }
+        // Commit time before the transition that consumes a phase or completes the question.
+        if let event {
+            if let comparisonDay, invalidatesComparison(event), comparisonDay == plan.day(containing: end) {
+                events.append(.cancelComparison(comparisonDay))
+            }
+            events.append(event)
+        }
+        if let revision { events.append(revision) }
+        guard !events.isEmpty else { return }
+        try file.withDatabase { db in
+            for event in events {
+                try insert(event, into: db)
+            }
+        }
+        events.forEach(apply)
+        if activityStart != nil { activityStart = end }
+    }
+
+    private func insert(_ event: StudyEvent, into db: OpaquePointer) throws {
+        let data = try JSONEncoder().encode(event)
+        try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
+            let expiry: Double?
+            switch event {
+            case .opened(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
+            case .insight(let insight): expiry = insight.expires?.timeIntervalSince1970
+            default: expiry = nil
+            }
+            if let expiry {
+                try check(sqlite3_bind_double(statement, 2, expiry), expected: SQLITE_OK, database: db)
+            }
+            try data.withUnsafeBytes { bytes in
+                defer { sqlite3_clear_bindings(statement) }
+                try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
+                          expected: SQLITE_OK, database: db)
+                try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+            }
+        }
+    }
+
+    private func advance(_ shown: Presentation, at date: Date, day: Date) {
+        let submitted = submissionDay ?? day
+        if shown.extra == true {
+            extraCompleted[submitted, default: 0] += 1
+        } else {
+            completed[submitted, default: 0] += 1
+            if shown.day == day, submitted == day, !slices.isEmpty,
+               slices.allSatisfy({ !$0.uncertain && $0.day == day }) {
+                let seconds = slices.reduce(0) { $0 + $1.seconds }
+                remember(.finished(shown.exercise.entry.id, shown.exercise.direction, date, day, seconds))
+            }
+        }
+        if let duration = shown.duration {
+            let scored = feedback?.evidence?.eligible == true && !paused.contains(shown.exercise.questionID)
+            durations.observe(duration, slices: slices, manual: revealInfo?.manual == true,
+                              correct: scored ? feedback?.correct : nil)
+        }
+        let id = shown.exercise.entry.id
+        recentWords.removeAll { $0 == id }
+        recentWords.append(id)
+        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
+        index += 1
+        clearPresentation()
+    }
+
+    private func clearPresentation() {
+        feedback = nil
+        presentation = nil
+        revealInfo = nil
+        selection = nil
+        phase = nil
+        slices.removeAll()
+        nextExtra = false
+    }
+
+    private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
+        let word = exercise.entry
+        familiarSince[word.id] = familiar ? answers.count : nil
+        priority.removeValue(forKey: word.id)
+        let wasRetry = retries.removeValue(forKey: word.id) != nil
+        guard !familiar else { return }
+        if !wasRetry, let gap {
+            var seen = Set<String>()
+            for position in queue.indices.dropFirst(index + 1) {
+                seen.insert(queue[position].id)
+                if seen.count == gap {
+                    queue.insert(word, at: position + 1)
+                    retries[word.id] = exercise.direction
+                    return
+                }
+            }
+        }
+        nextPriority[word.id] = exercise.direction
+    }
+
+    // Apply the final suspension set once when replaying the memory and comparison history.
+    private enum Evidence {
+        case exposure(String, Date)
+        case answer(Int)
+        indirect case comparison(RetentionPlan, Date)
+        case cancelComparison(Date)
+        case finished(String, Exercise.Direction, Date, Date, Double)
+    }
+    private var history: [Evidence] = []
+    private var replaying = true
+
+    private func remember(_ evidence: Evidence) {
+        history.append(evidence)
+        if !replaying { learn(evidence) }
+    }
+
+    private func rebuildMemory() {
+        memory = MemoryModel()
+        mistakes.removeAll()
+        for event in history { learn(event) }
+    }
+
+    private func learn(_ event: Evidence) {
+        switch event {
+        case .exposure(let id, let date):
+            memory.expose(id, at: date)
+        case .comparison(let comparison, let day):
+            memory.beginComparison(comparison, day: day)
+        case .cancelComparison(let day):
+            memory.cancelComparison(on: day)
+        case .finished(let id, let direction, let at, let day, let seconds):
+            memory.finishActivity(id, direction: direction, at: at, day: day, seconds: seconds)
+        case .answer(let index):
+            let answer = answers[index]
+            let id = answer.exercise.entry.id
+            let direction = answer.exercise.direction
+            let active = !paused.contains(answer.exercise.questionID)
+            if active {
+                if answer.correct {
+                    mistakes[id]?.consecutive = 0
+                } else {
+                    mistakes[id] = (index, (mistakes[id]?.consecutive ?? 0) + 1)
+                }
+            }
+            let evidence = answer.evidence
+            // The original lookup expires independently of its effect on this answer.
+            if let exposure = evidence?.lastExposure,
+               exposure != memory.status(id, direction: direction, at: answer.date).lastExposure {
+                memory.expose(id, at: exposure)
+            }
+            memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
+                          day: evidence?.day ?? plan.day(containing: answer.date),
+                          eligible: active && evidence?.eligible == true,
+                          daysLeft: evidence?.daysLeft, budget: evidence?.budget,
+                          presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
+                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load)
+        }
+    }
+
+    private func setTarget(_ count: Int?, on day: Date) {
+        if let count { target = (day, count) }
+        guard let target, target.day == day else { return }
+        let minutes = override?.day == day ? override?.minutes ?? normalMinutes : normalMinutes
+        insights.planned(on: day, minutes: minutes, target: target.count, available: !enrolledWords.isEmpty)
+    }
+
+    private func apply(_ event: StudyEvent) {
+        switch event {
+        case .exam(let exam):
+            if enrolledWords.isEmpty { target = nil }
+            applyExam(exam)
+            activeExams = nil
+            needsPlan = true
+        case .removeExam(let id):
+            applyExamRemoval(id)
+            activeExams = nil
+            needsPlan = true
+        case .insight(let insight):
+            applyInsight(insight)
+        case .cancelComparison(let day):
+            remember(.cancelComparison(day))
+        case .budget(let minutes, let day, let count):
+            normalMinutes = minutes
+            if let day {
+                if override?.day != day { extraDay = nil }
+                insights.changedBudget(on: day)
+                if let count { setTarget(count, on: day) }
+            }
+        case .todayBudget(let minutes, let day, let count):
+            override = minutes.map { (day, $0) }
+            extraDay = nil
+            if let count { setTarget(count, on: day) }
+        case .activity(let day, let seconds, let extra):
+            addSeconds(seconds, on: day, extra: extra == true)
+        case .slice(let slice):
+            guard presentation?.id == slice.id else { return }
+            slices.append(slice)
+            addSeconds(slice.seconds, on: slice.day, extra: presentation?.extra == true)
+        case .planned(let day, let order, let count, let reasons, let load, let comparison, let keepProgress):
+            plannedDay = day
+            needsPlan = false
+            stoppedForToday = false
+            setTarget(count, on: day)
+            if let comparison {
+                comparisonDay = day
+                remember(.comparison(comparison, day))
+            }
+            guard let order else { return }
+            reviewLoad = load
+            self.reasons = reasons ?? [:]
+            queue = order.compactMap { entries[$0] }
+            if keepProgress == true { return }
+            priority.merge(nextPriority) { _, new in new }
+            priority.merge(retries) { _, new in new }
+            nextPriority.removeAll()
+            retries.removeAll()
+            index = 0
+        case .opened(let id, let date):
+            lastOpened[id] = date
+            insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
+            remember(.exposure(id, date))
+            if let word = entries[id] {
+                recent.removeAll { $0.id == id }
+                recent.insert(word, at: 0)
+            }
+        case .added(let ids, let day, let count):
+            if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
+            enroll(ids)
+            if let day { setTarget(count, on: day) }
+        case .presented, .selected, .answered, .paused, .next, .restart:
+            break
+        case .shown(let shown):
+            step += 1
+            let id = shown.exercise.entry.id
+            firstPresentation = lastRegularStep[id] == nil
+            if retries[id] == nil { lastRegularStep[id] = step }
+            presentation = shown
+            lastInteraction = shown.date
+            if shown.extra == true { extraDay = shown.day }
+            switch shown.exercise.mode {
+            case .card: phase = .recall
+            case .choice: phase = .choosing
+            case .delayed: phase = .waiting
+            }
+            // Ordinary choices are visible at presentation.
+            revealInfo = shown.exercise.mode == .choice ? Reveal(date: shown.date, manual: false) : nil
+        case .resumedAnswer(let id, let date):
+            guard let presentation, presentation.id == id else { return }
+            remember(.exposure(presentation.exercise.entry.id, date))
+        case .revealed(let id, let reveal):
+            guard let presentation, presentation.id == id else { return }
+            revealInfo = reveal
+            if reveal.manual { lastInteraction = reveal.date }
+            if presentation.exercise.mode == .card {
+                phase = .reading
+                remember(.exposure(presentation.exercise.entry.id, reveal.date))
+            } else {
+                phase = .choosing
+            }
+        case .phase(let id, let newPhase, let date):
+            guard let presentation, presentation.id == id else { return }
+            if phase == .recall && newPhase == .reading {
+                remember(.exposure(presentation.exercise.entry.id, date))
+            }
+            phase = newPhase
+            lastInteraction = date
+        case .draft(let id, let option, let date):
+            guard presentation?.id == id else { return }
+            selection = option
+            lastInteraction = date
+        case .recognized(let id, let optionID, let choice, let date, let evidence):
+            guard let presentation, presentation.id == id, let revealInfo, feedback == nil,
+                  let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
+            let answer = PracticeAnswer(exercise: presentation.exercise, version: presentation.version,
+                                        reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
+            answers.append(answer)
+            remember(.answer(answers.count - 1))
+            feedback = answer
+            phase = answer.correct ? .feedback : .correction
+            selection = nil
+        case .suspended(let id, _):
+            guard let presentation, presentation.id == id else { return }
+            paused.insert(presentation.exercise.questionID)
+            if !replaying { rebuildMemory() }
+        case .expired(let id, _):
+            if presentation?.id == id && feedback == nil { clearPresentation() }
+        case .rated(let id, let familiar, let gap, let date, let day):
+            guard let presentation, presentation.id == id else { return }
+            applyRating(presentation.exercise, familiar: familiar, gap: gap)
+            advance(presentation, at: date, day: day ?? plan.day(containing: date))
+        case .advanced(let id, let date, let day):
+            guard let presentation, presentation.id == id else { return }
+            advance(presentation, at: date, day: day ?? plan.day(containing: date))
+        case .newRound:
+            index = 0
+            priority = nextPriority
+            nextPriority.removeAll()
+            queue = enrolledWords.filter { priority[$0.id] != nil } + enrolledWords.filter { priority[$0.id] == nil }
+        }
+    }
+}
