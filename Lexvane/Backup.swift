@@ -7,6 +7,16 @@ enum BackupFailure: Error {
     case wrongFormat, newer, damaged, incompatible, replay, tooLarge, cleanup
 }
 
+private extension StudyEvent {
+    var enrollmentIDs: [String] {
+        switch self {
+        case .added(let ids, _, _, _): ids
+        case .exam(let exam): exam.items.compactMap(\.wordID)
+        default: []
+        }
+    }
+}
+
 /// A logical snapshot. Only data crosses the Files boundary, never SQLite schema,
 /// triggers, freelist pages or sidecars. The checksum detects accidental damage.
 struct StudyBackup: Codable, Sendable {
@@ -21,6 +31,8 @@ struct StudyBackup: Codable, Sendable {
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
+    // Older backups did not distinguish a pre-existing gap from a new loss on import.
+    var unavailableAtExport: [String]?
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -87,10 +99,22 @@ extension StudyBackup {
 /// Normal replay tolerates obsolete transitions. An import must not silently
 /// drop an enrollment, lose an answer or leave an unusable current question.
 private struct BackupReplay {
-    let available: Set<String>
+    private let available: Set<String>
+    private let unavailableAtExport: Set<String>
+    private let legacySameCatalog: Bool
+    private var historical = Set<String>()
+    private var unverified = Set<String>()
     private var shown = Set<UUID>()
 
-    init(catalog: Catalog) { available = Set(catalog.words.map(\.id)) }
+    init(catalog: Catalog, backup: StudyBackup?) {
+        available = Set(catalog.words.map(\.id))
+        unavailableAtExport = Set(backup?.unavailableAtExport ?? [])
+        legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
+    }
+
+    func finish() throws {
+        guard unverified.isEmpty else { throw BackupFailure.incompatible }
+    }
 
     mutating func validate(_ session: StudySession, _ event: StudyEvent) throws {
         func require(_ condition: Bool) throws {
@@ -99,15 +123,24 @@ private struct BackupReplay {
         func checkTarget(_ count: Int?) throws {
             if let count { try require(count >= 0) }
         }
+        // Live enrollment omits retired entries. Validate their original membership
+        // in event order without putting them back in the current study queue.
+        for id in event.enrollmentIDs where !available.contains(id) {
+            if historical.insert(id).inserted && !unavailableAtExport.contains(id) {
+                guard legacySameCatalog else { throw BackupFailure.incompatible }
+                // For legacy files require an earlier version's question or a valid undo.
+                unverified.insert(id)
+            }
+        }
+        func enrolled(_ id: String) -> Bool { session.enrolled.contains(id) || historical.contains(id) }
         let current = session.presentation
         switch event {
-        case .added(let ids, _, let count, _):
-            guard ids.allSatisfy(available.contains) else { throw BackupFailure.incompatible }
+        case .added(_, _, let count, _):
             try checkTarget(count)
         case .undidAddition(let ids):
             try require(!ids.isEmpty && Set(ids).isSubset(of: session.undoableIDs))
-        case .exam(let exam):
-            guard exam.items.compactMap(\.wordID).allSatisfy(available.contains) else { throw BackupFailure.incompatible }
+            historical.subtract(ids)
+            unverified.subtract(ids)
         case .budget(let minutes, _, let count):
             try require((1...1440).contains(minutes))
             try checkTarget(count)
@@ -116,13 +149,14 @@ private struct BackupReplay {
             try checkTarget(count)
         case .planned(_, let order, let count, _, _, _, _):
             try checkTarget(count)
-            if let order { try require(order.allSatisfy(session.enrolled.contains)) }
+            if let order { try require(order.allSatisfy(enrolled)) }
         case .activity(_, let seconds, _):
             try require((0...86400).contains(seconds))
         case .shown(let item):
             let question = item.exercise
             try require(current == nil && shown.insert(item.id).inserted && !item.version.isEmpty
-                        && session.enrolled.contains(question.entry.id) && (0...30).contains(item.delaySeconds))
+                        && enrolled(question.entry.id) && (0...30).contains(item.delaySeconds))
+            if item.version != session.catalog.version { unverified.remove(question.entry.id) }
             if question.mode == .card { try require(question.options.isEmpty) }
             else {
                 try require((2...8).contains(question.options.count) && question.options.contains(question.entry)
@@ -178,7 +212,7 @@ struct StudyStore: Sendable {
     }
 
     func export() throws -> Data {
-        let snapshot = try StudySession.database(at: database).withDatabase { db in
+        var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
             let rows = "SELECT data FROM events WHERE expires IS NULL OR expires > unixepoch() ORDER BY id"
             try withStatement(db, sql: rows) { statement in
@@ -205,6 +239,12 @@ struct StudyStore: Sendable {
             }
             return backup
         }
+        let decoder = JSONDecoder()
+        var referenced = Set<String>()
+        for data in snapshot.events {
+            referenced.formUnion(try decoder.decode(StudyEvent.self, from: data).enrollmentIDs)
+        }
+        snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).sorted()
         return try snapshot.encoded()
     }
 
@@ -213,10 +253,12 @@ struct StudyStore: Sendable {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         do {
-            var replay = BackupReplay(catalog: catalog)
-            return try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
-                                    populate: { try backup?.populate($0) },
-                                    validateReplay: { try replay.validate($0, $1) })
+            var replay = BackupReplay(catalog: catalog, backup: backup)
+            let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
+                                           populate: { try backup?.populate($0) },
+                                           validateReplay: { try replay.validate($0, $1) })
+            try replay.finish()
+            return session
         } catch {
             try discardStaging()
             throw error
