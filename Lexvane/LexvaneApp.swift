@@ -34,6 +34,7 @@ private struct StudyRoot: View {
     @State private var store: StudyStore?
     @State private var settings = false
     @State private var loadError: String?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var failed = false
     @State private var sessionID = UUID()
     @State private var interacting = false
@@ -86,6 +87,9 @@ private struct StudyRoot: View {
             }
             .id(sessionID)
             .task { if session == nil { await load() } }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active { session?.refreshTimeZone() }
+            }
             .onChange(of: page) {
                 interacting = true
                 guard page == .study, let session else { return }

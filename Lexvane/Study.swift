@@ -418,7 +418,8 @@ enum StudyEvent: Codable {
     }
     private var lastOpened: [String: Date] = [:]
     let policy: PracticePolicy
-    let plan: DailyPlan
+    private(set) var plan: DailyPlan
+    private let followsSystemCalendar: Bool
     let now: () -> Date
     let planner = LearningPlanner()
     var memory = MemoryModel()
@@ -535,8 +536,10 @@ enum StudyEvent: Codable {
     }
 
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
-         calendar: Calendar = .current, history: AnswerHistory = .full, populate: ((OpaquePointer) throws -> Void)? = nil,
+         calendar: Calendar? = nil, history: AnswerHistory = .full, populate: ((OpaquePointer) throws -> Void)? = nil,
          validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
+        followsSystemCalendar = calendar == nil
+        let calendar = calendar ?? .current
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
         self.policy = policy
@@ -970,7 +973,31 @@ enum StudyEvent: Codable {
         activityStart = nil
     }
 
+    func refreshTimeZone() {
+        guard followsSystemCalendar else { return }
+        let current = Calendar.current
+        let old = plan
+        guard current.timeZone != old.calendar.timeZone else { return }
+        let updated = DailyPlan(calendar: current)
+        // Re-key the same local dates. Exposure and activity timestamps are absolute instants.
+        func local(_ date: Date) -> Date { updated.localStart(old.savedDay(date)) }
+        func move<T: AdditiveArithmetic>(_ values: [Date: T]) -> [Date: T] {
+            Dictionary(values.map { (local($0.key), $0.value) }, uniquingKeysWith: +)
+        }
+        completed = move(completed)
+        extraCompleted = move(extraCompleted)
+        elapsed = move(elapsed)
+        extraElapsed = move(extraElapsed)
+        plannedDay = plannedDay.map(local)
+        extraDay = extraDay.map(local)
+        override = override.map { (local($0.day), $0.minutes) }
+        target = target.map { (local($0.day), $0.count) }
+        insights.rebaseDays(local)
+        plan = updated
+    }
+
     func prepareToday(extraPractice: Bool = false) throws {
+        refreshTimeZone()
         let date = now()
         let day = plan.day(containing: date)
         if let presentation, feedback == nil,
@@ -1053,7 +1080,7 @@ enum StudyEvent: Codable {
         // Deletion and replay share the same transaction. Only retire the live
         // session once the replacement is ready and SQLite has committed.
         let replacement = try StudySession(catalog: catalog, url: file.fileURL, policy: policy,
-                                           calendar: plan.calendar, populate: removeLookups, now: now)
+                                           calendar: followsSystemCalendar ? nil : plan.calendar, populate: removeLookups, now: now)
         file.retired = true
         return replacement
     }

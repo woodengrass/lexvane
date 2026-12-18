@@ -36,6 +36,19 @@ struct StudyInsights: Codable, Sendable {
     private(set) var reminded: Date?
     private var deferred: Date?
 
+    mutating func rebaseDays(_ local: (Date) -> Date) {
+        plans = Dictionary(plans.map { (local($0.key), $0.value) }, uniquingKeysWith: { _, latest in latest })
+        budgetChange = budgetChange.map(local)
+        reminded = reminded.map(local)
+        deferred = deferred.map(local)
+        lookups = lookups.mapValues { lookup in
+            var result = lookup
+            result.days = lookup.days.map(local)
+            result.dismissed = lookup.dismissed.map(local)
+            return result
+        }
+    }
+
     // Study-day boundaries can be 23 or 25 hours apart at a daylight saving change.
     private func days(from start: Date, to end: Date) -> Int {
         Int((end.timeIntervalSince(start) / 86_400).rounded())

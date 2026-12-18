@@ -2,6 +2,31 @@ import XCTest
 @testable import Lexvane
 
 final class DailyPlanTests: XCTestCase {
+    func testLiveSessionUsesTheNewLocalFourAMAfterTravel() throws {
+        let originalZone = NSTimeZone.default
+        defer { NSTimeZone.default = originalZone }
+        NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var clock = try Date("2026-12-18T12:00:00+08:00", strategy: .iso8601)
+        let catalog = Catalog(words: StudyWord.previewWords, version: "test")
+        let study = try StudySession(catalog: catalog, url: url, now: { clock })
+        try study.add(catalog.words)
+        try study.setTodayMinutes(1)
+        try study.startActivity()
+        clock.addTimeInterval(60)
+        try study.stopActivity()
+        NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        try study.prepareToday()
+        XCTAssertEqual(study.dailyMinutes, 1)
+        XCTAssertEqual(study.spentSeconds, 60)
+        clock = try Date("2026-12-19T04:01:00+09:00", strategy: .iso8601)
+        try study.prepareToday()
+        XCTAssertEqual(study.dailyMinutes, 15)
+        XCTAssertEqual(study.spentSeconds, 0)
+        XCTAssertFalse(study.todayFinished)
+    }
+
     private let plan = DailyPlan(calendar: Calendar(identifier: .gregorian))
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
