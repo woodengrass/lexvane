@@ -306,16 +306,23 @@ enum StudyEvent: Codable {
 
     var cardDetail: CardDetail {
         guard revealed, let exercise = presentation?.exercise, exercise.mode == .card else { return .standard }
-        return detail(exercise.entry, first: firstPresentation)
+        return cardHistory.detail(exercise.entry, first: firstPresentation)
     }
 
-    private func detail(_ word: StudyWord, first: Bool) -> CardDetail {
-        if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
-        // Answer indices preserve event order even when ratings and choices share a timestamp.
-        let errors = mistakes[word.id]
-        if let start = familiarSince[word.id], (errors?.last ?? -1) < start { return .answerOnly }
-        return (errors?.consecutive ?? 0) >= 2 ? word.usageDetail() : .standard
+    struct CardHistory: Sendable {
+        let familiarSince: [String: Int]
+        let mistakes: [String: (last: Int, consecutive: Int)]
+
+        func detail(_ word: StudyWord, first: Bool) -> CardDetail {
+            if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
+            // Answer indices preserve event order even when ratings and choices share a timestamp.
+            let errors = mistakes[word.id]
+            if let start = familiarSince[word.id], (errors?.last ?? -1) < start { return .answerOnly }
+            return (errors?.consecutive ?? 0) >= 2 ? word.usageDetail() : .standard
+        }
     }
+
+    private var cardHistory: CardHistory { CardHistory(familiarSince: familiarSince, mistakes: mistakes) }
     var current: StudyWord? {
         presentation?.exercise.entry ?? (!stoppedForToday && queue.indices.contains(index) ? queue[index] : nil)
     }
@@ -391,22 +398,24 @@ enum StudyEvent: Codable {
     }
 
     func estimate(_ exercise: Exercise, first: Bool) -> DurationEstimate {
-        durations.predict(exercise, first: first, detail: exercise.mode == .card ? detail(exercise.entry, first: first) : .standard,
+        durations.predict(exercise, first: first, detail: exercise.mode == .card ? cardHistory.detail(exercise.entry, first: first) : .standard,
                           delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
     }
 
     struct ForecastQueue: Sendable {
         let remaining: ArraySlice<StudyWord>?
+        let needsReorder: Bool
         let load: Double?
         let remainingCount: Int
         let shown: Presentation?
         let submittedOrExtra: String?
+        let unrevealedExtraCard: Bool
         let elapsed: Double
         let revealed: Bool
         let retries: [String: Exercise.Direction]
         let priority: [String: Exercise.Direction]
         let nextPriority: [String: Exercise.Direction]
-        let reviewDetails: [String: CardDetail]
+        let cardHistory: CardHistory
         let recentWords: [String]
     }
 
@@ -418,15 +427,13 @@ enum StudyEvent: Codable {
         let count = extraDay == day ? 0 : todayTarget - completed[day, default: 0] - (submitted ? 1 : 0)
         let currentPlan = plannedDay == day || (plannedDay == nil && !needsPlan && (index > 0 || presentation != nil))
         let elapsed = slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
-        var details: [String: CardDetail] = [:]
-        for id in Set(retries.keys).union(priority.keys).union(nextPriority.keys) {
-            if let word = entries[id] { details[id] = detail(word, first: false) }
-        }
         return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip ? 1 : 0)) : nil,
+                             needsReorder: needsPlan && plannedDay == day,
                              load: reviewLoad, remainingCount: count, shown: skip ? nil : presentation,
                              submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
+                             unrevealedExtraCard: presentation?.extra == true && presentation?.exercise.mode == .card && !revealed,
                              elapsed: elapsed, revealed: revealed, retries: retries, priority: priority,
-                             nextPriority: nextPriority, reviewDetails: details, recentWords: recentWords)
+                             nextPriority: nextPriority, cardHistory: cardHistory, recentWords: recentWords)
     }
 
     private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
@@ -529,15 +536,9 @@ enum StudyEvent: Codable {
         }
         var order: [String]
         if keepProgress {
-            // Keep completed rows, the open question and spaced retry slots in place.
             order = queue.map(\.id)
-            let start = index + (presentation == nil ? 0 : 1)
-            let slots = queue.indices.dropFirst(start).filter {
-                retries[order[$0]] == nil && priority[order[$0]] == nil
-            }
-            let pending = Set(slots.map { order[$0] })
-            let ranked = decisions.lazy.map(\.id).filter(pending.contains)
-            for (position, id) in zip(slots, ranked) { order[position] = id }
+            plan.reorder(&order, startingAt: index + (presentation == nil ? 0 : 1),
+                         fixed: Set(retries.keys).union(priority.keys), decisions: decisions)
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
             order = plan.scheduledOrder(words: enrolledWords, decisions: decisions, pending: pending,

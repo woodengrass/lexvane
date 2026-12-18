@@ -28,6 +28,15 @@ struct DailyPlan {
         remainingSeconds.isFinite && estimatedSeconds > 0 && remainingSeconds >= estimatedSeconds
     }
 
+    func reorder(_ order: inout [String], startingAt start: Int, fixed: Set<String>,
+                 decisions: [LearningPlanner.Decision]) {
+        // Keep completed rows, the open question and spaced retry slots in place.
+        let slots = order.indices.dropFirst(start).filter { !fixed.contains(order[$0]) }
+        let pending = Set(slots.map { order[$0] })
+        let ranked = decisions.lazy.map(\.id).filter(pending.contains)
+        for (position, id) in zip(slots, ranked) { order[position] = id }
+    }
+
     func scheduledOrder(words: [StudyWord], decisions: [LearningPlanner.Decision], pending: Set<String>,
                         presented: String?, continuing: Bool, recentWords: [String]) -> [String] {
         var order = words.map(\.id).filter(pending.contains)

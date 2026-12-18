@@ -65,6 +65,35 @@ struct ExamForecast: Sendable {
         }
     }
 
+    private func currentOrder(using planner: LearningPlanner) throws -> (ids: [String]?, load: Double?) {
+        guard let remaining = queue.remaining else { return (nil, nil) }
+        var ids = remaining.map(\.id)
+        guard queue.needsReorder, !ids.isEmpty else { return (ids, queue.load) }
+        // A saved exam changes today's ranking before any scenario-specific time limit applies.
+        var costs: [String: Double] = [:]
+        for (offset, word) in words.enumerated() {
+            try Task.checkCancellation()
+            let id = word.id
+            let exercise: Exercise
+            if let direction = queue.retries[id] ?? queue.priority[id] ?? queue.nextPriority[id] {
+                exercise = Exercise(entry: word, mode: .card, direction: direction, options: [])
+            } else {
+                exercise = planner.exercise(entry: word, catalog: catalog, step: step + offset, policy: policy,
+                                            paused: paused, memory: memory, at: start, diagnostic: diagnostics.contains(id))
+            }
+            let first = lastStep[id] == nil
+            let detail = exercise.mode == .card ? queue.cardHistory.detail(word, first: first) : .standard
+            costs[id] = durations.predict(exercise, first: first, detail: detail, delay: policy.choiceDelaySeconds,
+                                          feedbackMS: policy.correctFeedbackMilliseconds).seconds
+        }
+        let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
+                                          seen: lastStep.mapValues { step - $0 }, at: start,
+                                          budget: max(0, today - spent), costs: costs)
+        plan.reorder(&ids, startingAt: queue.shown == nil ? 0 : 1,
+                     fixed: Set(queue.retries.keys).union(queue.priority.keys), decisions: decisions)
+        return (ids, decisions.first?.load)
+    }
+
     func simulate() throws -> [Scenario] {
         try Task.checkCancellation()
         let entries = Dictionary(uniqueKeysWithValues: words.map { ($0.id, $0) })
@@ -77,6 +106,7 @@ struct ExamForecast: Sendable {
             }
         }
         let planner = LearningPlanner()
+        let current = try currentOrder(using: planner)
         let pace = min(normal, recent ?? normal * 0.5)
         let scenarios = [("平常設定", normal, 1.0),
                          (recent == nil ? "假設只用一半時間" : "近期投入（以設定為限）", pace, 1.0),
@@ -97,6 +127,8 @@ struct ExamForecast: Sendable {
             var deferred = queue.nextPriority
             var shown = queue.shown
             if let id = queue.submittedOrExtra {
+                // An unfinished extra card is revealed before regular practice, outside its quota.
+                if queue.unrevealedExtraCard { model.expose(id, at: start) }
                 policy.recordRecent(id, in: &recentWords)
                 pending.removeValue(forKey: id)
                 retries.remove(id)
@@ -108,7 +140,7 @@ struct ExamForecast: Sendable {
                 let allowance = number == 0 ? today * (seconds / normal) - spent : seconds
                 var budget = min(allowance, min(exam.deadline, nextDay).timeIntervalSince(date))
                 var quota = number == 0 ? queue.remainingCount : Int.max
-                var remaining = number == 0 ? queue.remaining : nil
+                var remaining = number == 0 ? current.ids : nil
                 var continuing = remaining != nil
                 func question(_ word: StudyWord, step: Int, unique: Bool = true) -> (exercise: Exercise, seconds: Double) {
                     let exercise: Exercise
@@ -116,7 +148,7 @@ struct ExamForecast: Sendable {
                     let detail: CardDetail
                     if unique, let direction = pending[word.id] {
                         exercise = Exercise(entry: word, mode: .card, direction: direction, options: [])
-                        detail = queue.reviewDetails[word.id] ?? .standard
+                        detail = queue.cardHistory.detail(word, first: false)
                     } else {
                         exercise = planner.exercise(entry: word, catalog: catalog, step: step, policy: policy,
                                                     paused: paused, memory: model, at: date, diagnostic: diagnostic.contains(word.id))
@@ -129,10 +161,10 @@ struct ExamForecast: Sendable {
                 while budget > 0 && quota > 0 {
                     let order: [String]
                     let load: Double?
-                    if let current = remaining, !current.isEmpty {
-                        order = current.map(\.id)
+                    if let ids = remaining, !ids.isEmpty {
+                        order = ids
                         remaining = nil
-                        load = queue.load
+                        load = current.load
                     } else {
                         // Only a new schedule promotes deferred cards and unspent retry slots.
                         pending.merge(deferred) { existing, _ in existing }
