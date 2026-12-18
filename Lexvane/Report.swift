@@ -43,19 +43,25 @@ enum ReportTarget {
             item = "缺詞：\(missingTerm)"
         case .entry(let word): item = "詞條：\(word.word)（\(word.id)）"
         case .prompt(let exercise):
-            let mode = switch exercise.mode {
-            case .card: "單字卡"
-            case .choice: "選擇題"
-            case .delayed: "延遲顯示選項的選擇題"
-            }
-            let direction = exercise.direction == .englishToChinese ? "英翻中" : "中翻英"
-            item = "題目：\(exercise.prompt)（\(mode)・\(direction)）"
+            item = "題目：\(exercise.prompt)（\(exercise.reportDescription)）"
         case .question(let exercise):
             let options = exercise.options.map(\.id).joined(separator: ",")
             item = "題目：\(exercise.entry.id)｜\(exercise.mode.rawValue)｜\(exercise.direction.rawValue)\n選項：\(options)"
         }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return "lexvane｜\(issue)\n\(item)\n詞庫版本：\(version)" + (trimmed.isEmpty ? "" : "\n備註：\(trimmed)")
+    }
+}
+
+private extension Exercise {
+    var reportDescription: String {
+        let type = switch mode {
+        case .card: "單字卡"
+        case .choice: "選擇題"
+        case .delayed: "延遲顯示選項的選擇題"
+        }
+        let translation = direction == .englishToChinese ? "英翻中" : "中翻英"
+        return "\(type)・\(translation)"
     }
 }
 
@@ -104,44 +110,89 @@ struct ReportView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var issue = 0
     @State private var note = ""
-    @State private var copied = false
+
+    private func summary(_ title: String, type: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.title2.bold())
+            Text("\(type) · 詞庫版本 \(version)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var reportItem: some View {
+        switch target {
+        case .missing:
+            if let term = target.missingTerm {
+                summary(term, type: "缺詞")
+            }
+        case .entry(let word):
+            summary(word.word, type: "詞條")
+            DisclosureGroup("附上的詞條編號") {
+                Text(word.id).font(.footnote)
+            }
+        case .prompt(let exercise):
+            summary(exercise.prompt, type: exercise.reportDescription)
+        case .question(let exercise):
+            summary(exercise.prompt, type: exercise.reportDescription)
+            DisclosureGroup("附上的題目與選項編號") {
+                Text("題目：\(exercise.entry.id)")
+                Text("選項：\(exercise.options.map(\.id).joined(separator: "、"))")
+            }
+            .font(.subheadline)
+        }
+    }
 
     var body: some View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
         NavigationStack {
             Form {
+                Section { reportItem }
                 Section {
-                    Picker("問題類型", selection: $issue) {
+                    Picker("錯誤類型", selection: $issue) {
                         ForEach(target.issues.indices, id: \.self) { Text(target.issues[$0]) }
                     }
-                    TextField("備註（選填）", text: $note, axis: .vertical)
-                        .lineLimit(2...5)
+                    VStack(alignment: .leading, spacing: 10) {
+                        LabeledContent("備註（選填）") {
+                            Text("\(note.count) / \(ReportTarget.noteLimit) 字")
+                                .font(.footnote.monospacedDigit())
+                        }
+                        TextField("備註（選填）", text: $note, prompt: Text("請描述哪裡有誤"), axis: .vertical)
+                            .lineLimit(4...8)
+                    }
+                    .padding(.vertical, 6)
                 } footer: {
-                    Text("備註 \(note.count) / \(ReportTarget.noteLimit) 字。請勿填寫姓名、學校或其他個人資料。")
-                    if note.count > ReportTarget.noteLimit {
-                        Text("備註過長，請縮短後再分享或複製。").foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if note.count > ReportTarget.noteLimit {
+                            Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
+                                .foregroundStyle(.red)
+                        }
+                        Text("請勿填寫姓名、學校或其他個資。")
                     }
                 }
-                if let text {
-                    Section("回報預覽") {
-                        Text(text).fixedSize(horizontal: false, vertical: true)
+                Section {
+                    ShareLink(item: text ?? "") {
+                        Text("送出").font(.headline).frame(maxWidth: .infinity)
                     }
-                    Section {
-                        ShareLink(item: text) { Label("分享回報", systemImage: "square.and.arrow.up") }
-                        Button(copied ? "已複製" : "複製回報", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            UIPasteboard.general.string = text
-                            copied = true
-                        }
-                    } footer: {
-                        Text("分享可能揭露寄件者姓名或帳號。請先確認預覽內容，App 不會自動送出。")
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(text == nil)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                } footer: {
+                    Text("點「送出」會開啟系統分享，由你選擇收件人或複製內容。分享時可能顯示你的姓名或帳號。")
                 }
             }
-            .onChange(of: text) { copied = false }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("回報錯誤")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("關閉") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
         }
     }
 }
