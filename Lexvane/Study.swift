@@ -223,6 +223,7 @@ struct Presentation: Codable, Identifiable {
     var probability: Double?
     var snapshot: MemorySnapshot?
     var reason: String?
+    var reviewGap: ReviewGap?
     var extra: Bool?
     var scopeCount: Int?
     var daysLeft: Int?
@@ -254,7 +255,8 @@ struct ReviewEvidence: Codable {
     let presentedAt: Date?
     let scopeCount: Int?
     let eligible: Bool
-    let lastExposure: Date?
+    var lastExposure: Date?
+    var reviewGap: ReviewGap?
     let daysLeft: Int?
     let budget: Double
     var spacedAtPresentation: Bool?
@@ -490,6 +492,7 @@ enum StudyEvent: Codable {
                     try check(code, expected: SQLITE_ROW, database: db)
                     let id = String(cString: sqlite3_column_text(statement, 0))
                     let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
+                    hasLookupHistory = true
                     remember(.exposure(id, date))
                 }
             }
@@ -708,6 +711,83 @@ enum StudyEvent: Codable {
                         load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
     }
 
+    private(set) var hasLookupHistory = false
+
+    func clearingLookupHistory() throws -> StudySession {
+        guard !file.retired else { throw CocoaError(.fileNoSuchFile) }
+        // Deletion and replay share the same transaction. Only retire the live
+        // session once the replacement is ready and SQLite has committed.
+        let replacement = try StudySession(catalog: catalog, url: file.fileURL, policy: policy,
+                                           calendar: plan.calendar, populate: removeLookups, now: now)
+        file.retired = true
+        return replacement
+    }
+
+    private func removeLookups(_ db: OpaquePointer) throws {
+        try check(sqlite3_exec(db, """
+            PRAGMA secure_delete = ON;
+            DELETE FROM events WHERE expires IS NOT NULL;
+            DELETE FROM repeat_exposure;
+            """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var changes: [(Int64, Data)] = []
+        try withStatement(db, sql: "SELECT id, data FROM events ORDER BY id") { statement in
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                try check(code, expected: SQLITE_ROW, database: db)
+                guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
+                let event = try decoder.decode(StudyEvent.self, from: data)
+                if let updated = removingLookupDetails(from: event) {
+                    changes.append((sqlite3_column_int64(statement, 0), try encoder.encode(updated)))
+                }
+            }
+        }
+        try withStatement(db, sql: "UPDATE events SET data = ? WHERE id = ?") { statement in
+            for (id, data) in changes {
+                try data.withUnsafeBytes { bytes in
+                    defer { sqlite3_clear_bindings(statement) }
+                    try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
+                              expected: SQLITE_OK, database: db)
+                    try check(sqlite3_bind_int64(statement, 2, id), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                    try check(sqlite3_reset(statement), expected: SQLITE_OK, database: db)
+                }
+            }
+        }
+    }
+
+    private func removingLookupDetails(from event: StudyEvent) -> StudyEvent? {
+        switch event {
+        case .recognized(let id, let option, let choice, let date, var evidence?):
+            guard let exposure = evidence.lastExposure else { return nil }
+            evidence.reviewGap = ReviewGap(shown: evidence.presentedAt ?? date, exposure: exposure)
+            evidence.lastExposure = nil
+            return .recognized(id, optionID: option, choice: choice, date, evidence: evidence)
+        case .shown(var shown):
+            let pending = shown.id == presentation?.id && feedback == nil && shown.exercise.mode != .card
+            guard pending || shown.reason?.contains("查詢") == true else { return nil }
+            if shown.reason?.contains("查詢") == true { shown.reason = "一般複習" }
+            if pending { shown.reviewGap = reviewGap(for: shown) }
+            return .shown(shown)
+        case .planned(let day, let order, let target, let reasons?, let load, let comparison, let keep):
+            let retained = reasons.filter { !$0.value.contains("查詢") }
+            guard retained.count != reasons.count else { return nil }
+            return .planned(day: day, order: order, target: target, reasons: retained,
+                            load: load, comparison: comparison, keepProgress: keep)
+        default: return nil
+        }
+    }
+
+    private func reviewGap(for shown: Presentation) -> ReviewGap? {
+        let exercise = shown.exercise
+        let exposure = memory.status(exercise.entry.id, direction: exercise.direction, at: shown.date).lastExposure
+        if let exposure, exposure >= shown.date { return .revealed }
+        return shown.reviewGap ?? exposure.map { ReviewGap(shown: shown.date, exposure: $0) }
+    }
+
     func open(_ entry: StudyWord, at time: Date? = nil) throws {
         let date = time ?? now()
         if let last = lastOpened[entry.id], (0..<60).contains(date.timeIntervalSince(last)) {
@@ -842,12 +922,11 @@ enum StudyEvent: Codable {
         let date = now()
         let day = plan.day(containing: date)
         let question = presentation.exercise
-        let wordID = question.entry.id
-        let exposure = memory.status(wordID, direction: question.direction, at: date).lastExposure
+        let gap = reviewGap(for: presentation)
         let eligible = presentation.version == catalog.version && presentation.day == day && date >= presentation.date
-            && (exposure ?? .distantPast) < presentation.date
+            && gap != .revealed
         let evidence = ReviewEvidence(version: 2, day: day, presentedAt: presentation.date, scopeCount: presentation.scopeCount,
-                                      eligible: eligible, lastExposure: exposure, daysLeft: presentation.daysLeft,
+                                      eligible: eligible, reviewGap: gap, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,
                                       spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load)
         try record(.recognized(id, optionID: option.id, choice: question.label(for: option), date, evidence: evidence))
@@ -1112,6 +1191,8 @@ enum StudyEvent: Codable {
             // The original lookup expires independently of its effect on this answer.
             if let exposure = evidence?.lastExposure,
                exposure != memory.status(id, direction: direction, at: answer.date).lastExposure {
+                // A legacy answer can outlive the expiring lookup that supplied this timestamp.
+                hasLookupHistory = true
                 memory.expose(id, at: exposure)
             }
             let prior = pendingCorrections.contains(id)
@@ -1121,7 +1202,8 @@ enum StudyEvent: Codable {
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
-                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load)
+                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load,
+                          reviewGap: evidence?.reviewGap)
             if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
                 pendingCorrections.remove(id)
             }
@@ -1148,6 +1230,7 @@ enum StudyEvent: Codable {
             activeExams = nil
             needsPlan = true
         case .insight(let insight):
+            if case .dismissLookup = insight { hasLookupHistory = true }
             applyInsight(insight)
         case .cancelComparison(let day):
             remember(.cancelComparison(day))
@@ -1169,6 +1252,7 @@ enum StudyEvent: Codable {
             slices.append(slice)
             addSeconds(slice.seconds, on: slice.day, extra: presentation?.extra == true)
         case .planned(let day, let order, let count, let reasons, let load, let comparison, let keepProgress):
+            if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }
             plannedDay = day
             needsPlan = false
             stoppedForToday = false
@@ -1191,6 +1275,7 @@ enum StudyEvent: Codable {
             retries.removeAll()
             index = 0
         case .opened(let id, let date):
+            hasLookupHistory = true
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
             remember(.exposure(id, date))
@@ -1218,6 +1303,7 @@ enum StudyEvent: Codable {
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(let shown):
+            if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
             step += 1
             let id = shown.exercise.entry.id
             alignShownWord(id)

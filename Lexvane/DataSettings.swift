@@ -11,6 +11,7 @@ struct DataSettings: View {
     @State private var importing = false
     @State private var backup: StudyBackup?
     @State private var deleting = false
+    @State private var clearingHistory = false
     @State private var confirmingDeletion = false
     @State private var busy = false
     @State private var message: String?
@@ -19,6 +20,27 @@ struct DataSettings: View {
         NavigationStack {
             Form {
                 backupSection
+                if let session {
+                    Section {
+                        Button("清除查詢紀錄", systemImage: "clock.arrow.circlepath", role: .destructive) {
+                            clearingHistory = true
+                        }
+                        .disabled(!session.hasLookupHistory)
+                    } footer: {
+                        Text(session.hasLookupHistory ? "保留作答、學習進度、考試與時間設定。" : "目前沒有查詢紀錄。")
+                    }
+                    .alert("清除查詢紀錄？", isPresented: $clearingHistory) {
+                        Button("清除", role: .destructive) {
+                            perform {
+                                replaced(try session.clearingLookupHistory())
+                                message = "已清除這台裝置上的查詢紀錄。"
+                            }
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("將刪除最近查詢、暫不推薦與待診斷的查詢紀錄。已看過答案的題目仍依原規則評分。已匯出的備份不受影響。")
+                    }
+                }
                 deletionSection
             }
             .navigationTitle("設定")
