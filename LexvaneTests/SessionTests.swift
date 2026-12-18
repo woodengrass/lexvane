@@ -484,6 +484,37 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.todayTarget, target)
     }
 
+    func testSuspendingPreviousAnswerKeepsEarlierIdenticalReviewAndCurrentFeedback() throws {
+        let study = try session()
+        func answer(_ word: StudyWord, correct: Bool) throws -> Presentation {
+            let exercise = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
+                                    options: Array(words.prefix(4)))
+            let shown = Presentation(id: UUID(), exercise: exercise, version: "test", date: now,
+                                     delaySeconds: 0, day: study.plan.day(containing: now))
+            try study.record(.shown(shown))
+            try study.answer(correct ? word.id : words[3].id, for: shown.id)
+            return shown
+        }
+        let first = try answer(words[0], correct: true)
+        try study.next(first.id)
+        now.addTimeInterval(2 * 86400)
+        let previous = try answer(words[0], correct: false)
+        try study.next(previous.id)
+        let current = try answer(words[1], correct: true)
+        XCTAssertEqual(study.memory.status(words[0].id, direction: .englishToChinese, at: now).lastReview, previous.date)
+        try study.pause(previous.id)
+        for state in [study, try session()] {
+            XCTAssertEqual(state.answers.map(\.correct), [true, false, true])
+            XCTAssertEqual(state.paused, [previous.exercise.questionID])
+            XCTAssertEqual(state.presentation?.id, current.id)
+            XCTAssertEqual(state.feedback?.exercise, current.exercise)
+            XCTAssertEqual(state.memory.status(words[1].id, direction: .englishToChinese, at: now).lastReview, current.date)
+            let status = state.memory.status(words[0].id, direction: .englishToChinese, at: now)
+            XCTAssertEqual(status.lastReview, first.date)
+            XCTAssertEqual(status.lastExposure, previous.date)
+        }
+    }
+
     func testLookupExpiryAndSuspensionCannotAddEvidenceDuringReplay() throws {
         let original = try session()
         try original.add(words)
