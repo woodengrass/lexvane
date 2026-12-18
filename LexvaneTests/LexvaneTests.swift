@@ -4,9 +4,7 @@ import SQLite3
 
 final class StudyTests: XCTestCase {
     private let entry = StudyWord(id: "w1", word: "take", aliases: ["took"], partOfSpeech: "v.",
-                                  meaning: "搭乘", example: "Take a bus.", translation: "搭公車。",
-                                  prompt: "I ___ a bus.", options: ["read", "take", "make", "play"],
-                                  explanation: "take a bus 表示搭公車。")
+                                  meaning: "搭乘", example: "Take a bus.", translation: "搭公車。")
 
     func testAliasPrefixAndExactBatch() {
         let catalog = Catalog(words: [entry], version: "test")
@@ -21,64 +19,180 @@ final class StudyTests: XCTestCase {
     func testResumeFeedbackWithoutScoringTwiceAndReplay() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
-        let catalog = Catalog(words: [entry], version: "test")
+        let words = StudyWord.previewWords
+        let entry = words[0]
+        let catalog = Catalog(words: words, version: "demo-2")
         let first = try StudySession(catalog: catalog, url: url)
         try first.open(entry)
         XCTAssertTrue(first.queue.isEmpty)
         try first.add([entry, entry])
-        try first.submit("read", for: entry)
+        try first.present(entry)
+        let card = try XCTUnwrap(first.presentation)
+        XCTAssertEqual(card.exercise.mode, .card)
+        try first.next(card.id)
+        XCTAssertEqual(first.current, entry)
+        try first.reveal(true, for: card.id)
+        let back = try StudySession(catalog: catalog, url: url)
+        XCTAssertTrue(back.revealed)
+        try back.select(entry.id, for: card.id)
+        try back.submit(card.id)
+        try back.next(card.id)
+        XCTAssertTrue(back.answers.isEmpty)
+        XCTAssertNil(back.current)
+        try back.restart()
+        try back.present(entry)
+        let choice = try XCTUnwrap(back.presentation)
+        XCTAssertEqual(choice.exercise.mode, .choice)
+        XCTAssertEqual(choice.exercise.direction, .chineseToEnglish)
+        let wrong = try XCTUnwrap(choice.exercise.options.first { $0.id != entry.id })
+        try back.select(wrong.id, for: choice.id)
+        try back.submit(choice.id)
         let resumed = try StudySession(catalog: catalog, url: url)
-        try resumed.submit("take", for: entry)
+        try resumed.select(entry.id, for: choice.id)
+        try resumed.submit(choice.id)
         XCTAssertEqual(resumed.recent, [entry])
         XCTAssertEqual(resumed.queue, [entry])
-        XCTAssertEqual(resumed.answers.map(\.choice), ["read"])
+        XCTAssertEqual(resumed.answers.map(\.choice), [wrong.word])
+        XCTAssertEqual(resumed.feedback?.option, wrong)
         XCTAssertEqual(resumed.feedback?.correct, false)
-        try resumed.next()
+        try resumed.next(choice.id)
         XCTAssertNil(resumed.current)
         try resumed.restart()
         XCTAssertEqual(resumed.current, entry)
         XCTAssertNil(resumed.feedback)
-        try resumed.submit("take", for: entry)
+        try resumed.present(entry)
+        let delayed = try XCTUnwrap(resumed.presentation)
+        XCTAssertEqual(delayed.exercise.mode, .delayed)
+        XCTAssertEqual(delayed.exercise.direction, .englishToChinese)
+        try resumed.reveal(true, for: card.id)
+        try resumed.select(entry.id, for: delayed.id)
+        try resumed.submit(delayed.id)
+        XCTAssertFalse(resumed.revealed)
+        XCTAssertNil(resumed.selection)
+        XCTAssertNil(resumed.feedback)
+        try resumed.reveal(false, for: delayed.id)
+        try resumed.select(entry.id, for: delayed.id)
+        try resumed.submit(delayed.id)
         XCTAssertEqual(resumed.answers.map(\.correct), [false, true])
+        XCTAssertEqual(resumed.feedback?.choice, entry.meaning)
+        XCTAssertEqual(resumed.feedback?.reveal.manual, false)
     }
 
     func testSingleQuestionReport() {
-        let report = ReportTarget.question(entry).text(version: "test", issue: "解析", note: "  請核對 ")
-        XCTAssertEqual(report, "lexvane｜解析\n題目：w1\n詞庫版本：test\n備註：請核對")
+        let exercise = Exercise(entry: entry, mode: .delayed, direction: .englishToChinese,
+                                options: [StudyWord.previewWords[1], entry, StudyWord.previewWords[0], StudyWord.previewWords[2]])
+        let report = ReportTarget.question(exercise).text(version: "test", issue: "選項或正解", note: "  請核對 ")
+        XCTAssertEqual(report, "lexvane｜選項或正解\n題目：w1｜delayed｜englishToChinese\n選項：demo-02,w1,demo-01,demo-03\n詞庫版本：test\n備註：請核對")
     }
 }
 
 final class LexvaneTests: XCTestCase {
+    func testLegacyPracticeStaysOnDiskWithoutResuming() throws {
+        try withTemporaryDatabase { url in
+            let words = StudyWord.previewWords
+            let catalog = Catalog(words: words, version: "demo-2")
+            let date = Date()
+            let old = try StudySession(catalog: catalog, url: url)
+            try old.add([words[1], words[0]])
+            try old.open(words[0], at: date)
+            let word = #"{"id":"demo-02","word":"borrow","aliases":[],"partOfSpeech":"動詞","meaning":"借入","example":"","translation":"","prompt":"___","options":["borrow"],"explanation":"old"}"#
+            try rawExecute(url, sql: """
+                INSERT INTO events(data) VALUES
+                ('{"presented":{"_0":\(word),"_1":"demo-1","_2":0}}'),
+                ('{"selected":{"_0":"demo-02","_1":"borrow","_2":0}}'),
+                ('{"answered":{"_0":{"question":\(word),"version":"demo-1","choice":"borrow","date":0}}}'),
+                ('{"paused":{"_0":"demo-02","_1":0}}'), ('{"next":{}}'), ('{"restart":{}}');
+                """)
+            let resumed = try StudySession(catalog: catalog, url: url)
+            try resumed.open(words[0], at: date.addingTimeInterval(59))
+            XCTAssertEqual(resumed.recent, [words[0]])
+            XCTAssertEqual(resumed.queue, [words[1], words[0]])
+            XCTAssertTrue(resumed.answers.isEmpty)
+            XCTAssertTrue(resumed.paused.isEmpty)
+            XCTAssertNil(resumed.selection)
+            XCTAssertNil(resumed.feedback)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 8)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_extract(CAST(data AS TEXT), '$.presented._0.prompt') = '___'"), 1)
+        }
+    }
+
     func testResumeSelectionBeforeScoringAndPauseAfterFeedback() throws {
         try withTemporaryDatabase { url in
             let words = StudyWord.previewWords
-            let catalog = Catalog(words: words, version: "demo-1")
+            let catalog = Catalog(words: words, version: "demo-2")
             let first = words[0]
-            let session = try StudySession(catalog: catalog, url: url)
+            let policy = try PracticePolicy.bundled()
+            let session = try StudySession(catalog: catalog, url: url, policy: policy)
             try session.add([first])
             try session.present(first)
-            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_extract(CAST(data AS TEXT), '$.presented._0.options[0]') = 'inspect'"), 1)
-            try session.select("inspect", for: first)
-            let resumed = try StudySession(catalog: catalog, url: url)
-            XCTAssertEqual(resumed.selection, "inspect")
+            let card = try XCTUnwrap(session.presentation)
+            try session.reveal(true, for: card.id)
+            try session.next(card.id)
+            try session.restart()
+            try session.present(first)
+            let shown = try XCTUnwrap(session.presentation)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_array_length(CAST(data AS TEXT), '$.shown._0.exercise.options') = 4"), 1)
+            let wrong = try XCTUnwrap(shown.exercise.options.first { $0.id != first.id })
+            try session.select(wrong.word, for: shown.id)
+            XCTAssertNil(session.selection)
+            try session.select(wrong.id, for: shown.id)
+            let updated = Catalog(words: words.reversed(), version: "later")
+            let resumed = try StudySession(catalog: updated, url: url)
+            try resumed.present(first)
+            XCTAssertEqual(resumed.presentation?.id, shown.id)
+            XCTAssertEqual(resumed.presentation?.exercise, shown.exercise)
+            XCTAssertEqual(resumed.selection, wrong.id)
             XCTAssertTrue(resumed.answers.isEmpty)
-            try resumed.submit("inspect", for: first)
-            try resumed.pause(first)
+            try resumed.submit(shown.id)
+            try resumed.pause(shown.id)
             let review = try StudySession(catalog: catalog, url: url)
-            XCTAssertEqual(review.feedback?.question, first)
+            XCTAssertEqual(review.feedback?.exercise.entry, first)
+            XCTAssertEqual(review.feedback?.version, "demo-2")
             XCTAssertEqual(review.answers.map(\.correct), [false])
             XCTAssertTrue(review.paused.contains(first.id))
-            try review.next()
+            try review.next(shown.id)
             try review.restart()
             XCTAssertNil(review.current)
             try review.add([first, words[1]])
             XCTAssertEqual(review.current, words[1])
             XCTAssertNil(review.selection)
-            try review.submit(words[1].word, for: words[1])
-            try review.next()
+            try review.present(words[1])
+            let delayed = try XCTUnwrap(review.presentation)
+            try review.reveal(true, for: delayed.id)
+            try review.reveal(false, for: delayed.id)
+            try review.select(words[1].id, for: delayed.id)
+            try review.submit(delayed.id)
+            try review.next(delayed.id)
             let again = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(again.answers.last?.reveal.manual, true)
             try again.restart()
             XCTAssertEqual(again.current, words[1])
+        }
+    }
+
+    func testConfiguredChoicesFallBackToUnscoredCardWhenInsufficient() throws {
+        try withTemporaryDatabase { url in
+            let words = Array(StudyWord.previewWords.prefix(3))
+            let catalog = Catalog(words: words, version: "test")
+            let session = try StudySession(catalog: catalog, url: url, policy: PracticePolicy(choiceCount: 3, choiceDelaySeconds: 6))
+            try session.add(words)
+            try session.present(words[0])
+            let card = try XCTUnwrap(session.presentation)
+            try session.reveal(true, for: card.id)
+            try session.next(card.id)
+            try session.present(words[1])
+            let choice = try XCTUnwrap(session.presentation)
+            XCTAssertEqual(choice.exercise.options.count, 3)
+            try session.select(words[1].id, for: choice.id)
+            try session.submit(choice.id)
+            try session.next(choice.id)
+            let reopened = try StudySession(catalog: catalog, url: url, policy: PracticePolicy.bundled())
+            try reopened.present(words[2])
+            let fallback = try XCTUnwrap(reopened.presentation)
+            XCTAssertEqual(fallback.exercise.mode, .card)
+            try reopened.reveal(true, for: fallback.id)
+            try reopened.next(fallback.id)
+            XCTAssertEqual(reopened.answers.map(\.option), [words[1]])
         }
     }
 

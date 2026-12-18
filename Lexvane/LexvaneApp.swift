@@ -41,8 +41,9 @@ private struct StudyRoot: View {
         do {
             let folder = URL.applicationSupportDirectory
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-1")
-            session = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"))
+            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
+            session = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
+                                       policy: PracticePolicy.bundled())
         } catch {
             failed = true
         }

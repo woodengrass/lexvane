@@ -26,7 +26,7 @@ struct PracticeView: View {
                         if session.allPaused {
                             Text("所有題目已暫停。請到「字典」加入其他單字。")
                         } else {
-                            Text("範例練習 · 本輪已作答 \(session.index + (session.feedback == nil ? 0 : 1)) / \(session.queue.count) 題")
+                            Text("範例練習 · 本輪已練習 \(session.index + (session.feedback == nil ? 0 : 1)) / \(session.queue.count) 個單字")
                         }
                     }
                     Section("已加入") {
@@ -49,8 +49,8 @@ struct PracticeView: View {
 
     private var action: String {
         if session.current == nil { return "再練一次" }
-        if session.feedback != nil { return "繼續看解析" }
-        return session.index == 0 && session.selection == nil ? "開始練習" : "繼續練習"
+        if session.feedback != nil { return "繼續看答案" }
+        return session.index == 0 && session.presentation == nil ? "開始練習" : "繼續練習"
     }
 }
 
@@ -62,30 +62,30 @@ private struct QuizView: View {
 
     var body: some View {
         Group {
-            if let entry = session.current {
+            if let shown = session.presentation {
+                let entry = shown.exercise.entry
                 List {
-                    Section("第 \(session.index + 1) 題，共 \(session.queue.count) 題") {
-                        Text(entry.prompt).font(.title3).lineSpacing(4).padding(.vertical, 8)
-                    }
                     if let answer = session.feedback {
-                        Section {
-                            Label(answer.correct ? "答對了" : "你選了 \(answer.choice)",
+                        Section(shown.exercise.prompt) {
+                            Label(answer.correct ? "答對了" : "答錯了",
                                   systemImage: answer.correct ? "checkmark.circle.fill" : "xmark.circle")
                                 .font(.headline)
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("正解：\(answer.question.word) · \(answer.question.meaning)").bold()
-                                Text(answer.question.explanation).lineSpacing(4)
+                                Text("正解：\(entry.word) · \(entry.meaning)").bold()
+                                if !answer.correct {
+                                    Text("你選了：\(answer.option.word) · \(answer.option.meaning)")
+                                }
                             }
                             .padding(.vertical, 6)
                         }
                         Button(session.allPaused ? "返回學習" : session.index + 1 == session.queue.count ? "完成練習" : "下一題") {
                             do {
                                 let returnToStudy = session.allPaused
-                                try session.next()
+                                try session.next(shown.id)
                                 if returnToStudy { dismiss() }
                             } catch { failed = true }
                         }
-                        ReportButton(target: .question(answer.question), version: answer.version, title: "回報題目錯誤")
+                        ReportButton(target: .question(answer.exercise), version: answer.version, title: "回報題目錯誤")
                         if session.paused.contains(entry.id) {
                             Label(session.allPaused ? "所有題目已暫停。請到「字典」加入其他單字。" : "這題已暫停，重練時會跳過。",
                                   systemImage: "pause.circle")
@@ -93,7 +93,7 @@ private struct QuizView: View {
                             Button("暫停這題", systemImage: "pause.circle") { confirmingPause = true }
                                 .confirmationDialog("暫停這題？", isPresented: $confirmingPause, titleVisibility: .visible) {
                                     Button("確認暫停", role: .destructive) {
-                                        do { try session.pause(answer.question) } catch { failed = true }
+                                        save { try session.pause(shown.id) }
                                     }
                                     Button("取消", role: .cancel) {}
                                 } message: {
@@ -101,36 +101,25 @@ private struct QuizView: View {
                                 }
                         }
                     } else {
-                        Section("選出最適合的單字") {
-                            ForEach(entry.options, id: \.self) { option in
-                                Button {
-                                    do { try session.select(option, for: entry) } catch { failed = true }
-                                } label: {
-                                    HStack {
-                                        Text(option).foregroundStyle(.primary)
-                                        Spacer()
-                                        Image(systemName: session.selection == option ? "checkmark.circle.fill" : "circle")
-                                            .accessibilityHidden(true)
-                                    }
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
-                                }
-                                .accessibilityAddTraits(session.selection == option ? .isSelected : [])
-                                .onAppear {
-                                    if option == entry.options.first {
-                                        do { try session.present(entry) } catch { failed = true }
-                                    }
-                                }
+                        ExerciseView(exercise: shown.exercise, selection: session.selection, revealed: session.revealed,
+                                     select: { option in save { try session.select(option, for: shown.id) } },
+                                     reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
+                                     submit: { save { try session.submit(shown.id) } },
+                                     advance: { save { try session.next(shown.id) } },
+                                     delay: .seconds(shown.delaySeconds))
+                        if shown.exercise.mode == .card && session.revealed {
+                            Section {
+                                ReportButton(target: .entry(entry), version: shown.version, title: "回報詞條錯誤")
+                            } header: {
+                                Text("單字卡不計分 · 辨認未驗證")
                             }
                         }
-                        Button("提交答案") {
-                            guard let selection = session.selection else { return }
-                            do { try session.submit(selection, for: entry) } catch { failed = true }
-                        }
-                        .disabled(session.selection == nil)
                     }
                 }
-                .id(entry.id)
+                .id(shown.id)
+                .navigationTitle("第 \(session.index + 1) 個，共 \(session.queue.count) 個單字")
+            } else if let entry = session.current {
+                ProgressView().onAppear { save { try session.present(entry) } }
             } else if session.allPaused {
                 ContentUnavailableView("所有題目已暫停", systemImage: "pause.circle",
                                        description: Text("請到「字典」加入其他單字。"))
@@ -138,7 +127,7 @@ private struct QuizView: View {
                 ContentUnavailableView {
                     Label("本輪練習完成", systemImage: "checkmark.circle")
                 } description: {
-                    Text("已完成 \(session.queue.count) 題語境選詞。")
+                    Text("已練習 \(session.queue.count) 個單字。單字卡不計分，辨認未驗證。")
                 } actions: {
                     Button("再練一次") {
                         do { try session.restart() } catch { failed = true }
@@ -147,8 +136,11 @@ private struct QuizView: View {
                 }
             }
         }
-        .navigationTitle("語境選詞")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SaveFailure(showing: $failed))
+    }
+
+    private func save(_ action: () throws -> Void) {
+        do { try action() } catch { failed = true }
     }
 }

@@ -3,13 +3,13 @@ import SwiftUI
 enum ReportTarget {
     case missing(String)
     case entry(StudyWord)
-    case question(StudyWord)
+    case question(Exercise)
 
     var issues: [String] {
         switch self {
         case .missing: ["未收錄", "找不到詞形", "其他"]
         case .entry: ["詞義或詞性", "例句或翻譯", "拼字或詞形", "其他"]
-        case .question: ["題意不清", "選項或正解", "解析", "其他"]
+        case .question: ["題意不清", "選項或正解", "其他"]
         }
     }
 
@@ -39,7 +39,9 @@ enum ReportTarget {
             guard let missingTerm else { return nil }
             item = "缺詞：\(missingTerm)"
         case .entry(let word): item = "詞條：\(word.word)（\(word.id)）"
-        case .question(let word): item = "題目：\(word.id)"
+        case .question(let exercise):
+            let options = exercise.options.map(\.id).joined(separator: ",")
+            item = "題目：\(exercise.entry.id)｜\(exercise.mode.rawValue)｜\(exercise.direction.rawValue)\n選項：\(options)"
         }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return "lexvane｜\(issue)\n\(item)\n詞庫版本：\(version)" + (trimmed.isEmpty ? "" : "\n備註：\(trimmed)")

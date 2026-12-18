@@ -10,9 +10,28 @@ struct StudyWord: Identifiable, Codable, Hashable {
     let meaning: String
     let example: String
     let translation: String
-    let prompt: String
-    let options: [String]
-    let explanation: String
+}
+
+struct PracticePolicy: Decodable {
+    let choiceCount: Int
+    let choiceDelaySeconds: Int
+
+    static func bundled() throws -> PracticePolicy {
+        struct Policy: Decodable {
+            struct Product: Decodable { let practice: PracticePolicy }
+            let product: Product
+        }
+        guard let url = Bundle.main.url(forResource: "policy-v1", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let practice = try decoder.decode(Policy.self, from: Data(contentsOf: url)).product.practice
+        guard (2...8).contains(practice.choiceCount), (1...30).contains(practice.choiceDelaySeconds) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return practice
+    }
 }
 
 struct Catalog {
@@ -55,23 +74,41 @@ struct Catalog {
     }
 }
 
-struct PracticeAnswer: Codable {
-    let question: StudyWord
-    let choice: String
+struct Presentation: Codable, Identifiable {
+    let id: UUID
+    let exercise: Exercise
     let version: String
     let date: Date
-    var correct: Bool { choice.caseInsensitiveCompare(question.word) == .orderedSame }
+    let delaySeconds: Int
+}
+
+struct Reveal: Codable {
+    let date: Date
+    let manual: Bool
+}
+
+struct PracticeAnswer {
+    let exercise: Exercise
+    let version: String
+    let reveal: Reveal
+    let option: StudyWord
+    let choice: String
+    let date: Date
+    var correct: Bool { option.id == exercise.entry.id }
 }
 
 private enum StudyEvent: Codable {
     case opened(String, Date)
     case added([String])
-    case presented(StudyWord, String, Date)
-    case selected(String, String, Date)
-    case answered(PracticeAnswer)
-    case paused(String, Date)
-    case next
-    case restart
+    // Decode the demo-1 case names without reading the retired sentence payloads.
+    case presented, selected, answered, paused, next, restart
+    case shown(Presentation)
+    case revealed(UUID, Reveal)
+    case draft(UUID, String, Date)
+    case recognized(UUID, optionID: String, choice: String, Date)
+    case suspended(UUID, Date)
+    case advanced(UUID, Date)
+    case newRound
 }
 
 @Observable final class StudySession {
@@ -85,15 +122,20 @@ private enum StudyEvent: Codable {
     private(set) var selection: String?
     private(set) var paused: Set<String> = []
     private var lastOpened: [String: Date] = [:]
-    private var presentation: (question: StudyWord, version: String)?
+    private let policy: PracticePolicy
+    private var step = 0
+    private(set) var presentation: Presentation?
+    private var revealInfo: Reveal?
+    var revealed: Bool { revealInfo != nil }
     var current: StudyWord? {
-        feedback?.question ?? presentation?.question ?? (queue.indices.contains(index) ? queue[index] : nil)
+        presentation?.exercise.entry ?? (queue.indices.contains(index) ? queue[index] : nil)
     }
     var enrolled: Set<String> { Set(queue.map(\.id)).union(paused) }
     var allPaused: Bool { !paused.isEmpty && queue.allSatisfy { paused.contains($0.id) } }
 
-    init(catalog: Catalog, url: URL) throws {
+    init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)) throws {
         self.catalog = catalog
+        self.policy = policy
         file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
         try file.withDatabase { db in
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
@@ -125,31 +167,43 @@ private enum StudyEvent: Codable {
 
     func present(_ entry: StudyWord) throws {
         guard current == entry, feedback == nil, presentation == nil else { return }
-        try record(.presented(entry, catalog.version, Date()))
+        let exercise = Exercise.make(entry: entry, words: catalog.words.shuffled(), step: step,
+                                     seed: .random(in: .min ... .max), choiceCount: policy.choiceCount)
+        try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: Date(),
+                                       delaySeconds: policy.choiceDelaySeconds)))
     }
 
-    func select(_ option: String, for entry: StudyWord) throws {
-        guard feedback == nil, current == entry, entry.options.contains(option), selection != option else { return }
-        try present(entry)
-        try record(.selected(entry.id, option, Date()))
+    func reveal(_ manual: Bool, for id: UUID) throws {
+        guard let presentation, presentation.id == id, !revealed,
+              manual || presentation.exercise.mode == .delayed else { return }
+        try record(.revealed(id, Reveal(date: Date(), manual: manual)))
     }
 
-    func submit(_ choice: String, for entry: StudyWord) throws {
-        guard feedback == nil, current == entry, entry.options.contains(choice) else { return }
-        try record(.answered(PracticeAnswer(question: entry, choice: choice, version: presentation?.version ?? catalog.version, date: Date())))
+    func select(_ option: String, for id: UUID) throws {
+        guard let presentation, presentation.id == id, revealed, feedback == nil, selection != option,
+              presentation.exercise.options.contains(where: { $0.id == option }) else { return }
+        try record(.draft(id, option, Date()))
     }
 
-    func pause(_ entry: StudyWord) throws {
-        guard feedback?.question == entry, !paused.contains(entry.id) else { return }
-        try record(.paused(entry.id, Date()))
+    func submit(_ id: UUID) throws {
+        guard let presentation, presentation.id == id, revealed, feedback == nil,
+              let option = presentation.exercise.options.first(where: { $0.id == selection }) else { return }
+        try record(.recognized(id, optionID: option.id, choice: presentation.exercise.label(for: option), Date()))
     }
 
-    func next() throws {
-        if feedback != nil { try record(.next) }
+    func pause(_ id: UUID) throws {
+        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.entry.id) else { return }
+        try record(.suspended(id, Date()))
+    }
+
+    func next(_ id: UUID) throws {
+        guard let presentation, presentation.id == id,
+              feedback != nil || (presentation.exercise.mode == .card && revealed) else { return }
+        try record(.advanced(id, Date()))
     }
 
     func restart() throws {
-        if current == nil && !queue.isEmpty { try record(.restart) }
+        if current == nil && !queue.isEmpty { try record(.newRound) }
     }
 
     private func record(_ event: StudyEvent) throws {
@@ -182,25 +236,39 @@ private enum StudyEvent: Codable {
             }
         case .added(let ids):
             queue.append(contentsOf: ids.compactMap(entry))
-        case .presented(let question, let version, _):
-            presentation = (question, version)
-        case .selected(let id, let option, _):
-            if current?.id == id { selection = option }
-        case .answered(let answer):
+        case .presented, .selected, .answered, .paused, .next, .restart:
+            break
+        case .shown(let shown):
+            step += 1
+            presentation = shown
+            // Ordinary choices are visible at presentation.
+            revealInfo = shown.exercise.mode == .choice ? Reveal(date: shown.date, manual: false) : nil
+        case .revealed(let id, let reveal):
+            if presentation?.id == id { revealInfo = reveal }
+        case .draft(let id, let option, _):
+            if presentation?.id == id { selection = option }
+        case .recognized(let id, let optionID, let choice, let date):
+            guard let presentation, presentation.id == id, let revealInfo,
+                  let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
+            let answer = PracticeAnswer(exercise: presentation.exercise, version: presentation.version,
+                                        reveal: revealInfo, option: option, choice: choice, date: date)
             answers.append(answer)
             feedback = answer
-            presentation = nil
             selection = nil
-        case .paused(let id, _):
-            paused.insert(id)
-        case .next:
-            if let feedback, paused.contains(feedback.question.id) {
-                queue.removeAll { $0.id == feedback.question.id }
+        case .suspended(let id, _):
+            if let presentation, presentation.id == id { paused.insert(presentation.exercise.entry.id) }
+        case .advanced(let id, _):
+            guard presentation?.id == id else { return }
+            if let feedback, paused.contains(feedback.exercise.entry.id) {
+                queue.removeAll { $0.id == feedback.exercise.entry.id }
             } else {
                 index += 1
             }
             feedback = nil
-        case .restart:
+            presentation = nil
+            revealInfo = nil
+            selection = nil
+        case .newRound:
             index = 0
         }
     }
