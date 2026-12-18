@@ -295,6 +295,7 @@ struct Presentation: Codable, Identifiable {
     var duration: DurationEstimate?
     var probability: Double?
     var snapshot: MemorySnapshot?
+    var inheritsSnapshot: Bool?
     var reason: String?
     var reviewGap: ReviewGap?
     var extra: Bool?
@@ -478,6 +479,7 @@ enum StudyEvent: Codable {
     private(set) var step = 0
     private(set) var lastRegularStep: [String: Int] = [:]
     private(set) var presentation: Presentation?
+    private var lastSnapshot: MemorySnapshot?
     private var revealInfo: Reveal?
     var revealed: Bool { revealInfo != nil }
     private var firstPresentation = false
@@ -962,9 +964,13 @@ enum StudyEvent: Codable {
         } else if exercise.mode == .card, Exercise.initialMix(step: step).mode != .card {
             reason += "，缺少可用選項或題目已暫停，改用單字卡"
         }
+        // Shown events never expire. An explicit reference distinguishes reuse from legacy missing evidence.
+        let snapshot = memory.snapshot(at: date)
+        let reuse = snapshot == lastSnapshot
         try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: date,
                                        delaySeconds: policy.choiceDelaySeconds, day: plan.savedDay(containing: date),
-                                       duration: duration, probability: probability, snapshot: memory.snapshot(at: date),
+                                       duration: duration, probability: probability, snapshot: reuse ? nil : snapshot,
+                                       inheritsSnapshot: reuse ? true : nil,
                                        reason: reason, extra: nextExtra, scopeCount: scope.count,
                                        daysLeft: scope.daysLeft, budget: Double(dailyMinutes) * 60,
                                        spacedAtPresentation: memory.hasSpacing(entry.id), load: reviewLoad)))
@@ -1395,8 +1401,10 @@ enum StudyEvent: Codable {
             }
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
-        case .shown(let shown):
+        case .shown(var shown):
             if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
+            if shown.inheritsSnapshot == true { shown.snapshot = lastSnapshot }
+            lastSnapshot = shown.snapshot
             step += 1
             let id = shown.exercise.entry.id
             alignShownWord(id)
