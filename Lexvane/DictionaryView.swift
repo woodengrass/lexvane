@@ -1,4 +1,6 @@
+import AVFAudio
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DictionaryView: View {
     let session: StudySession
@@ -12,8 +14,23 @@ struct DictionaryView: View {
         let matches = session.catalog.search(term)
         NavigationStack(path: $path) {
             List {
+                if term.isEmpty, !session.undoableIDs.isEmpty {
+                    Section {
+                        Button("撤銷最近加入的 \(session.undoableIDs.count) 個單字", systemImage: "arrow.uturn.backward") {
+                            do { try session.undoAddition() } catch { failed = true }
+                        }
+                    } footer: {
+                        Text("保留考試用字與已出題的單字。")
+                    }
+                }
                 if term.isEmpty && !session.recent.isEmpty {
                     Section("最近查詢") { rows(Array(session.recent.prefix(3))) }
+                }
+                if matches.isEmpty {
+                    let suggestions = session.catalog.suggestions(term)
+                    if !suggestions.isEmpty {
+                        Section("拼字建議") { rows(suggestions) }
+                    }
                 }
                 Section(term.isEmpty ? "範例詞庫 · 未審核" : "搜尋結果") {
                     if matches.isEmpty {
@@ -89,9 +106,12 @@ private struct EntryView: View {
     let session: StudySession
     let entry: StudyWord
     @State private var failed = false
+    @State private var speech = AVSpeechSynthesizer()
+    @State private var missingVoice = false
 
     var body: some View {
         let added = session.enrolled.contains(entry.id)
+        let canUndo = session.undoableIDs == [entry.id]
         let day = session.plan.day(containing: session.now())
         List {
             Section {
@@ -103,6 +123,20 @@ private struct EntryView: View {
                     }
                 }
                 .padding(.vertical, 6)
+                Button("英文發音", systemImage: "speaker.wave.2") {
+                    let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en-") }
+                    guard let voice = voices.first(where: { $0.language == "en-US" }) ?? voices.first else {
+                        missingVoice = true
+                        return
+                    }
+                    let utterance = AVSpeechUtterance(string: entry.word)
+                    utterance.voice = voice
+                    speech.stopSpeaking(at: .immediate)
+                    speech.speak(utterance)
+                }
+                .alert("找不到本機英文語音，請在 iPhone 設定中安裝。", isPresented: $missingVoice) {
+                    Button("好") {}
+                }
             }
             if added {
                 WordMasteryView(session: session, entry: entry)
@@ -126,14 +160,22 @@ private struct EntryView: View {
                     }
                 }
                 Button {
-                    do { try session.add([entry]) } catch { failed = true }
+                    do {
+                        if canUndo { try session.undoAddition() }
+                        else { try session.add([entry]) }
+                    } catch { failed = true }
                 } label: {
-                    Label(added ? "已加入學習" : "加入學習", systemImage: added ? "checkmark" : "plus")
-                        .frame(maxWidth: .infinity)
+                    if canUndo {
+                        Label("已加入學習 · 撤銷加入", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Label(added ? "已加入學習" : "加入學習", systemImage: added ? "checkmark" : "plus")
+                            .frame(maxWidth: .infinity)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(added)
+                .disabled(added && !canUndo)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
             } footer: {
@@ -213,11 +255,14 @@ private struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    @State private var importing = false
+    @State private var importFailed = false
+    @State private var selections: [String: String] = [:]
     @FocusState private var editing: Bool
     @State private var failed = false
 
     var body: some View {
-        let batch = session.catalog.preview(input, enrolled: session.enrolled)
+        let batch = session.catalog.preview(input, enrolled: session.enrolled, selections: selections)
         NavigationStack {
             Form {
                 Section("貼上英文單字，每行一個") {
@@ -226,9 +271,36 @@ private struct BatchView: View {
                         .frame(minHeight: 110)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                    Button("匯入 UTF-8 文字檔", systemImage: "doc") {
+                        editing = false
+                        importing = true
+                    }
                 }
-                Section("待加入 \(batch.newWords.count) · 重複或已加入 \(batch.duplicates)") {
+                if !batch.ambiguous.isEmpty {
+                    Section("多個詞條 · 請逐項確認") {
+                        ForEach(batch.ambiguous, id: \.key) { item in
+                            Picker(item.term, selection: $selections[item.key]) {
+                                Text("請選擇").tag(String?.none)
+                                ForEach(item.choices) { word in
+                                    Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(Optional(word.id))
+                                }
+                            }
+                            .pickerStyle(.navigationLink)
+                        }
+                    }
+                }
+                Section("待加入 \(batch.newWords.count)") {
                     ForEach(batch.newWords) { WordLabel(entry: $0) }
+                }
+                if !batch.existing.isEmpty {
+                    Section("已加入 \(batch.existing.count)") {
+                        ForEach(batch.existing) { WordLabel(entry: $0) }
+                    }
+                }
+                if !batch.repeated.isEmpty {
+                    Section("重複 \(batch.repeated.count) · 不會重複加入") {
+                        Text(batch.repeated.joined(separator: "、"))
+                    }
                 }
                 if !batch.missing.isEmpty {
                     Section("未收錄 · 不會加入") {
@@ -239,6 +311,17 @@ private struct BatchView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: input) { selections.removeAll() }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
+                do {
+                    let url = try result.get()
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let text = try String(contentsOf: url, encoding: .utf8)
+                    input += (input.isEmpty ? "" : "\n") + text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
+                } catch { importFailed = true }
+            }
+            .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }
             .navigationTitle("批次加入")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -254,7 +337,7 @@ private struct BatchView: View {
                             dismiss()
                         } catch { failed = true }
                     }
-                    .disabled(batch.newWords.isEmpty)
+                    .disabled(batch.newWords.isEmpty || batch.unresolved)
                 }
             }
             .modifier(SaveFailure(showing: $failed))
