@@ -322,6 +322,24 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(resumed.enrolled.contains(withdrawn.exercise.entry.id))
     }
 
+    func testRejectingCheckpointWritesStillAllowsPracticeAndDurableAnswers() throws {
+        let original = try session()
+        try original.add(words)
+        let card = try show(original)
+        try SQLiteFile(fileURL: url, schema: "").withDatabase { db in
+            try check(sqlite3_exec(db, """
+                CREATE TRIGGER reject_cache BEFORE INSERT ON study_checkpoint
+                BEGIN SELECT RAISE(ABORT, 'checkpoint unavailable'); END;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        let resumed = try StudySession(catalog: original.catalog, url: url, calendar: original.plan.calendar,
+                                       history: .recent, now: { self.now })
+        XCTAssertEqual(resumed.presentation?.id, card.id)
+        try resumed.reveal(true, for: card.id)
+        try resumed.rate(true, for: card.id)
+        XCTAssertEqual(try session().todayCompleted, 1)
+    }
+
     func testChangingAnAlreadyPlannedBudgetUsesTheNewLoadForUnstartedReviews() throws {
         let other = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: other) }

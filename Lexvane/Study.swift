@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import OSLog
 import SQLite3
 import Synchronization
 
@@ -549,7 +550,7 @@ enum StudyEvent: Codable {
         for correction in catalog.corrections {
             paused.formUnion(correction.withdrawnQuestions)
         }
-        var checkpoint: (id: Int64, data: Data)?
+        var checkpoint: (id: Int64, state: Checkpoint)?
         try file.withDatabase { db in
             try check(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL)",
                                    nil, nil, nil), expected: SQLITE_OK, database: db)
@@ -616,7 +617,7 @@ enum StudyEvent: Codable {
             for event in self.history { learn(event) }
             // Repeated lookups replay after answers and expire separately. Never bake them into a checkpoint.
             if history == .recent, latest != saved {
-                checkpoint = (latest, try JSONEncoder().encode(makeCheckpoint(calendar: calendar)))
+                checkpoint = (latest, makeCheckpoint(calendar: calendar))
             }
             var latestLookup = lastOpened
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
@@ -637,15 +638,31 @@ enum StudyEvent: Codable {
             // Repeated views affect navigation but never extend the 60-second prompt window.
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
-        if let checkpoint {
-            let digest = checkpointDigest(event: checkpoint.id, state: checkpoint.data)
+        if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
+        // Replay the full snapshot first so a submitted answer survives withdrawal.
+        if let presentation, entries[presentation.exercise.entry.id] == nil ||
+            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
+            catalog.corrections.contains(where: { $0.matches(presentation) }) {
+            if feedback == nil {
+                try record(.expired(presentation.id, now()))
+            } else {
+                try next(presentation.id)
+            }
+        }
+    }
+
+    // The session is already restored. Only the optional acceleration of the next launch can fail here.
+    private func saveCheckpoint(_ state: Checkpoint, through event: Int64) {
+        do {
+            let data = try JSONEncoder().encode(state)
+            let digest = checkpointDigest(event: event, state: data)
             try file.withDatabase { db in
                 try withStatement(db, sql: """
                     INSERT OR REPLACE INTO study_checkpoint (id, event, state, digest)
                     SELECT 1, ?2, ?1, ?3 WHERE (SELECT max(id) FROM events) = ?2
                     """) { statement in
-                    try check(sqlite3_bind_int64(statement, 2, checkpoint.id), expected: SQLITE_OK, database: db)
-                    try checkpoint.data.withUnsafeBytes { bytes in
+                    try check(sqlite3_bind_int64(statement, 2, event), expected: SQLITE_OK, database: db)
+                    try data.withUnsafeBytes { bytes in
                         defer { sqlite3_clear_bindings(statement) }
                         try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
                                   expected: SQLITE_OK, database: db)
@@ -657,16 +674,8 @@ enum StudyEvent: Codable {
                     }
                 }
             }
-        }
-        // Replay the full snapshot first so a submitted answer survives withdrawal.
-        if let presentation, entries[presentation.exercise.entry.id] == nil ||
-            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
-            catalog.corrections.contains(where: { $0.matches(presentation) }) {
-            if feedback == nil {
-                try record(.expired(presentation.id, now()))
-            } else {
-                try next(presentation.id)
-            }
+        } catch {
+            Logger(subsystem: "app.lexvane", category: "study").warning("Checkpoint unavailable: \(error)")
         }
     }
 
