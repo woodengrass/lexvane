@@ -54,6 +54,7 @@ struct PracticeView: View {
                         .listRowBackground(Color.clear)
                     }
                     UnderuseSection(session: session)
+                    recognition
                     Section("已加入") {
                         ForEach(session.enrolledWords) { entry in
                             NavigationLink {
@@ -105,6 +106,38 @@ struct PracticeView: View {
                 Text("今天沒有安排題目，可自行加練。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var recognition: some View {
+        let date = session.now()
+        let total = session.enrolled.count
+        var forward = 0, reverse = 0, both = 0
+        var uncheckedForward = 0, uncheckedReverse = 0
+        for id in session.enrolled {
+            let english = session.memory.status(id, direction: .englishToChinese, at: date).lastDelayedCorrect
+            let chinese = session.memory.status(id, direction: .chineseToEnglish, at: date).lastDelayedCorrect
+            if english == true { forward += 1 }
+            if chinese == true { reverse += 1 }
+            if english == nil { uncheckedForward += 1 }
+            if chinese == nil { uncheckedReverse += 1 }
+            if english != nil && chinese != nil { both += 1 }
+        }
+        return Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("英選中　答對 \(forward) / \(total) · 未驗證 \(uncheckedForward)")
+                Text("中選英　答對 \(reverse) / \(total) · 未驗證 \(uncheckedReverse)")
+                Text("兩個方向都測過 \(both) / \(total)")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline.monospacedDigit())
+        } header: {
+            Text("已加入單字 · 跨日辨認")
+        } footer: {
+            Text("看過答案至少一天後再測，才算驗證。各方向取最近一次結果。")
+            if session.todayTarget < total * 2 {
+                Text("今天的題數不夠每個字都練到兩個方向。複習和補練較多時，新字會留到之後再學。")
             }
         }
     }
@@ -173,7 +206,9 @@ private struct QuizView: View {
                         .accessibilityHidden(true)
                 }
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
-                             cardDetail: session.cardDetail, phase: session.phase, studying: studying,
+                             cardDetail: session.cardDetail,
+                             choiceUnavailable: ExerciseView.choiceUnavailable(for: shown.exercise, in: session),
+                             phase: session.phase, studying: studying,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
                              cardPhase: { phase in save { try session.cardPhase(phase, for: shown.id) } },
