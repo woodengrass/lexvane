@@ -1,15 +1,15 @@
 import SwiftUI
 
-private enum PracticeMode: Hashable { case today, extra }
+enum PracticeMode: Hashable { case today, extra }
 
 struct PracticeView: View {
     let session: StudySession
     @Environment(\.scenePhase) private var phase
-    @State private var practice: PracticeMode?
+    @Binding var path: [PracticeMode]
     @State private var failed = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
                     Stepper("每天 \(session.dailyMinutes) 分鐘", value: Binding(
@@ -40,7 +40,7 @@ struct PracticeView: View {
                                 guard !finished || optedIn else { return }
                                 let mode: PracticeMode = finished ? .extra : .today
                                 if session.current == nil { try session.restart() }
-                                practice = mode
+                                path = [mode]
                             } catch { failed = true }
                         } label: {
                             Label(action, systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -56,11 +56,11 @@ struct PracticeView: View {
                 }
             }
             .onChange(of: phase) {
-                guard phase == .active, practice == nil else { return }
+                guard phase == .active, path.isEmpty else { return }
                 do { try session.prepareToday() } catch { failed = true }
             }
             .navigationTitle("學習")
-            .navigationDestination(item: $practice) { mode in
+            .navigationDestination(for: PracticeMode.self) { mode in
                 QuizView(session: session, mode: mode)
             }
             .modifier(SaveFailure(showing: $failed))

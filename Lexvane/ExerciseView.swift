@@ -28,12 +28,12 @@ struct ExerciseView: View {
         .padding(.vertical, 12)
     }
 
-    private var prompt: some View {
+    private func headline(_ text: String) -> some View {
         ViewThatFits(in: .horizontal) {
-            Text(exercise.prompt)
+            Text(text)
                 .font(.system(size: promptSize, weight: .bold, design: .rounded))
                 .fixedSize()
-            Text(exercise.prompt)
+            Text(text)
                 .font(.largeTitle.bold())
                 .minimumScaleFactor(0.75)
                 .fixedSize(horizontal: false, vertical: true)
@@ -59,7 +59,7 @@ struct ExerciseView: View {
                                 if showingBack {
                                     cardBack
                                 } else {
-                                    prompt
+                                    headline(exercise.prompt)
                                 }
                                 Spacer(minLength: 0)
                                 Label(showingBack ? "點一下翻回" : "點一下翻面",
@@ -94,22 +94,21 @@ struct ExerciseView: View {
 
     private var cardBack: some View {
         let entry = exercise.entry
-        return VStack(spacing: 12) {
-            Text(entry.word)
-                .font(.largeTitle.bold())
-                .minimumScaleFactor(0.65)
-            if !entry.partOfSpeech.isEmpty {
-                Text(entry.partOfSpeech)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(entry.meaning).font(.title.bold())
-            if !entry.example.isEmpty {
-                Divider().padding(.vertical, 8)
-                Text(entry.example).font(.body).lineSpacing(3)
-                if !entry.translation.isEmpty {
-                    Text(entry.translation).foregroundStyle(.secondary)
+        let example = exercise.direction == .englishToChinese ? entry.translation : entry.example
+        return VStack(spacing: 32) {
+            VStack(spacing: 10) {
+                headline(exercise.label(for: entry))
+                if !entry.partOfSpeech.isEmpty {
+                    Text(entry.partOfSpeech)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
+            }
+            if !example.isEmpty {
+                Text(example)
+                    .font(.title3)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -161,7 +160,7 @@ struct ExerciseView: View {
     private func question(height: CGFloat) -> some View {
         let wrong = feedback?.correct == false
         let face = VStack(spacing: 16) {
-            prompt
+            headline(exercise.prompt)
             if wrong, let answer = feedback {
                 Text("正解：\(exercise.label(for: exercise.entry))").font(.title3.bold())
                 Text("你選了 \(answer.option.word) · \(answer.option.meaning)").foregroundStyle(.secondary)
@@ -229,24 +228,21 @@ struct ExerciseView: View {
     }
 
     private var recall: some View {
-        VStack(spacing: 16) {
-            Text("稍後會自動顯示選項").foregroundStyle(.secondary)
-            Button("立即顯示選項") { reveal(true) }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            let start = ContinuousClock.now
-            do {
-                try await Task.sleep(for: delay - elapsed)
-            } catch {
-                elapsed += start.duration(to: .now)
-                return
+        Button("立即顯示選項") { reveal(true) }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                let start = ContinuousClock.now
+                do {
+                    try await Task.sleep(for: delay - elapsed)
+                } catch {
+                    elapsed += start.duration(to: .now)
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                reveal(false)
             }
-            guard !Task.isCancelled else { return }
-            reveal(false)
-        }
     }
 }
 
