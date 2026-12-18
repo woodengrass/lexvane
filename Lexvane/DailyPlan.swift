@@ -28,6 +28,19 @@ struct DailyPlan {
         remainingSeconds.isFinite && estimatedSeconds > 0 && remainingSeconds >= estimatedSeconds
     }
 
+    func scheduledOrder(words: [StudyWord], decisions: [LearningPlanner.Decision], pending: Set<String>,
+                        presented: String?, continuing: Bool, recentWords: [String]) -> [String] {
+        var order = words.map(\.id).filter(pending.contains)
+        order += decisions.map(\.id).filter { !pending.contains($0) }
+        if let presented {
+            order.removeAll { $0 == presented }
+            order.insert(presented, at: 0)
+        } else if continuing {
+            spaceReviews(&order, priority: pending, recentWords: recentWords)
+        }
+        return order
+    }
+
     func spaceReviews(_ order: inout [String], priority: Set<String>, recentWords: [String]) {
         guard order.count > 1 else { return }
         // Use as many distinct intervening words as the list allows.

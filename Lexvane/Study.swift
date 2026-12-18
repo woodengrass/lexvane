@@ -21,7 +21,7 @@ struct StudyWord: Identifiable, Codable, Hashable {
     }
     var firstUsage: FirstUsage? = nil
 
-    fileprivate func usageDetail() -> CardDetail {
+    func usageDetail() -> CardDetail {
         let english: String
         let chinese: String?
         switch firstUsage {
@@ -45,6 +45,12 @@ struct PracticePolicy: Decodable {
     let choiceDelaySeconds: Int
     let retryGapWords: Int
     let correctFeedbackMilliseconds: Int
+
+    func recordRecent(_ id: String, in words: inout [String]) {
+        words.removeAll { $0 == id }
+        words.append(id)
+        if words.count > retryGapWords { words.removeFirst() }
+    }
 
     init(choiceCount: Int, choiceDelaySeconds: Int, retryGapWords: Int? = nil, correctFeedbackMilliseconds: Int? = nil) {
         self.choiceCount = choiceCount
@@ -389,6 +395,40 @@ enum StudyEvent: Codable {
                           delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
     }
 
+    struct ForecastQueue: Sendable {
+        let remaining: ArraySlice<StudyWord>?
+        let load: Double?
+        let remainingCount: Int
+        let shown: Presentation?
+        let submittedOrExtra: String?
+        let elapsed: Double
+        let revealed: Bool
+        let retries: [String: Exercise.Direction]
+        let priority: [String: Exercise.Direction]
+        let nextPriority: [String: Exercise.Direction]
+        let reviewDetails: [String: CardDetail]
+        let recentWords: [String]
+    }
+
+    func forecastQueue(at date: Date) -> ForecastQueue {
+        let day = plan.day(containing: date)
+        let skip = feedback != nil || presentation?.extra == true
+        // Submission updates memory immediately; advance records the completion later.
+        let submitted = submissionDay == day && presentation?.extra != true
+        let count = extraDay == day ? 0 : todayTarget - completed[day, default: 0] - (submitted ? 1 : 0)
+        let currentPlan = plannedDay == day || (plannedDay == nil && !needsPlan && (index > 0 || presentation != nil))
+        let elapsed = slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
+        var details: [String: CardDetail] = [:]
+        for id in Set(retries.keys).union(priority.keys).union(nextPriority.keys) {
+            if let word = entries[id] { details[id] = detail(word, first: false) }
+        }
+        return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip ? 1 : 0)) : nil,
+                             load: reviewLoad, remainingCount: count, shown: skip ? nil : presentation,
+                             submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
+                             elapsed: elapsed, revealed: revealed, retries: retries, priority: priority,
+                             nextPriority: nextPriority, reviewDetails: details, recentWords: recentWords)
+    }
+
     private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
                           pending: Bool = true) -> Exercise {
         if pending, let direction = retries[entry.id] ?? priority[entry.id] ?? nextPriority[entry.id] {
@@ -500,14 +540,9 @@ enum StudyEvent: Codable {
             for (position, id) in zip(slots, ranked) { order[position] = id }
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
-            order = enrolledWords.map(\.id).filter(pending.contains)
-            order += decisions.map(\.id).filter { !pending.contains($0) }
-            if let id = presentation?.exercise.entry.id {
-                order.removeAll { $0 == id }
-                order.insert(id, at: 0)
-            } else if continuing {
-                plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
-            }
+            order = plan.scheduledOrder(words: enrolledWords, decisions: decisions, pending: pending,
+                                        presented: presentation?.exercise.entry.id, continuing: continuing,
+                                        recentWords: recentWords)
         }
         let count = minutes == nil && plannedDay == day && target?.day == day ? todayTarget :
             plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
@@ -758,9 +793,7 @@ enum StudyEvent: Codable {
                               correct: scored ? feedback?.correct : nil)
         }
         let id = shown.exercise.entry.id
-        recentWords.removeAll { $0 == id }
-        recentWords.append(id)
-        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
+        policy.recordRecent(id, in: &recentWords)
         index += 1
         clearPresentation()
     }
