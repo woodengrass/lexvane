@@ -16,6 +16,84 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
+    func testContinuousPracticeStopsAtTargetAndResumesAfterBudgetChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = Array(StudyWord.previewWords.prefix(2))
+        let catalog = Catalog(words: words, version: "test")
+        let session = try StudySession(catalog: catalog, url: url)
+        try session.prepareNext()
+        XCTAssertNil(session.current)
+        XCTAssertEqual(session.todayTarget, 112)
+        try session.add(words)
+        try session.setDailyMinutes(1)
+        XCTAssertEqual(session.todayTarget, 7)
+        for i in 0..<7 {
+            try session.prepareNext()
+            let word = try XCTUnwrap(session.current)
+            XCTAssertEqual(word, words[i % 2])
+            try session.present(word)
+            let id = try XCTUnwrap(session.presentation).id
+            try session.reveal(true, for: id)
+            try session.rate(i != 1, for: id)
+        }
+        try session.prepareNext()
+        XCTAssertNil(session.current)
+        let resumed = try StudySession(catalog: catalog, url: url)
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.todayCompleted, 7)
+        XCTAssertTrue(resumed.todayFinished)
+        XCTAssertNil(resumed.current)
+        try resumed.setDailyMinutes(2)
+        try resumed.prepareNext()
+        try resumed.present(XCTUnwrap(resumed.current))
+        let id = try XCTUnwrap(resumed.presentation).id
+        try resumed.setDailyMinutes(1)
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.presentation?.id, id)
+        try resumed.reveal(true, for: id)
+        try resumed.rate(true, for: id)
+        try resumed.prepareNext(extraPractice: true)
+        try resumed.present(XCTUnwrap(resumed.current))
+        let extra = try XCTUnwrap(resumed.presentation).id
+        try resumed.reveal(true, for: extra)
+        try resumed.rate(true, for: extra, extraPractice: true)
+        XCTAssertEqual(try StudySession(catalog: catalog, url: url).todayCompleted, 9)
+    }
+
+    func testUnfamiliarLastCardWaitsForThreeDistinctWordsAndCountsTowardTarget() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = Array(StudyWord.previewWords.prefix(4))
+        let session = try StudySession(catalog: Catalog(words: words, version: "test"), url: url,
+                                       policy: PracticePolicy(choiceCount: 5, choiceDelaySeconds: 4))
+        try session.add(words)
+        try session.setDailyMinutes(1)
+        var original: Exercise?
+        var intervening = Set<StudyWord>()
+        for i in 0..<7 {
+            try session.prepareNext()
+            let word = try XCTUnwrap(session.current)
+            try session.present(word)
+            let shown = try XCTUnwrap(session.presentation)
+            if i == 3 { original = shown.exercise }
+            if i > 3 { intervening.insert(word) }
+            try session.reveal(true, for: shown.id)
+            try session.rate(i != 3, for: shown.id)
+        }
+        XCTAssertEqual(intervening, Set(words.prefix(3)))
+        try session.prepareNext()
+        XCTAssertNil(session.current)
+        try session.setDailyMinutes(2)
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let retry = try XCTUnwrap(session.presentation)
+        XCTAssertEqual(retry.exercise, original)
+        try session.reveal(true, for: retry.id)
+        try session.rate(true, for: retry.id)
+        XCTAssertEqual(session.todayCompleted, 8)
+    }
+
     func testFirstCardUsesSelectedUsageThenSimplifiesOnReview() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -127,7 +205,11 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(resumed.answers.map(\.choice), [wrong.word])
         XCTAssertEqual(resumed.feedback?.option, wrong)
         XCTAssertEqual(resumed.feedback?.correct, false)
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.todayCompleted, 1)
+        XCTAssertEqual(resumed.presentation?.id, choice.id)
         try resumed.next(choice.id)
+        XCTAssertEqual(resumed.todayCompleted, 2)
         XCTAssertNil(resumed.current)
         try resumed.restart()
         XCTAssertEqual(resumed.current, entry)
@@ -378,6 +460,8 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(checkpoint.dailyMinutes, 1)
         XCTAssertTrue(checkpoint.todayFinished)
         XCTAssertEqual(checkpoint.queue, words)
+        try checkpoint.prepareNext()
+        XCTAssertNil(checkpoint.current)
         try session.stopActivity()
         now.addTimeInterval(600)
         try session.stopActivity()
@@ -414,11 +498,17 @@ final class StudyTests: XCTestCase {
         try session.add([entry])
         try session.prepareToday()
         try session.startActivity()
+        try session.present(entry)
+        let id = try XCTUnwrap(session.presentation).id
+        try session.reveal(true, for: id)
+        try session.rate(true, for: id)
+        XCTAssertEqual(session.todayCompleted, 1)
         now.addTimeInterval(15)
         try session.stopActivity()
         let resumed = try StudySession(catalog: catalog, url: url, calendar: calendar, now: { now })
         try resumed.prepareToday()
         XCTAssertEqual(resumed.spentSeconds, 5)
+        XCTAssertEqual(resumed.todayCompleted, 0)
     }
 
     func testSingleQuestionReport() {

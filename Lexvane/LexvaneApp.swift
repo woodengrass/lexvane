@@ -55,11 +55,12 @@ private struct StudyRoot: View {
             let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
             let loaded = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
                                           policy: PracticePolicy.bundled())
-            try loaded.prepareToday()
             if loaded.feedback?.correct == true, let shown = loaded.presentation {
                 try loaded.next(shown.id)
             }
-            if !loaded.enrolledWords.isEmpty && loaded.current != nil && !loaded.todayFinished {
+            try loaded.prepareNext()
+            if !loaded.enrolledWords.isEmpty, loaded.current != nil,
+               loaded.presentation != nil || !loaded.todayFinished {
                 page = .study
                 practicePath = [.today]
             }

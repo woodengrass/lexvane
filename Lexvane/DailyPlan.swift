@@ -28,6 +28,23 @@ struct DailyPlan {
         remainingSeconds.isFinite && estimatedSeconds > 0 && remainingSeconds >= estimatedSeconds
     }
 
+    func spaceReviews(_ order: inout [String], priority: Set<String>, recentWords: [String]) {
+        guard order.count > 1 else { return }
+        // Use as many distinct intervening words as the list allows.
+        let recent = recentWords.suffix(order.count - 1)
+        for position in 0..<recent.count {
+            let waiting = recent.dropFirst(position)
+            let remaining = order[position...]
+            if !waiting.contains(where: priority.contains) {
+                if position == 0, order.first == recent.last { order.swapAt(0, 1) }
+                break
+            }
+            if let next = remaining.firstIndex(where: { !waiting.contains($0) }), next != position {
+                order.insert(order.remove(at: next), at: position)
+            }
+        }
+    }
+
     private struct Recall {
         var lastDay: Date?
         var streak = 0

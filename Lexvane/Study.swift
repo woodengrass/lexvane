@@ -186,6 +186,9 @@ private enum StudyEvent: Codable {
     private var plannedDay: Date?
     private var activityStart: Date?
     private var elapsed: [Date: TimeInterval] = [:]
+    private var completed: [Date: Int] = [:]
+    private var recentWords: [String] = []
+    private var stoppedForToday = false
     private(set) var dailyMinutes = 15
     private let estimatedSeconds: TimeInterval = 8
 
@@ -207,7 +210,9 @@ private enum StudyEvent: Codable {
                       estimatedSeconds: estimatedSeconds * Double(count))
     }
 
-    var todayFinished: Bool { !canFit(1) }
+    var todayTarget: Int { Int(Double(dailyMinutes) * 60 / estimatedSeconds) }
+    var todayCompleted: Int { completed[plan.day(containing: now()), default: 0] }
+    var todayFinished: Bool { todayCompleted >= todayTarget || !canFit(1) }
     private var step = 0
     private var lastRegularStep: [String: Int] = [:]
     private(set) var presentation: Presentation?
@@ -232,7 +237,7 @@ private enum StudyEvent: Codable {
         return recent.count == 2 && recent.allSatisfy({ !$0.correct }) ? word.usageDetail() : .standard
     }
     var current: StudyWord? {
-        presentation?.exercise.entry ?? (queue.indices.contains(index) ? queue[index] : nil)
+        presentation?.exercise.entry ?? (!stoppedForToday && queue.indices.contains(index) ? queue[index] : nil)
     }
     var enrolled: Set<String> { Set(enrolledWords.map(\.id)) }
     var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
@@ -283,7 +288,7 @@ private enum StudyEvent: Codable {
         let date = now()
         let day = plan.day(containing: date)
         guard day != plannedDay else { return }
-        // Existing demo-2 sessions have no day marker. Keep their in-flight round intact.
+        // Existing demo-2 sessions have no day marker. Keep their queue intact.
         if plannedDay == nil && (index > 0 || presentation != nil) {
             try record(.planned(day: day, order: nil))
         } else {
@@ -291,7 +296,15 @@ private enum StudyEvent: Codable {
         }
     }
 
-    private func schedule(at date: Date) throws {
+    func prepareNext(extraPractice: Bool = false) throws {
+        try prepareToday()
+        guard presentation == nil else { return }
+        stoppedForToday = !extraPractice && todayFinished
+        guard !stoppedForToday, current == nil, !enrolledWords.isEmpty else { return }
+        try schedule(at: now(), continuing: true)
+    }
+
+    private func schedule(at date: Date, continuing: Bool = false) throws {
         let attempts = answers.compactMap { answer -> DailyPlan.Attempt? in
             guard !paused.contains(answer.exercise.questionID) else { return nil }
             return .init(wordID: answer.exercise.entry.id, date: answer.date, correct: answer.correct,
@@ -303,6 +316,8 @@ private enum StudyEvent: Codable {
         if let id = presentation?.exercise.entry.id {
             order.removeAll { $0 == id }
             order.insert(id, at: 0)
+        } else if continuing {
+            plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
         }
         try record(.planned(day: plan.day(containing: date), order: order))
     }
@@ -404,7 +419,12 @@ private enum StudyEvent: Codable {
         }
     }
 
-    private func advance() {
+    private func advance(_ exercise: Exercise, at date: Date) {
+        completed[plan.day(containing: date), default: 0] += 1
+        let id = exercise.entry.id
+        recentWords.removeAll { $0 == id }
+        recentWords.append(id)
+        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
         index += 1
         feedback = nil
         presentation = nil
@@ -482,13 +502,13 @@ private enum StudyEvent: Codable {
             selection = nil
         case .suspended(let id, _):
             if let presentation, presentation.id == id { paused.insert(presentation.exercise.questionID) }
-        case .rated(let id, let familiar, let gap, _):
+        case .rated(let id, let familiar, let gap, let date):
             guard let presentation, presentation.id == id else { return }
             applyRating(presentation.exercise, familiar: familiar, gap: gap)
-            advance()
-        case .advanced(let id, _):
-            guard presentation?.id == id else { return }
-            advance()
+            advance(presentation.exercise, at: date)
+        case .advanced(let id, let date):
+            guard let presentation, presentation.id == id else { return }
+            advance(presentation.exercise, at: date)
         case .newRound:
             index = 0
             priority = nextPriority

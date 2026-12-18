@@ -27,7 +27,7 @@ struct Exercise: Codable, Equatable {
         direction == .englishToChinese ? option.meaning : option.word
     }
 
-    /// Count new presentations from zero across rounds, keeping the same step on resume.
+    /// Count new presentations from zero, keeping the same step on resume.
     static func make(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64 = 0, choiceCount: Int = 4,
                      paused: Set<QuestionID> = []) -> Exercise {
         // Rotate each block of three, including larger blocks divisible by three.
