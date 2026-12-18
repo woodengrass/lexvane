@@ -156,6 +156,7 @@ struct Reveal: Codable {
 }
 
 struct PracticeAnswer {
+    let presentationID: UUID
     let exercise: Exercise
     let version: String
     let reveal: Reveal
@@ -223,6 +224,7 @@ enum StudyEvent: Codable {
     private(set) var feedback: PracticeAnswer?
     private(set) var selection: String?
     private(set) var paused: Set<Exercise.QuestionID> = []
+    private(set) var excludedAnswers: Set<UUID> = []
     private var lastOpened: [String: Date] = [:]
     let policy: PracticePolicy
     let plan: DailyPlan
@@ -728,7 +730,7 @@ enum StudyEvent: Codable {
     }
 
     func pause(_ id: UUID) throws {
-        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.questionID) else { return }
+        guard !excludedAnswers.contains(id), answers.last(where: { $0.presentationID == id }) != nil else { return }
         try record(.suspended(id, now()))
     }
 
@@ -826,9 +828,8 @@ enum StudyEvent: Codable {
             }
         }
         if let duration = shown.duration {
-            let scored = feedback?.evidence?.eligible == true && !paused.contains(shown.exercise.questionID)
-            durations.observe(duration, slices: slices, manual: revealInfo?.manual == true,
-                              correct: scored ? feedback?.correct : nil)
+            remember(.duration(duration, slices, manual: revealInfo?.manual == true,
+                               answer: feedback == nil ? nil : answers.count - 1))
         }
         let id = shown.exercise.entry.id
         policy.recordRecent(id, in: &recentWords)
@@ -867,10 +868,11 @@ enum StudyEvent: Codable {
         nextPriority[word.id] = exercise.direction
     }
 
-    // Apply the final suspension set once when replaying the memory and comparison history.
+    // A suspension blocks future question groups but invalidates only one past answer.
     private enum Evidence {
         case exposure(String, Date)
         case answer(Int)
+        indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
         indirect case comparison(RetentionPlan, Date)
         case cancelComparison(Date)
         case finished(String, Exercise.Direction, Date, Date, Double)
@@ -885,6 +887,7 @@ enum StudyEvent: Codable {
 
     private func rebuildMemory() {
         memory = MemoryModel()
+        durations = DurationModel()
         mistakes.removeAll()
         for event in history { learn(event) }
     }
@@ -899,11 +902,18 @@ enum StudyEvent: Codable {
             memory.cancelComparison(on: day)
         case .finished(let id, let direction, let at, let day, let seconds):
             memory.finishActivity(id, direction: direction, at: at, day: day, seconds: seconds)
+        case .duration(let estimate, let slices, let manual, let index):
+            let correct = index.flatMap { index -> Bool? in
+                let answer = answers[index]
+                guard answer.evidence?.eligible == true, !excludedAnswers.contains(answer.presentationID) else { return nil }
+                return answer.correct
+            }
+            durations.observe(estimate, slices: slices, manual: manual, correct: correct)
         case .answer(let index):
             let answer = answers[index]
             let id = answer.exercise.entry.id
             let direction = answer.exercise.direction
-            let active = !paused.contains(answer.exercise.questionID)
+            let active = !excludedAnswers.contains(answer.presentationID)
             if active {
                 if answer.correct {
                     mistakes[id]?.consecutive = 0
@@ -1040,7 +1050,7 @@ enum StudyEvent: Codable {
         case .recognized(let id, let optionID, let choice, let date, let evidence):
             guard let presentation, presentation.id == id, let revealInfo, feedback == nil,
                   let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
-            let answer = PracticeAnswer(exercise: presentation.exercise, version: presentation.version,
+            let answer = PracticeAnswer(presentationID: id, exercise: presentation.exercise, version: presentation.version,
                                         reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
             remember(.answer(answers.count - 1))
@@ -1048,8 +1058,9 @@ enum StudyEvent: Codable {
             phase = answer.correct ? .feedback : .correction
             selection = nil
         case .suspended(let id, _):
-            guard let presentation, presentation.id == id else { return }
-            paused.insert(presentation.exercise.questionID)
+            guard let answer = answers.last(where: { $0.presentationID == id }) else { return }
+            excludedAnswers.insert(id)
+            paused.insert(answer.exercise.questionID)
             if !replaying { rebuildMemory() }
         case .expired(let id, _):
             if presentation?.id == id && feedback == nil { clearPresentation() }
