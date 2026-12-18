@@ -103,12 +103,6 @@ struct LearningPlanner: Sendable {
                              paused: paused, mode: mode, direction: direction, cache: options)
     }
 
-    func order(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
-               seen: [String: Int], at: Date, budget: Double, costs: [String: Double]) -> [String] {
-        decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
-                  seen: seen, at: at, budget: budget, costs: costs).map(\.id)
-    }
-
     private enum Goal: Int, CaseIterable {
         case examReview, examNew, review, new, diagnostic, later
 

@@ -20,9 +20,9 @@ final class PlanningTests: XCTestCase {
 
     func testColdStartKeepsEnrollmentAndInitialMix() {
         let memory = MemoryModel()
-        let order = planner.order(words: words.reversed(), memory: memory, exams: [], diagnostics: [],
-                                  seen: [:], at: now, budget: 20, costs: [words[0].id: 1, words[5].id: 12])
-        XCTAssertEqual(order, words.reversed().map(\.id))
+        let plan = planner.decisions(words: words.reversed(), memory: memory, exams: [], diagnostics: [],
+                                     seen: [:], at: now, budget: 20, costs: [words[0].id: 1, words[5].id: 12])
+        XCTAssertEqual(plan.map(\.id), words.reversed().map(\.id))
         XCTAssertEqual((0...2).map { question(memory, step: $0).mode }, [.card, .choice, .delayed])
     }
 
@@ -31,8 +31,8 @@ final class PlanningTests: XCTestCase {
         let later = exam([1, 3], days: 10)
         let costs = [words[3].id: 50.0, words[4].id: 9.0]
         func order(_ exams: [StudyExam], _ budget: Double) -> [String] {
-            planner.order(words: words, memory: MemoryModel(), exams: exams, diagnostics: [],
-                          seen: [:], at: now, budget: budget, costs: costs)
+            planner.decisions(words: words, memory: MemoryModel(), exams: exams, diagnostics: [],
+                              seen: [:], at: now, budget: budget, costs: costs).map(\.id)
         }
         let constrained = order([later, near], 10)
         XCTAssertEqual(constrained.first, words[4].id)
@@ -56,8 +56,28 @@ final class PlanningTests: XCTestCase {
         XCTAssertTrue(plan.first?.reason.contains("延後") == true)
         let review = question(memory)
         XCTAssertEqual(review.direction, .chineseToEnglish)
+        XCTAssertEqual(review.mode, .delayed)
         XCTAssertEqual(review.options.count, 4)
         XCTAssertEqual(question(memory, paused: [review.questionID]).mode, .card)
+    }
+
+    func testWeakDirectionSurvivesOppositeSuccessAndOnlyStrongPairsWaitBehindNewWords() {
+        let strong = words[0], oneWay = words[1], weak = words[2]
+        var memory = MemoryModel()
+        for word in [strong, oneWay, weak] {
+            memory.expose(word.id, at: now.addingTimeInterval(-5 * 86400))
+            for day in 1...4 {
+                let reverse = day.isMultiple(of: 2)
+                if reverse && word.id == oneWay.id { continue }
+                let at = now.addingTimeInterval(Double(day - 5) * 86400)
+                memory.review(word.id, direction: reverse ? .chineseToEnglish : .englishToChinese,
+                              correct: word.id != weak.id || reverse, at: at, day: at, eligible: true)
+            }
+        }
+        let plan = planner.decisions(words: words + [words[3]], memory: memory, exams: [], diagnostics: [],
+                                     seen: [:], at: now, budget: 120, costs: [weak.id: 5])
+        XCTAssertEqual(plan.map(\.id), [weak.id, words[3].id, oneWay.id, words[4].id, words[5].id, strong.id])
+        XCTAssertEqual(question(memory, step: 2).direction, .englishToChinese)
     }
 
     func testDiagnosticChecksUntestedDirectionAfterExposureHasAged() {
@@ -80,21 +100,19 @@ final class PlanningTests: XCTestCase {
         var memory = MemoryModel()
         for id in diagnostics { memory.expose(id, at: now) }
         let costs = Dictionary(uniqueKeysWithValues: scope.map { ($0.id, 10.0) })
-        func order(_ budget: Double, day: Int = 1) -> [String] {
-            planner.order(words: scope, memory: memory, exams: [], diagnostics: diagnostics, seen: [:],
-                          at: now.addingTimeInterval(86400 * Double(day)), budget: budget, costs: costs)
+        func order(_ budget: Double) -> [String] {
+            planner.decisions(words: scope, memory: memory, exams: [], diagnostics: diagnostics, seen: [:],
+                              at: now.addingTimeInterval(86400), budget: budget, costs: costs).map(\.id)
         }
-        let best = (1...89).compactMap { order(60, day: $0).firstIndex(where: diagnostics.contains) }.min()
-        XCTAssertLessThan(best ?? scope.count, 6)
         XCTAssertEqual(order(60).prefix(6).filter(diagnostics.contains).count, 1)
         XCTAssertEqual(order(300).prefix(30).filter(diagnostics.contains).count, 3)
         let expensive = [scope[0].id: 55.0, scope[1].id: 70.0, scope[2].id: 12.0]
         memory.expose(scope[1].id, at: now)
         memory.expose(scope[2].id, at: now)
-        let tight = planner.order(words: Array(scope.prefix(3)), memory: memory, exams: [],
-                                  diagnostics: [scope[1].id, scope[2].id], seen: [scope[1].id: 10],
-                                  at: now.addingTimeInterval(86400), budget: 60, costs: expensive)
-        XCTAssertEqual(tight.first, scope[2].id)
+        let tight = planner.decisions(words: Array(scope.prefix(3)), memory: memory, exams: [],
+                                      diagnostics: [scope[1].id, scope[2].id], seen: [scope[1].id: 10],
+                                      at: now.addingTimeInterval(86400), budget: 60, costs: expensive)
+        XCTAssertEqual(tight.first?.id, scope[2].id)
     }
 
     func testPersistentFailureGetsRemediationAndACrossDayCheckOfTheOtherDirection() {
@@ -155,9 +173,9 @@ final class PlanningTests: XCTestCase {
             let old = now.addingTimeInterval(-7 * 86400)
             for word in catalog.prefix(4) { memory.expose(word.id, at: old) }
             for word in recent { memory.expose(word.id, at: now) }
-            let order = planner.order(words: Array(catalog.prefix(8)) + recent, memory: memory, exams: [],
-                                      diagnostics: [], seen: [:], at: now, budget: 40, costs: costs)
-            return order.prefix(4).filter(new.contains).count
+            let plan = planner.decisions(words: Array(catalog.prefix(8)) + recent, memory: memory, exams: [],
+                                         diagnostics: [], seen: [:], at: now, budget: 40, costs: costs)
+            return plan.prefix(4).filter { new.contains($0.id) }.count
         }
         let busy = admissions(catalog.suffix(4))
         XCTAssertGreaterThan(busy, 0)
