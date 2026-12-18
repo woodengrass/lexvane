@@ -165,6 +165,41 @@ final class ExamTests: XCTestCase {
         }
     }
 
+    func testEveryForecastCarriesAnUnfinishedRetryIntoTomorrow() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let session = try forecastSession(url: url, now: { now })
+        let words = Array(StudyWord.previewWords.prefix(4))
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86535),
+                              timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        try session.saveExam(scope)
+        try session.setTodayMinutes(2)
+        let card = try completeNext(session, familiar: false)
+        XCTAssertEqual(session.queue.last, card.entry)
+        try session.startActivity()
+        for _ in 0..<3 {
+            try session.prepareNext()
+            try session.present(XCTUnwrap(session.current))
+            let shown = try XCTUnwrap(session.presentation)
+            now.addTimeInterval(40)
+            try session.reveal(true, for: shown.id)
+            try session.answer(shown.exercise.entry.id, for: shown.id)
+            try session.next(shown.id)
+        }
+        try session.stopActivity()
+        XCTAssertTrue(session.todayFinished)
+        XCTAssertTrue(session.isRetry)
+        let scenarios = try ExamForecast(session: session, exam: scope).simulate()
+        now.addTimeInterval(86400)
+        XCTAssertEqual(try completeNext(session), card)
+        let actual = scope.progress(memory: session.memory, at: now)
+        for scenario in scenarios {
+            XCTAssertEqual(scenario.progress.english.checked + scenario.progress.chinese.checked,
+                           actual.english.checked + actual.chinese.checked, scenario.title)
+        }
+    }
+
     func testForecastMeasuresDelayWhenTheQuestionAppears() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
