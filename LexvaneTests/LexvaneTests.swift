@@ -2,6 +2,52 @@ import XCTest
 import SQLite3
 @testable import Lexvane
 
+final class StudyTests: XCTestCase {
+    private let entry = StudyWord(id: "w1", word: "take", aliases: ["took"], partOfSpeech: "v.",
+                                  meaning: "搭乘", example: "Take a bus.", translation: "搭公車。",
+                                  prompt: "I ___ a bus.", options: ["read", "take", "make", "play"],
+                                  explanation: "take a bus 表示搭公車。")
+
+    func testAliasPrefixAndExactBatch() {
+        let catalog = Catalog(words: [entry], version: "test")
+        XCTAssertEqual(catalog.search(" TOo "), [entry])
+        let batch = catalog.preview(" too\nTOOK\ntake\nXYZ\nxyz\n", enrolled: [])
+        XCTAssertEqual(batch.newWords, [entry])
+        XCTAssertEqual(batch.missing, ["too", "XYZ"])
+        XCTAssertEqual(batch.duplicates, 2)
+        XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
+    }
+
+    func testResumeFeedbackWithoutScoringTwiceAndReplay() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let catalog = Catalog(words: [entry], version: "test")
+        let first = try StudySession(catalog: catalog, url: url)
+        try first.open(entry)
+        XCTAssertTrue(first.queue.isEmpty)
+        try first.add([entry, entry])
+        try first.submit("read", for: entry)
+        let resumed = try StudySession(catalog: catalog, url: url)
+        try resumed.submit("take", for: entry)
+        XCTAssertEqual(resumed.recent, [entry])
+        XCTAssertEqual(resumed.queue, [entry])
+        XCTAssertEqual(resumed.answers.map(\.choice), ["read"])
+        XCTAssertEqual(resumed.feedback?.correct, false)
+        try resumed.next()
+        XCTAssertNil(resumed.current)
+        try resumed.restart()
+        XCTAssertEqual(resumed.current, entry)
+        XCTAssertNil(resumed.feedback)
+        try resumed.submit("take", for: entry)
+        XCTAssertEqual(resumed.answers.map(\.correct), [false, true])
+    }
+
+    func testSingleQuestionReport() {
+        let report = ReportTarget.question(entry).text(version: "test", issue: "解析", note: "  請核對 ")
+        XCTAssertEqual(report, "lexvane｜解析\n題目：w1\n詞庫版本：test\n備註：請核對")
+    }
+}
+
 final class LexvaneTests: XCTestCase {
     func testAppIdentity() {
         XCTAssertEqual(Bundle.main.bundleIdentifier, "app.lexvane")

@@ -6,6 +6,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A00000000000000000000050 = {isa = PBXBuildFile; fileRef = A00000000000000000000051 /* Study.swift */; };
+		A00000000000000000000052 = {isa = PBXBuildFile; fileRef = A00000000000000000000053 /* PreviewWords.swift */; };
+		A00000000000000000000054 = {isa = PBXBuildFile; fileRef = A00000000000000000000055 /* Report.swift */; };
+		A00000000000000000000056 = {isa = PBXBuildFile; fileRef = A00000000000000000000057 /* DictionaryView.swift */; };
+		A00000000000000000000058 = {isa = PBXBuildFile; fileRef = A00000000000000000000059 /* PracticeView.swift */; };
 		A00000000000000000000001 /* LexvaneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000003 /* LexvaneApp.swift */; };
 		A00000000000000000000002 /* LexvaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000004 /* LexvaneTests.swift */; };
 		A00000000000000000000040 /* SQLiteProbeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000041 /* SQLiteProbeStore.swift */; };
@@ -22,6 +27,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A00000000000000000000051 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Study.swift; sourceTree = "<group>"; };
+		A00000000000000000000053 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewWords.swift; sourceTree = "<group>"; };
+		A00000000000000000000055 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Report.swift; sourceTree = "<group>"; };
+		A00000000000000000000057 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryView.swift; sourceTree = "<group>"; };
+		A00000000000000000000059 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeView.swift; sourceTree = "<group>"; };
 		A00000000000000000000003 /* LexvaneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexvaneApp.swift; sourceTree = "<group>"; };
 		A00000000000000000000004 /* LexvaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexvaneTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000041 /* SQLiteProbeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteProbeStore.swift; sourceTree = "<group>"; };
@@ -40,7 +50,7 @@
 			children = (A0000000000000000000000B, A0000000000000000000000C, A0000000000000000000000D);
 			sourceTree = "<group>";
 		};
-		A0000000000000000000000B = {isa = PBXGroup; children = (A00000000000000000000003, A00000000000000000000041); path = Lexvane; sourceTree = "<group>"; };
+		A0000000000000000000000B = {isa = PBXGroup; children = (A00000000000000000000003, A00000000000000000000041, A00000000000000000000051, A00000000000000000000053, A00000000000000000000055, A00000000000000000000057, A00000000000000000000059); path = Lexvane; sourceTree = "<group>"; };
 		A0000000000000000000000C = {isa = PBXGroup; children = (A00000000000000000000004); path = LexvaneTests; sourceTree = "<group>"; };
 		A0000000000000000000000D = {isa = PBXGroup; children = (A00000000000000000000006, A00000000000000000000007); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
@@ -101,7 +111,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A00000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001, A00000000000000000000040); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001, A00000000000000000000040, A00000000000000000000050, A00000000000000000000052, A00000000000000000000054, A00000000000000000000056, A00000000000000000000058); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000002); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
