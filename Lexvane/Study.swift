@@ -97,6 +97,11 @@ struct CatalogCorrection: Sendable {
     let withdrawnQuestions: Set<Exercise.QuestionID>
     let affectedSenseIDs: Set<String>
     let explanation: String
+
+    func matches(_ shown: Presentation) -> Bool {
+        fromVersion == shown.version && (affectedSenseIDs.contains(shown.exercise.entry.id)
+            || withdrawnQuestions.contains(shown.exercise.questionID))
+    }
 }
 
 struct Catalog {
@@ -234,6 +239,21 @@ enum StudyEvent: Codable {
     private(set) var selection: String?
     private(set) var paused: Set<Exercise.QuestionID> = []
     private(set) var excludedAnswers: Set<UUID> = []
+    private var seenCorrections: Set<Int> = []
+
+    var correctionNotices: [String] {
+        seenCorrections.sorted().compactMap { index in
+            let correction = catalog.corrections[index]
+            if let exercise = presentation?.exercise, feedback == nil {
+                let visible = exercise.questionID.optionIDs.union([exercise.entry.id])
+                if !correction.affectedSenseIDs.isDisjoint(with: visible) ||
+                    correction.withdrawnQuestions.contains(where: { !$0.optionIDs.isDisjoint(with: visible) }) {
+                    return nil
+                }
+            }
+            return correction.explanation
+        }
+    }
     private var lastOpened: [String: Date] = [:]
     let policy: PracticePolicy
     let plan: DailyPlan

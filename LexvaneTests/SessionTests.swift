@@ -91,6 +91,7 @@ final class SessionTests: XCTestCase {
         let catalog = updatedCatalog(withdrawn: [question])
         let replay = try session(catalog: catalog)
         XCTAssertNil(replay.presentation?.id)
+        XCTAssertTrue(replay.correctionNotices.isEmpty)
         XCTAssertEqual(replay.current, choice.exercise.entry)
         try replay.answer(question.entryID, for: choice.id)
         XCTAssertTrue(replay.answers.isEmpty)
@@ -109,12 +110,44 @@ final class SessionTests: XCTestCase {
         let catalog = updatedCatalog(withdrawn: [choice.exercise.questionID])
         let replay = try session(catalog: catalog)
         XCTAssertEqual(replay.excludedAnswers, [choice.id])
+        XCTAssertEqual(replay.correctionNotices, catalog.corrections.map(\.explanation))
         XCTAssertEqual(replay.answers.map(\.exercise), [choice.exercise, other.exercise])
         XCTAssertEqual(replay.feedback?.presentationID, other.id)
         let status = replay.memory.status(word.id, direction: choice.exercise.direction, at: now)
         XCTAssertNil(status.lastReview)
         XCTAssertEqual(status.lastExposure, now)
         XCTAssertEqual(replay.memory.status(other.exercise.entry.id, direction: other.exercise.direction, at: now).lastReview, now)
+    }
+
+    func testUnrevealedCorrectedCardExpiresWithoutTeachingOrNotice() throws {
+        let study = try session()
+        try study.add([words[0]])
+        let card = try show(study)
+        let replay = try session(catalog: updatedCatalog(affected: [card.exercise.entry.id]))
+        XCTAssertNil(replay.presentation?.id)
+        XCTAssertTrue(replay.correctionNotices.isEmpty)
+        XCTAssertTrue(replay.diagnosticIDs.isEmpty)
+    }
+
+    func testCorrectionOnlyAfterCardBackAndHiddenDuringNewPrompt() throws {
+        let study = try session()
+        let word = words[0]
+        try study.add([word])
+        let card = try show(study)
+        let catalog = updatedCatalog(affected: [word.id])
+        let unrelated = updatedCatalog(affected: [words[1].id])
+        try study.reveal(true, for: card.id)
+        XCTAssertTrue(try session(catalog: unrelated).correctionNotices.isEmpty)
+        let replay = try session(catalog: catalog)
+        XCTAssertNil(replay.presentation?.id)
+        XCTAssertEqual(replay.correctionNotices, catalog.corrections.map(\.explanation))
+        XCTAssertEqual(replay.memory.status(word.id, direction: card.exercise.direction, at: now).lastExposure, now)
+        XCTAssertTrue(replay.answers.isEmpty)
+        now.addTimeInterval(2 * 86400)
+        let fresh = try show(replay)
+        XCTAssertTrue(replay.correctionNotices.isEmpty)
+        try replay.answer(word.id, for: fresh.id)
+        XCTAssertEqual(replay.correctionNotices, catalog.corrections.map(\.explanation))
     }
 
     func testCorrectedSenseRequiresFreshDelayedEvidenceAndKeepsItAcrossReplay() throws {
