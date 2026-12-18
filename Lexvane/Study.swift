@@ -208,7 +208,7 @@ enum StudyEvent: Codable {
 
 @Observable final class StudySession {
     let catalog: Catalog
-    private let file: SQLiteFile
+    @ObservationIgnored var file: SQLiteFile
     private let entries: [String: StudyWord]
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
@@ -329,19 +329,26 @@ enum StudyEvent: Codable {
     var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
+    static func database(at url: URL) -> SQLiteFile {
+        SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+    }
+
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
-         calendar: Calendar = .current, now: @escaping () -> Date = Date.init) throws {
+         calendar: Calendar = .current, populate: ((OpaquePointer) throws -> Void)? = nil,
+         validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
         self.policy = policy
         self.plan = DailyPlan(calendar: calendar)
         self.now = now
-        file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+        file = Self.database(at: url)
         try file.withDatabase { db in
+            try check(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL)",
+                                   nil, nil, nil), expected: SQLITE_OK, database: db)
+            try populate?(db)
             // Only the latest repeated exposure matters. Keep the original lookup
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
-                CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
@@ -355,7 +362,9 @@ enum StudyEvent: Codable {
                     try check(code, expected: SQLITE_ROW, database: db)
                     guard let bytes = sqlite3_column_blob(statement, 0) else { throw CocoaError(.fileReadCorruptFile) }
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-                    apply(try decoder.decode(StudyEvent.self, from: data))
+                    let event = try decoder.decode(StudyEvent.self, from: data)
+                    try validateReplay?(self, event)
+                    apply(event)
                 }
             }
             // Earlier answers already carry their own exposure and spacing facts.
@@ -748,15 +757,15 @@ enum StudyEvent: Codable {
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
             for event in events {
-                try insert(event, into: db)
+                try Self.insert(event, into: db)
             }
         }
         events.forEach(apply)
         if activityStart != nil { activityStart = end }
     }
 
-    private func insert(_ event: StudyEvent, into db: OpaquePointer) throws {
-        let data = try JSONEncoder().encode(event)
+    static func insert(_ event: StudyEvent, original: Data? = nil, into db: OpaquePointer) throws {
+        let data = try original ?? JSONEncoder().encode(event)
         try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
             let expiry: Double?
             switch event {
