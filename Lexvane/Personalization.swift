@@ -4,7 +4,7 @@ struct MemorySnapshot: Codable, Equatable, Sendable {
     static let validationHorizon: TimeInterval = 90 * 86400
     var modelVersion = "FSRS-6/fsrs-rs-6.6.2"
     var mappingVersion = "recognition-1"
-    var policyVersion = "local-fit-1/retention-2"
+    var policyVersion = "local-fit-1/retention-3"
     let parameters: [Double]
     let fit: MemoryFit.Comparison
     let retention: DynamicRetention.Comparison
@@ -192,6 +192,10 @@ struct RetentionPlan: Codable, Sendable {
 }
 
 struct DynamicRetention: Sendable {
+    // A winning plan must be deployable for every direction. Keep the raw
+    // interval changes in the comparison so a rejected policy is auditable.
+    private static let maximumIntervalChange = 0.1
+
     struct Metrics: Codable, Equatable, Sendable {
         var seconds = 0.0
         var englishCovered = 0
@@ -325,7 +329,7 @@ struct DynamicRetention: Sendable {
         let target = Self.proposal(probability: probability, successes: successes, daysLeft: daysLeft, load: load)
         // A new budget can be very different from the one that was validated.
         let ratio = FSRS6.baseline.interval(stability: 1, target: target)!
-        return abs(ratio - 1) <= 0.1 ? target : 0.9
+        return abs(ratio - 1) <= Self.maximumIntervalChange ? target : 0.9
     }
 
     mutating func expire(at date: Date) {
@@ -348,6 +352,10 @@ struct DynamicRetention: Sendable {
         guard followUp == nil else { return }
         if session?.day == day && session?.plan.budget == plan.budget { return }
         session = plan.fixed.isEmpty || plan.candidate.isEmpty ? nil : Session(plan: plan, day: day)
+    }
+
+    mutating func cancel(on day: Date) {
+        if session?.day == day { session = nil }
     }
 
     mutating func complete(_ key: MemoryKey, at: Date, day: Date, seconds: Double, stability: Double) {
@@ -375,7 +383,7 @@ struct DynamicRetention: Sendable {
         if summary.reason == .insufficientData { summary = trial }
         guard trial.days >= 2 else { return }
         let gain = Double(wins - losses)
-        if !trial.change.stable {
+        if !trial.change.stable || trial.change.maximum > Self.maximumIntervalChange {
             trial.reason = .unstable
         } else if min(trial.fixed.covered, trial.dynamic.covered) < 24 {
             return

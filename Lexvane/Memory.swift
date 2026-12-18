@@ -139,6 +139,11 @@ struct MemoryModel: Sendable {
         retention.begin(plan, day: day)
     }
 
+    mutating func cancelComparison(on day: Date) {
+        guard !simulation else { return }
+        retention.cancel(on: day)
+    }
+
     mutating func finishActivity(_ id: String, direction: Exercise.Direction, at: Date, day: Date, seconds: Double) {
         guard !simulation else { return }
         let key = MemoryKey(id: id, direction: direction)

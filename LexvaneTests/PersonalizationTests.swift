@@ -124,6 +124,78 @@ final class PersonalizationTests: XCTestCase {
         XCTAssertEqual(memory.target("w1:0", direction: direction, at: date(10), daysLeft: nil, load: 10), 0.9)
     }
 
+    func testAWinningPrefixCannotBeAdoptedWhenItsIntervalChangeWouldBeRejectedAtUse() throws {
+        var memory = MemoryModel()
+        for start in [0, 30] {
+            let words = entries(start)
+            let expensive = entries(start + 1)[0]
+            // Equal S/D, but only the first half has two delayed successes in
+            // both directions. A high load would defer just that half.
+            for word in words.prefix(16) { memory.expose(word.id, at: date(start)) }
+            for day in 1...4 {
+                let at = date(start + day)
+                for word in words + [expensive] where day <= 2 || word.id != expensive.id {
+                    memory.review(word.id, direction: day.isMultiple(of: 2) ? .chineseToEnglish : direction,
+                                  correct: true, at: at, day: at, eligible: true)
+                }
+            }
+            let first = memory.status(words[0].id, direction: direction, at: date(start + 4))
+            let at = try XCTUnwrap(first.due).addingTimeInterval(3600)
+            var costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 10.0) })
+            costs[expensive.id] = 480
+            let seen = Dictionary(uniqueKeysWithValues: words.prefix(16).map { ($0.id, 1) })
+            let plan = RetentionPlan.make(words: words + [expensive], memory: memory, exams: [], diagnostics: [],
+                                          seen: seen, at: at, budget: 320, costs: costs)
+            XCTAssertEqual(plan.load, 4)
+            memory.beginComparison(plan, day: at)
+            for word in words {
+                memory.review(word.id, direction: direction, correct: true, at: at, day: at,
+                              eligible: true, load: plan.load)
+                memory.finishActivity(word.id, direction: direction, at: at, day: at, seconds: 10)
+            }
+            let next = at.addingTimeInterval(86400)
+            for (i, word) in words.enumerated() {
+                memory.review(word.id, direction: direction, correct: i >= 16, at: next, day: next, eligible: true)
+            }
+        }
+        let result = memory.snapshot.retention
+        XCTAssertEqual(result.fixed.correct, 0)
+        XCTAssertEqual(result.dynamic.correct, 32)
+        XCTAssertGreaterThan(result.change.maximum, 0.1)
+        XCTAssertLessThan(result.change.maximum, 0.2)
+        XCTAssertLessThan(result.change.mean, 0.1)
+        XCTAssertEqual(result.reason, .unstable, "\(result)")
+    }
+
+    func testBudgetChangeCancelsCurrentCollectionButKeepsEarlierFollowUp() {
+        let words = Array(entries(0).prefix(2))
+        var memory = MemoryModel()
+        for word in words {
+            memory.review(word.id, direction: direction, correct: true, at: date(0), day: date(0), eligible: true)
+        }
+        let costs = Dictionary(uniqueKeysWithValues: words.map { ($0.id, 10.0) })
+        let plan = RetentionPlan.make(words: words, memory: memory, exams: [], diagnostics: [],
+                                      seen: [:], at: date(1), budget: 20, costs: costs)
+        memory.beginComparison(plan, day: date(1))
+        for word in words {
+            memory.review(word.id, direction: direction, correct: true, at: date(1), day: date(1), eligible: true)
+            memory.finishActivity(word.id, direction: direction, at: date(1), day: date(1), seconds: 10)
+        }
+        var cancelled = memory
+        cancelled.cancelComparison(on: date(1))
+        let next = RetentionPlan.make(words: words, memory: memory, exams: [], diagnostics: [],
+                                      seen: [:], at: date(2), budget: 10, costs: costs)
+        memory.beginComparison(next, day: date(2))
+        memory.cancelComparison(on: date(2))
+        for word in words {
+            memory.review(word.id, direction: direction, correct: true, at: date(2), day: date(2), eligible: true)
+            cancelled.review(word.id, direction: direction, correct: true, at: date(2), day: date(2), eligible: true)
+        }
+        XCTAssertEqual(cancelled.snapshot.retention.days, 0)
+        XCTAssertEqual(memory.snapshot.retention.days, 1)
+        XCTAssertEqual(memory.snapshot.retention.fixed.seconds, 10)
+    }
+
     // The older group is just above the planner's 80% failure threshold.
     // With both directions tested, the candidate raises that threshold enough
     // to outrank the first group's two extra intervening steps.
