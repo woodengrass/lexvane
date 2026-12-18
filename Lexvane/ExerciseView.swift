@@ -176,9 +176,6 @@ struct ExerciseView: View {
             if wrong, let answer = feedback {
                 Text("正解：\(exercise.label(for: exercise.entry))").font(.title3.bold())
                 Text("你選了 \(answer.option.word) · \(answer.option.meaning)").foregroundStyle(.secondary)
-                Label("點任意處繼續", systemImage: "arrow.right")
-                    .font(.headline)
-                    .foregroundStyle(.tint)
             } else if feedback?.correct == true {
                 Label("答對了", systemImage: "checkmark.circle.fill")
                     .font(.headline)
