@@ -1,15 +1,21 @@
 import Foundation
 
 package struct RecordOverlay {
-    private var revisions: [String: Set<Int>] = [:]
+    private let allowIdenticalCopies: Bool
+    private var hashes: [String: [Int: String]] = [:]
     package private(set) var latest: [String: ContractRecord] = [:]
 
-    package init() {}
+    package init(allowIdenticalCopies: Bool = false) {
+        self.allowIdenticalCopies = allowIdenticalCopies
+    }
 
     package mutating func insert(_ record: ContractRecord) -> Bool {
         let key = "\(record.document.kind.rawValue)|\(record.recordId)"
         let revision = record.document.revision
-        guard revisions[key, default: []].insert(revision).inserted else { return false }
+        if let hash = hashes[key]?[revision] {
+            return allowIdenticalCopies && hash == record.contentSha256
+        }
+        hashes[key, default: [:]][revision] = record.contentSha256
         if revision > (latest[key]?.document.revision ?? 0) { latest[key] = record }
         return true
     }

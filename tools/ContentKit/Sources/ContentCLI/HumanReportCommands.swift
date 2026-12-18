@@ -94,13 +94,11 @@ public enum HumanReportCommands {
                   strata.values.allSatisfy({ $0 > 0 }), policy["seed"] as? Int == seed else { throw Failure("invalid_sampling_policy") }
             let located = try datasetFiles.flatMap { try rows($0) }
             var records: [String: Row] = [:], locations: [String: Located] = [:]
+            var revisions: [String: Set<Int>] = [:]
             for item in located {
                 guard let id = item.row["record_id"] as? String, let revision = item.row["revision"] as? Int else { throw Failure("missing_record_binding") }
-                if let old = records[id] {
-                    let prior = old["revision"] as? Int ?? 0
-                    try check(prior != revision, "duplicate_revision:\(id)")
-                    if prior > revision { continue }
-                }
+                try check(revisions[id, default: []].insert(revision).inserted, "duplicate_revision:\(id)")
+                if let prior = records[id]?["revision"] as? Int, prior > revision { continue }
                 records[id] = item.row; locations[id] = item
             }
             try check(!records.isEmpty, "empty_dataset")

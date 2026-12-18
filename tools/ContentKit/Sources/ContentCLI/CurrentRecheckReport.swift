@@ -169,25 +169,20 @@ public enum CurrentRecheckReport {
             // Dataset rows are verified ContractJSON: seals recomputed, so no
             // hash is trusted from the bytes. Same key and revision with a
             // different seal is a conflicting duplicate identity and fails.
-            var records: [String: ContractRecord] = [:]
+            var overlay = RecordOverlay(allowIdenticalCopies: true)
             var locations: [String: FileLine] = [:]
             for file in datasetFiles {
                 for (offset, line) in try CKJSONL.readLines(at: file).enumerated() {
                     let record = try ContractJSON.decode(Data(line.utf8))
                     let key = datasetKey(record)
-                    if let old = records[key] {
-                        if old.document.revision == record.document.revision {
-                            try check(old.contentSha256 == record.contentSha256, "conflicting_duplicate_identity:\(key)")
-                        } else if record.document.revision > old.document.revision {
-                            records[key] = record
-                            locations[key] = FileLine(file: file, line: offset + 1)
-                        }
-                    } else {
-                        records[key] = record
+                    let previous = overlay.latest[key]?.document.revision
+                    try check(overlay.insert(record), "conflicting_duplicate_identity:\(key)")
+                    if overlay.latest[key]?.document.revision != previous {
                         locations[key] = FileLine(file: file, line: offset + 1)
                     }
                 }
             }
+            let records = overlay.latest
             try check(!records.isEmpty, "empty_dataset")
 
             // Canonical review rows come from the disambiguated collection
