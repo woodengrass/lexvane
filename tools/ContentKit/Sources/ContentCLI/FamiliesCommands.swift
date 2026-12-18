@@ -167,7 +167,8 @@ enum FamiliesAudit {
         guard profile.perAbilityMinimums.values.allSatisfy({ $0.trainFamilies > 0 }) else {
             throw FamiliesFailure(reason: "zero_train_supply")
         }
-        let usable = questions.filter { QuestionEligibility.evaluate($0, policy: policy, reviews: reviews).eligible }
+        let eligibility = QuestionEligibility(policy: policy, reviews: reviews)
+        let usable = questions.filter { eligibility.evaluate($0).eligible }
         let trains = usable.filter { $0.payload.split == .train }
         var qualified: [Question] = [], missing: [String] = []
         checkLoop: for check in usable.filter({ $0.payload.split == .check }).sorted(by: { $0.recordId < $1.recordId }) {

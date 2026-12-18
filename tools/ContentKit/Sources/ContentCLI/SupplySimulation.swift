@@ -69,9 +69,8 @@ enum SupplySimulation {
                   family.questionManifestSha256 == QualityInventory.questionManifest(questions) else {
                 throw QualityFailure(reason: "v3_requires_current_family_qualification")
             }
-            let evaluated = questions.sorted { $0.recordId < $1.recordId }.map {
-                QuestionEligibility.evaluate($0, policy: policy, reviews: request.reviews)
-            }
+            let eligibility = QuestionEligibility(policy: policy, reviews: request.reviews)
+            let evaluated = questions.sorted { $0.recordId < $1.recordId }.map(eligibility.evaluate)
             decisions = evaluated
             let usable = Set(evaluated.filter(\.eligible).map(\.questionId))
             let independent = Set(family.qualifiedCheckQuestionIds ?? [])

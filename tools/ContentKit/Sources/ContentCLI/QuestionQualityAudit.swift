@@ -125,7 +125,8 @@ public enum QuestionQualityAuditCommands {
             }.sorted { $0.recordId < $1.recordId }
             guard !questions.isEmpty else { throw QualityFailure(reason: "empty_question_bank") }
             let reviews = try QualityInventory.loadReviews(at: reviewRoots)
-            let items = questions.map { QuestionEligibility.evaluate($0, policy: policy, reviews: reviews) }
+            let eligibility = QuestionEligibility(policy: policy, reviews: reviews)
+            let items = questions.map(eligibility.evaluate)
             var manifest: [QualityInputFile] = []
             for (role, inputs) in [("dataset", datasets), ("reviews", reviewRoots)] {
                 for (index, root) in inputs.enumerated() {
