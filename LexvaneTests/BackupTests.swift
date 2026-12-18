@@ -63,6 +63,8 @@ final class BackupTests: XCTestCase {
             try reopened.pause(choice.id)
         }
         let backup = try StudyBackup(data: updated.export())
+        let legacy = StudyBackup(catalogVersion: revised.version, events: backup.events)
+        XCTAssertEqual(try target.prepare(legacy).answers.map(\.presentationID), [choice.id])
         let restored = try target.prepare(backup)
         try target.install(restored, replacing: nil)
         let result = try target.open()
@@ -102,6 +104,8 @@ final class BackupTests: XCTestCase {
         try reopened.add([words[2], words[1]])
         let backup = try StudyBackup(data: updated.export())
         let target = store("target", catalog: revised)
+        let legacy = StudyBackup(catalogVersion: revised.version, events: backup.events)
+        XCTAssertEqual(try target.prepare(legacy).queue, [words[2], words[1]])
         try target.install(target.prepare(backup), replacing: nil)
         let result = try target.open()
         XCTAssertEqual(try StudyBackup(data: target.export()).events, backup.events)
@@ -112,6 +116,22 @@ final class BackupTests: XCTestCase {
         var invalid = backup
         invalid.events.append(try JSONEncoder().encode(StudyEvent.planned(day: Date(), order: [removed.id])))
         XCTAssertThrowsError(try target.prepare(invalid)) { XCTAssertEqual($0 as? BackupFailure, .replay) }
+    }
+
+    func testOnlyAnAlreadyMissingUnseenExamItemCanRemainMissing() throws {
+        let old = try store("source").open()
+        let items = words.prefix(2).map { ExamItem(term: $0.word, wordID: $0.id) }
+        try old.saveExam(StudyExam(id: UUID(), name: "期中考", deadline: .distantFuture, timeZoneID: "UTC", items: items))
+        let revised = Catalog(words: Array(words.dropFirst()), version: "revised")
+        let updated = store("source", catalog: revised)
+        let local = try updated.open()
+        let backup = try StudyBackup(data: updated.export())
+        let target = store("target", catalog: revised)
+        let restored = try target.prepare(backup)
+        XCTAssertEqual(restored.exams, local.exams)
+        XCTAssertEqual(restored.enrolled, [words[1].id])
+        let unrelated = store("foreign", catalog: Catalog(words: Array(words.dropFirst(2)), version: revised.version))
+        XCTAssertThrowsError(try unrelated.prepare(backup)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
     }
 
     func testOpenWALRoundTripPreservesLookupsExamsAndOriginalAnswerAfterCatalogUpdate() throws {
@@ -141,7 +161,7 @@ final class BackupTests: XCTestCase {
         try session.open(lookup, at: date.addingTimeInterval(25))
 
         let backup = try StudyBackup(data: source.export())
-        let revised = words.map {
+        let revised = source.catalog.words.map {
             StudyWord(id: $0.id, word: $0.word, aliases: [], partOfSpeech: $0.partOfSpeech,
                       meaning: "新版釋義", example: "", translation: "")
         }
@@ -167,6 +187,14 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(try StudyBackup(data: target.export()).events, backup.events)
         try restored.next(question.id)
         XCTAssertNil(try target.open().presentation)
+
+        // A removed distractor retires the open feedback, but keeps the submitted answer.
+        let withdrawn = Catalog(words: revised.filter { $0.id != wrong.id }, version: "withdrawn")
+        let retired = try store("withdrawn", catalog: withdrawn).prepare(backup)
+        XCTAssertNil(retired.presentation)
+        XCTAssertEqual(retired.todayCompleted, 2)
+        XCTAssertEqual(retired.answers.map(\.option), [wrong])
+        XCTAssertEqual(retired.answers.map(\.exercise), [question.exercise])
     }
 
     func testInvalidFilesAndUnreplayableEventsLeaveInstallationUntouched() throws {
