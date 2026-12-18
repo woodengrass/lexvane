@@ -248,7 +248,7 @@ struct ExamForecast: Sendable {
                                 Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
                             }
                             let eligible = shown == nil || (shown?.day == day && shown?.version == catalog.version
-                                && (status.lastExposure ?? .distantPast) < presentedAt && !paused.contains(activity.questionID))
+                                && (status.lastExposure ?? .distantPast) < presentedAt)
                             model.review(id, direction: activity.direction, correct: draw < probability,
                                          at: date, day: day, eligible: eligible, daysLeft: daysLeft,
                                          presentedAt: presentedAt, load: shown?.load ?? load)
