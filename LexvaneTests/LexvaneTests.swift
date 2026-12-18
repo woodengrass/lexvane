@@ -6,6 +6,64 @@ final class StudyTests: XCTestCase {
     private let entry = StudyWord(id: "w1", word: "take", aliases: ["took"], partOfSpeech: "v.",
                                   meaning: "搭乘", example: "Take a bus.", translation: "搭公車。")
 
+    func testDictionaryRankingAndAmbiguousImport() {
+        let tool = StudyWord(id: "tool", word: "tool", aliases: ["café"], partOfSpeech: "n.",
+                             meaning: "工具", example: "", translation: "")
+        let took = StudyWord(id: "took", word: "took", aliases: ["café"], partOfSpeech: "v.",
+                             meaning: "拿了", example: "", translation: "")
+        let longer = StudyWord(id: "long", word: "took off", aliases: ["café"], partOfSpeech: "v.",
+                               meaning: "起飛", example: "", translation: "")
+        let catalog = Catalog(words: [longer, entry, tool, took], version: "test")
+        XCTAssertEqual(catalog.search(" TOOK "), [took, entry, longer])
+        XCTAssertEqual(catalog.search("café"), [longer, tool, took])
+        XCTAssertEqual(catalog.suggestions("taek"), [entry])
+        let text = "\u{feff}TOOK\r\n cafe\u{301} \nCAFÉ\nTake\nunknown\nUNKNOWN"
+        let batch = catalog.preview(text, enrolled: [entry.id])
+        XCTAssertEqual(batch.newWords, [took])
+        XCTAssertEqual(batch.ambiguous.first?.choices, [longer, tool, took])
+        XCTAssertEqual(batch.existing, [entry])
+        XCTAssertEqual(batch.missing, ["unknown"])
+        XCTAssertEqual(batch.duplicates, 3)
+        XCTAssertEqual(catalog.preview(text, enrolled: [entry.id], selections: ["café": tool.id]).newWords, [took, tool])
+    }
+
+    func testDictionaryUndoPersistsAndProtectsPracticeAndExam() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = Array(StudyWord.previewWords.prefix(5))
+        let catalog = Catalog(words: words, version: "test")
+        let session = try StudySession(catalog: catalog, url: url)
+        try session.add([words[0]])
+        try session.undoAddition()
+        let reopened = try StudySession(catalog: catalog, url: url)
+        XCTAssertEqual(reopened.todayTarget, 0)
+        XCTAssertNil(reopened.current)
+        try reopened.add([words[0]])
+        try reopened.add(words)
+        try reopened.record(.planned(day: reopened.plan.day(containing: reopened.now()),
+                                     order: words.reversed().map(\.id), target: 10))
+        let first = try XCTUnwrap(reopened.current)
+        try reopened.present(first)
+        let id = try XCTUnwrap(reopened.presentation?.id)
+        try reopened.reveal(true, for: id)
+        try reopened.rate(true, for: id)
+        try reopened.prepareNext()
+        let second = try XCTUnwrap(reopened.current)
+        try reopened.present(second)
+        let active = try XCTUnwrap(reopened.presentation?.id)
+        let exam = try XCTUnwrap(words.last { ![words[0], first, second].contains($0) })
+        try reopened.saveExam(StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
+                                        items: [ExamItem(term: exam.word, wordID: exam.id)]))
+        try reopened.undoAddition()
+        let restored = try StudySession(catalog: catalog, url: url)
+        let kept = Set([words[0], first, second, exam])
+        XCTAssertEqual(Set(restored.enrolledWords), kept)
+        XCTAssertEqual(Set(restored.queue), kept)
+        XCTAssertEqual(restored.presentation?.id, active)
+        XCTAssertEqual(restored.queue[restored.index], second)
+        XCTAssertTrue(restored.undoableIDs.isEmpty)
+    }
+
     func testAliasPrefixAndExactBatch() {
         let catalog = Catalog(words: [entry], version: "test")
         XCTAssertEqual(catalog.search(" TOo "), [entry])

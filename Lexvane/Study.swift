@@ -93,38 +93,104 @@ struct PracticePolicy: Decodable {
 struct Catalog {
     let words: [StudyWord]
     let version: String
+    private let headwords: [String: [StudyWord]]
+    private let aliases: [String: [StudyWord]]
+    let candidates: [String: [StudyWord]]
+
+    static func key(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    init(words: [StudyWord], version: String) {
+        self.words = words
+        self.version = version
+        headwords = Dictionary(grouping: words) { Self.key($0.word) }
+        var forms = [String: [StudyWord]]()
+        for word in words {
+            for alias in Set(word.aliases.map(Self.key)) where !alias.isEmpty {
+                forms[alias, default: []].append(word)
+            }
+        }
+        aliases = forms
+        candidates = headwords.merging(forms) { exact, _ in exact }
+    }
 
     func search(_ text: String) -> [StudyWord] {
-        let key = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return words.filter { entry in
-            key.isEmpty || ([entry.word] + entry.aliases).contains { $0.lowercased().hasPrefix(key) }
+        let key = Self.key(text)
+        if key.isEmpty { return words }
+        var result = headwords[key] ?? []
+        var seen = Set(result.map(\.id))
+        for word in aliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
+        for word in words where !seen.contains(word.id) {
+            if word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
+                result.append(word)
+            }
         }
+        return result
+    }
+
+    func suggestions(_ text: String) -> [StudyWord] {
+        let key = Self.key(text)
+        guard key.count >= 2 else { return [] }
+        func nearby(_ form: String) -> Bool {
+            let candidate = form.lowercased()
+            let common = key.commonPrefix(with: candidate).count
+            let a = key.dropFirst(common)
+            let b = candidate.dropFirst(common)
+            return a.dropFirst() == b || a == b.dropFirst() || a.dropFirst() == b.dropFirst() ||
+                (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+        }
+        return Array(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }.prefix(3))
+    }
+
+    struct Ambiguity {
+        let key: String
+        let term: String
+        let choices: [StudyWord]
     }
 
     struct Batch {
+        var ambiguous: [Ambiguity] = []
+        var existing: [StudyWord] = []
         var newWords: [StudyWord] = []
         var missing: [String] = []
-        var duplicates = 0
+        var repeated: [String] = []
+        var duplicates: Int { repeated.count + existing.count }
+        var unresolved = false
     }
 
-    func preview(_ text: String, enrolled: Set<String>) -> Batch {
+    func preview(_ text: String, enrolled: Set<String>, selections: [String: String] = [:]) -> Batch {
         var result = Batch()
-        var seen = enrolled
-        var missing = Set<String>()
-        for line in text.split(whereSeparator: \.isNewline) {
-            let term = line.trimmingCharacters(in: .whitespaces)
+        var seen = Set<String>()
+        var terms = Set<String>()
+        let input = text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
+        for line in input.split(whereSeparator: \.isNewline) {
+            let term = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
             if term.isEmpty { continue }
-            let key = term.lowercased()
-            if let entry = words.first(where: { ($0.aliases + [$0.word]).contains { $0.lowercased() == key } }) {
-                if seen.insert(entry.id).inserted {
-                    result.newWords.append(entry)
-                    continue
-                }
-            } else if missing.insert(key).inserted {
+            let key = Self.key(term)
+            guard terms.insert(key).inserted else {
+                result.repeated.append(term)
+                continue
+            }
+            guard let matches = candidates[key], var entry = matches.first else {
                 result.missing.append(term)
                 continue
             }
-            result.duplicates += 1
+            if matches.count > 1 {
+                result.ambiguous.append(Ambiguity(key: key, term: term, choices: matches))
+                guard let chosen = matches.first(where: { $0.id == selections[key] }) else {
+                    result.unresolved = true
+                    continue
+                }
+                entry = chosen
+            }
+            if !seen.insert(entry.id).inserted {
+                result.repeated.append(term)
+            } else if enrolled.contains(entry.id) {
+                result.existing.append(entry)
+            } else {
+                result.newWords.append(entry)
+            }
         }
         return result
     }
@@ -180,7 +246,8 @@ struct ReviewEvidence: Codable {
 
 enum StudyEvent: Codable {
     case opened(String, Date)
-    case added([String], day: Date? = nil, target: Int? = nil)
+    case added([String], day: Date? = nil, target: Int? = nil, undoable: Bool? = nil)
+    case undidAddition([String])
     // Decode the demo-1 case names without reading the retired sentence payloads.
     case presented, selected, answered, paused, next, restart
     case shown(Presentation)
@@ -580,7 +647,13 @@ enum StudyEvent: Codable {
         let ids = words.map(\.id).filter { seen.insert($0).inserted }
         guard !ids.isEmpty else { return }
         let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
-        try record(.added(ids, day: today, target: count))
+        try record(.added(ids, day: today, target: count, undoable: true))
+    }
+
+    private(set) var undoableIDs = Set<String>()
+    func undoAddition() throws {
+        guard !undoableIDs.isEmpty else { return }
+        try record(.undidAddition(undoableIDs.sorted()))
     }
 
     func enroll(_ ids: [String]) {
@@ -707,7 +780,7 @@ enum StudyEvent: Codable {
 
     private func invalidatesComparison(_ event: StudyEvent) -> Bool {
         switch event {
-        case .added, .exam, .removeExam: return true
+        case .added, .undidAddition, .exam, .removeExam: return true
         case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
         case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
         default: return false
@@ -899,6 +972,7 @@ enum StudyEvent: Codable {
         switch event {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
+            undoableIDs.subtract(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
             needsPlan = true
@@ -954,15 +1028,25 @@ enum StudyEvent: Codable {
                 recent.removeAll { $0.id == id }
                 recent.insert(word, at: 0)
             }
-        case .added(let ids, let day, let count):
+        case .added(let ids, let day, let count, let undoable):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
+            undoableIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
             enroll(ids)
             if let day { setTarget(count, on: day) }
+        case .undidAddition(let ids):
+            let removed = undoableIDs.intersection(ids)
+            undoableIDs.removeAll()
+            enrolled.subtract(removed)
+            enrolledWords.removeAll { removed.contains($0.id) }
+            index -= queue.prefix(index).filter { removed.contains($0.id) }.count
+            queue.removeAll { removed.contains($0.id) }
+            if enrolledWords.isEmpty { target = nil }
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(let shown):
             step += 1
             let id = shown.exercise.entry.id
+            undoableIDs.remove(id)
             firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown
