@@ -8,7 +8,7 @@ Usage (from the repo root):
 Reads <batch>/input.json and <batch>/draft.json, builds inline prompt(s)
 from content/prompts/vocabulary/reviewer.md plus the policy, per-lemma
 forms+evidence and, for revisions, the published article (CEEC list metadata such as raw POS, level and locators
-excluded; evidence itself is passed through unfiltered) and the draft,
+excluded; only relevant phrase evidence included) and the draft,
 runs the local Antigravity CLI, and writes review.json and receipt.json
 into the batch directory. Exits non-zero if the CLI status is not
 SUCCESS, the response is not valid JSON, or its draft_hash does not
@@ -76,6 +76,41 @@ def build_prompt(reviewer_text, policy, evidence_data, draft_text,
     return "\n".join(lines)
 
 
+def review_evidence(entry, article):
+    # Match VocabularyBatch.Lexeme.supportsWordSense, including its two exceptions.
+    lemma = entry["lemma"]
+    heads = {lemma, *entry.get("variants", [])}
+    if lemma in ("few", "little"):
+        heads.add("a " + lemma)
+
+    refs = set()
+    english = []
+    for version in (article, entry.get("current_article", {})):
+        english.extend(version.get("aliases", []))
+        for sense in version.get("senses", []):
+            refs.update(sense["refs"])
+            usage = sense["usage"]
+            for item in usage.get("collocations", []) + usage.get("examples", []):
+                refs.update(item.get("refs", []))
+                english.append(item["english"])
+    context = "\n".join(english).casefold()
+
+    evidence = entry["evidence"]
+    # Keep every cited locator, even when two sources have identical text.
+    seen = {evidence[key] for key in refs if key in evidence}
+    selected = {}
+    for key, text in evidence.items():
+        title, separator, _ = text.partition(" · ")
+        if key not in refs:
+            if text in seen:
+                continue
+            if separator and " " in title and title not in heads and title.casefold() not in context:
+                continue
+        selected[key] = text
+        seen.add(text)
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("batch", nargs="?", help="batch name under content/jobs/vocabulary/")
@@ -135,18 +170,17 @@ def main():
         write_receipt(status)
         fail(f"{message} (receipt saved to {receipt_path})")
 
-    # Allowlist only: lemma + forms + evidence + public article. Everything else in the
-    # input entry (raw CEEC POS, level/locators, reserved, variants)
-    # is list metadata and stays out; evidence values pass through whole.
-    evidence_by_lemma = {
-        e["lemma"]: {"lemma": e["lemma"], "forms": e["forms"], "evidence": e["evidence"],
-                     **({"current_article": e["current_article"]} if "current_article" in e else {})}
-        for e in data["entries"]
-    }
     draft_by_lemma = {e["lemma"]: e for e in draft["entries"]}
     lemmas = [e["lemma"] for e in data["entries"]]
     if [e["lemma"] for e in draft["entries"]] != lemmas:
         fail_with_receipt("draft lemmas do not match input lemmas in order")
+    # Allowlist only: keep CEEC list metadata out of the prompt.
+    evidence_by_lemma = {
+        e["lemma"]: {"lemma": e["lemma"], "forms": e["forms"],
+                     "evidence": review_evidence(e, draft_by_lemma[e["lemma"]]),
+                     **({"current_article": e["current_article"]} if "current_article" in e else {})}
+        for e in data["entries"]
+    }
     overview = [
         {"lemma": e["lemma"],
          "senses": [{"pos": s["pos"], "meaning": s["meaning"]} for s in e["senses"]]}
@@ -157,17 +191,13 @@ def main():
         return build_prompt(
             reviewer_text, data["policy"],
             [evidence_by_lemma[l] for l in chunk_lemmas],
-            json.dumps({"entries": [draft_by_lemma[l] for l in chunk_lemmas]},
-                       ensure_ascii=False, indent=2),
+            json.dumps({**draft, "entries": [draft_by_lemma[l] for l in chunk_lemmas]},
+                       ensure_ascii=False, separators=(",", ":")),
             draft_hash, args.model, work_id,
             overview=overview if len(chunk_lemmas) < len(lemmas) else None,
             chunk_lemmas=chunk_lemmas)
 
-    full_prompt = build_prompt(
-        reviewer_text, data["policy"],
-        [evidence_by_lemma[l] for l in lemmas],
-        draft_bytes.decode("utf-8"),
-        draft_hash, args.model, work_id)
+    full_prompt = chunk_prompt(lemmas)
     prompts = []  # (lemmas, prompt text)
     if len(full_prompt.encode("utf-8")) <= args.max_prompt_bytes:
         prompts.append((lemmas, full_prompt))
