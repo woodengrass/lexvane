@@ -18,6 +18,7 @@ CACHEDIR.TAG
 # Agent work logs, review rounds and job receipts stay on local disk.
 .omo/
 content/sources/originals/
+content/coverage/local/
 content/jobs/
 content/reviews/*
 !content/reviews/REVIEW-INSTRUCTIONS.md
