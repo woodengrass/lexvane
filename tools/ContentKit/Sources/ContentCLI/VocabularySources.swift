@@ -7,12 +7,14 @@ final class VocabularySources {
     private let root: URL
     private let registry: [SourceRecord]
     private let versions: [String: String]
+    private let purpose: SourcePurpose
     let simulation: Bool
     private var used: [String: VocabularyPack.Source] = [:]
     var sources: [VocabularyPack.Source] { used.values.sorted { $0.id < $1.id } }
 
-    init(root: URL) throws {
+    init(root: URL, purpose: SourcePurpose) throws {
         self.root = root
+        self.purpose = purpose
         let url = root.appendingPathComponent("sources/registry.jsonl")
         registry = try SourceRegistry.read(at: url)
         versions = try SourceRegistry.validate(registry, at: url).sourceVersions
@@ -20,9 +22,9 @@ final class VocabularySources {
         simulation = locator.flatMap { URL(string: $0)?.host?.lowercased() }?.hasSuffix(".invalid") == true
         // Fail on the legal decision first, before opening any originals or
         // requiring a release directory that cannot yet lawfully be populated.
-        _ = try SourcePermissionGate.authorize(sourceID: "S01", purpose: .distribution, registry: registry)
-        try SourcePermissionGate.authorizeDistribution(sourceID: "S01", operations: [.retain, .extract, .localAnalysis],
-                                                       registry: registry)
+        _ = try SourcePermissionGate.authorize(sourceID: "S01", purpose: purpose, registry: registry)
+        try SourcePermissionGate.authorizePack(sourceID: "S01", purpose: purpose,
+                                               operations: [.retain, .extract, .localAnalysis], registry: registry)
     }
 
     private func original(_ id: String) throws -> URL {
@@ -31,14 +33,38 @@ final class VocabularySources {
     }
 
     func mapping(release: VocabularyBuilder.Release, ledger: IdentitySnapshot) throws -> [CoverageRow] {
-        guard simulation == release.version.hasPrefix("local-") else { throw ContractFailure("wrong_vocabulary_scope") }
+        guard (simulation || purpose == .privatePreview) == release.version.hasPrefix("local-"),
+              purpose == .privatePreview || release.privateMappings == nil else {
+            throw ContractFailure("wrong_vocabulary_scope")
+        }
         let map = root.appendingPathComponent(CoverageMap.localPath)
         let (header, rows) = try CoverageMap.read(at: map)
         let report = try CoverageMap.audit(header: header, rows: rows, identities: ledger)
         guard !report.mappingBlocked, report.materialComplete, let denominator = report.denominator,
-              denominator > 0, denominator == release.denominator, header.status == .mapped,
-              report.mappedHeadwords == denominator, report.qualifiedActiveTargetCount == denominator,
-              rows.allSatisfy({ $0.status == .mapped }) else { throw ContractFailure("unknown_or_incomplete_coverage") }
+              denominator > 0 else { throw ContractFailure("unknown_or_incomplete_coverage") }
+        let selected: [CoverageRow]
+        if let mappings = release.privateMappings {
+            // Keep the complete extraction intact. Only a private pack can
+            // declare a smaller denominator and overlay its own entry IDs.
+            selected = try rows.compactMap { row in
+                guard let item = row.item, let id = mappings[item.originalId] else { return nil }
+                guard row.recordType == .originalItem, item.level == "1",
+                      row.status == .notYetAuthored || row.entryId == id else {
+                    throw ContractFailure("invalid_private_mapping:\(item.originalId)")
+                }
+                var mapped = row
+                mapped.entryId = id
+                return mapped
+            }
+            guard !selected.isEmpty, selected.count == mappings.count, selected.count == release.denominator else {
+                throw ContractFailure("incomplete_private_mapping")
+            }
+        } else {
+            guard denominator == release.denominator, header.status == .mapped,
+                  report.mappedHeadwords == denominator, report.qualifiedActiveTargetCount == denominator,
+                  rows.allSatisfy({ $0.status == .mapped }) else { throw ContractFailure("unknown_or_incomplete_coverage") }
+            selected = rows
+        }
         let ruleURL = root.appendingPathComponent("coverage/ceec-rule.json")
         let ruleData = try Data(contentsOf: ruleURL)
         guard let ceec = registry.first(where: { $0.sourceID == "S01" }), ceec.kind == "ceec_wordlist",
@@ -69,7 +95,7 @@ final class VocabularySources {
         guard extracted.complete, extracted.contentHash == hash, extracted.parseRule == audit.parseRule,
               extracted.pageCount == audit.pageCount, extracted.ignoredLines == audit.ignoredLines,
               extracted.items == rawItems else { throw ContractFailure("S01_extraction_mismatch") }
-        return rows
+        return selected
     }
 
     func check(_ refs: [ContractSourceRef], method: DerivationMethod, versions pinned: [String: String]) throws -> String {
@@ -99,7 +125,7 @@ final class VocabularySources {
                                      attribution: row.attribution, license: VocabularyPack.Source.referenceNotice)
                 }
             } else if (used[id]?.contentSHA256 ?? "").isEmpty {
-                try SourcePermissionGate.authorizeDistribution(sourceID: id, operations: [.retain], registry: registry)
+                try SourcePermissionGate.authorizePack(sourceID: id, purpose: purpose, operations: [.retain], registry: registry)
                 guard let hash = row.contentSHA256, try CKHash.sha256Hex(ofFileAt: original(id)) == hash else {
                     throw ContractFailure("original_sha256_mismatch:\(id)")
                 }
@@ -112,9 +138,10 @@ final class VocabularySources {
         for ref in refs {
             let citation = ref.sourceId != "S01" && SourcePermissionGate.isReferenceOnly(ref.operations)
             if citation {
-                _ = try SourcePermissionGate.authorizeReference(sourceID: ref.sourceId, purpose: .distribution, registry: registry)
+                _ = try SourcePermissionGate.authorizeReference(sourceID: ref.sourceId, purpose: purpose, registry: registry)
             } else {
-                try SourcePermissionGate.authorizeDistribution(sourceID: ref.sourceId, operations: ref.operations, registry: registry)
+                try SourcePermissionGate.authorizePack(sourceID: ref.sourceId, purpose: purpose,
+                                                       operations: ref.operations, registry: registry)
             }
             try include(ref.sourceId, packing: !citation)
         }

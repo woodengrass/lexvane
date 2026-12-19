@@ -2,12 +2,12 @@ import ContentModel
 import Foundation
 import VocabularyFormat
 
-/// The local record declares who reviewed the material. Only the consistency
-/// of that declaration, the sampled inputs and the responses is verifiable here.
+/// Each agent verdict binds one sense. The audit binds the complete set to
+/// this release. Only the synthetic integration fixture exercises sampling.
 struct VocabularyAudit: Codable {
     static let path = "vocabulary/audit.json"
 
-    enum Kind: String, Codable { case human, simulation }
+    enum Kind: String, Codable { case agent, simulation }
     enum Direction: String, Codable, CaseIterable { case englishToChinese, chineseToEnglish }
     struct Risk: Codable {
         let senseID: String
@@ -26,16 +26,22 @@ struct VocabularyAudit: Codable {
     }
     let kind: Kind
     let inputsSHA256: String
-    let sampleSeed: UInt64
-    let riskReviews: [Risk]
-    let blindSolves: [Solve]
+    let sampleSeed: UInt64?
+    let riskReviews: [Risk]?
+    let blindSolves: [Solve]?
 
     func validate(words: [VocabularyPack.Word], inputs: [String: String],
                   highRisk: [String: String], sampled: [String: String]) throws {
         guard try CKHash.sha256Hex(of: Data(CKJSONL.canonicalJSON(inputs).utf8)) == inputsSHA256 else {
             throw ContractFailure("stale_release_audit")
         }
-        guard !highRisk.isEmpty, riskReviews.count == highRisk.count,
+        if kind == .agent {
+            guard highRisk.isEmpty, sampled.isEmpty, sampleSeed == nil, riskReviews == nil, blindSolves == nil else {
+                throw ContractFailure("unexpected_sample_receipts")
+            }
+            return
+        }
+        guard let sampleSeed, let riskReviews, let blindSolves, !highRisk.isEmpty, riskReviews.count == highRisk.count,
               Set(riskReviews.map(\.senseID)) == Set(highRisk.keys),
               riskReviews.allSatisfy({ $0.verdict == .passed && ContractRules.present($0.reason)
                   && highRisk[$0.senseID] == $0.reviewerSession }) else {

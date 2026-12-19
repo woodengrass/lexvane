@@ -35,9 +35,9 @@ public enum SourcePermissionGate {
         try authorize(sourceID: sourceID, purpose: purpose, registry: registry, rootOperations: [], requirePack: true)
     }
 
-    package static func authorizeDistribution(sourceID: String, operations: [SourceOperation],
-                                              registry: [SourceRecord]) throws {
-        _ = try authorize(sourceID: sourceID, purpose: .distribution, registry: registry,
+    package static func authorizePack(sourceID: String, purpose: SourcePurpose, operations: [SourceOperation],
+                                      registry: [SourceRecord]) throws {
+        _ = try authorize(sourceID: sourceID, purpose: purpose, registry: registry,
                           rootOperations: operations, requirePack: true)
     }
 

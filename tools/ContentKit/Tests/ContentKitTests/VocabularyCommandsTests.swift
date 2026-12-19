@@ -40,7 +40,37 @@ final class VocabularyCommandsTests: XCTestCase {
         blocked()
     }
 
-    func testChecklistFromModelCannotReplaceHumanSampleAndBlindSolve() throws {
+    func testIndependentAgentReviewBindsEverySenseWithoutOwnerSampling() throws {
+        try use(.agents)
+        XCTAssertEqual(CKCLI.run(build), 0)
+        try VocabularyFixture.records(root, version: "1.12", variant: .agents, reviewerModel: "review-agent",
+                                      reviewerSession: "local-author")
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "incomplete_or_stale_review:\(VocabularyFixture.sense(1))")
+        }
+        try VocabularyFixture.records(root, version: "1.12", variant: .agents, reviewerModel: "review-agent",
+                                      auditChange: { $0["inputsSHA256"] = String(repeating: "0", count: 64) })
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "stale_release_audit")
+        }
+    }
+
+    func testPrivateBuildDoesNotConferDistributionOrBypassAncestorRights() throws {
+        try use(.agents)
+        try VocabularyFixture.records(root, variant: .agents, reviewerModel: "review-agent")
+        let local = ["vocabulary", "build-private", "--root", root.path, "--out", out.path]
+        try VocabularyFixture.registry(root, denied: ("BASE", .privatePack, .rejected), agents: true)
+        XCTAssertEqual(CKCLI.run(local), 65)
+        try VocabularyFixture.registry(root, denied: ("S01", .distribution, .pending), agents: true)
+        XCTAssertEqual(CKCLI.run(local), 0)
+        XCTAssertEqual(CKCLI.run(verify), 65)
+        try VocabularyFixture.registry(root, agents: true)
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "wrong_vocabulary_scope")
+        }
+    }
+
+    func testSimulatedSampleCannotClaimRealModelReviews() throws {
         try VocabularyFixture.records(root, reviewerModel: "gemini")
         blocked()
     }

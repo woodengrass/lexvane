@@ -45,6 +45,7 @@ public enum CKCLI {
           index build --dataset PATH --out PATH --evidence PATH
           search --index PATH --query WORD
           vocabulary build --root CONTENT_DIR --out DIRECTORY
+          vocabulary build-private --root CONTENT_DIR --out DIRECTORY
           vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json
           pack build --dataset PATH --sources PATH --reviews PATH --ledger PATH --profile PATH --mode private-preview --out PATH
           pack compare --left PATH --right PATH [--evidence PATH]

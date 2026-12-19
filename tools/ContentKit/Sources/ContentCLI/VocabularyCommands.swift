@@ -5,8 +5,11 @@ import VocabularyFormat
 enum VocabularyCommands {
     static let usage = """
         Usage: contentkit vocabulary build --root CONTENT_DIR --out DIRECTORY
+               contentkit vocabulary build-private --root CONTENT_DIR --out DIRECTORY
                contentkit vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json
-        Both commands require the same local inputs under CONTENT_DIR:
+        Build and verify require distribution rights and complete coverage. Only build-private
+        accepts local-* versions with privateMappings and private_pack rights for local development.
+        Inputs under CONTENT_DIR:
           sources/registry.jsonl, its evidence and sources/originals/<source_id> (S01 is a PDF)
           ids/ledger.jsonl, \(CoverageMap.localPath) and coverage/ceec-rule.json
           vocabulary/records.jsonl (approved entry and sense documents)
@@ -14,7 +17,7 @@ enum VocabularyCommands {
             usage.collocations are arrays of {english,translation}; at least one example required.
             Optional usage.card selects the first "example" or "collocation".)
           vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
-          vocabulary/audit.json (human risk decisions and seeded, two-direction blind responses)
+          vocabulary/audit.json (kind: agent, inputsSHA256 covering all independently reviewed senses)
           vocabulary/release.json (version, denominator, coverageSHA256, ruleSHA256, corrections)
         Lessons and release use sorted compact JSON without escaped slashes. See VocabularyFixture.swift
         for the input hash calculation. Build never overwrites a pack. Verify rebuilds and compares bytes.
@@ -24,9 +27,9 @@ enum VocabularyCommands {
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
-            guard arguments.count == 5, let operation = arguments.first, ["build", "verify"].contains(operation)
-            else { throw ContractFailure("usage:vocabulary build|verify --root DIR --out DIR|--pack FILE") }
-            let destination = operation == "build" ? "--out" : "--pack"
+            guard arguments.count == 5, let operation = arguments.first, ["build", "build-private", "verify"].contains(operation)
+            else { throw ContractFailure("usage:vocabulary build|build-private|verify --root DIR --out DIR|--pack FILE") }
+            let destination = operation == "verify" ? "--pack" : "--out"
             var flags: [String: URL] = [:]
             for i in [1, 3] {
                 let value = arguments[i + 1]
@@ -34,10 +37,11 @@ enum VocabularyCommands {
                 flags[arguments[i]] = URL(fileURLWithPath: value).standardizedFileURL.resolvingSymlinksInPath()
             }
             guard let root = flags["--root"], let path = flags[destination] else { throw ContractFailure("invalid_flags") }
-            let expected = try VocabularyBuilder.build(root: root)
+            let local = operation == "build-private"
+            let expected = try VocabularyBuilder.build(root: root, purpose: local ? .privatePreview : .distribution)
             let filename = "LexvaneVocabulary.json"
             let pack: VocabularyPack
-            if operation == "build" {
+            if operation != "verify" {
                 guard path.path != root.path, !path.path.hasPrefix(root.path + "/") else {
                     throw ContractFailure("output_overlaps_input")
                 }
@@ -51,7 +55,7 @@ enum VocabularyCommands {
                     throw ContractFailure("vocabulary_does_not_match_reviewed_inputs")
                 }
             }
-            let scope = pack.version.hasPrefix("local-") ? "simulation" : "records-only"
+            let scope = local ? "private" : (pack.version.hasPrefix("local-") ? "simulation" : "records-only")
             print("valid=true command=vocabulary-\(operation) version=\(pack.version) mapped=\(pack.coverage.count)/\(pack.denominator) senses=\(pack.words.count) scope=\(scope) sha256=\(CKHash.sha256Hex(of: expected))")
             return 0
         } catch let error as SourceGateFailure {
@@ -77,6 +81,7 @@ enum VocabularyBuilder {
         let denominator: Int
         let coverageSHA256: String
         let ruleSHA256: String
+        let privateMappings: [String: String]?
     }
 
     /// One provenance attachment per sense. The entry lists all its attachments.
@@ -100,8 +105,8 @@ enum VocabularyBuilder {
         return result
     }
 
-    static func build(root: URL) throws -> Data {
-        let rights = try VocabularySources(root: root)
+    static func build(root: URL, purpose: SourcePurpose = .distribution) throws -> Data {
+        let rights = try VocabularySources(root: root, purpose: purpose)
         let ledger = try IdentityLedger.audit(at: root.appendingPathComponent("ids/ledger.jsonl"))
         let releaseData = try Data(contentsOf: root.appendingPathComponent("vocabulary/release.json"))
         let release = try canonical(Release.self, releaseData)
@@ -230,7 +235,7 @@ enum VocabularyBuilder {
             let checks = Set(r.checklist.map(\.item))
             guard r.subjectKind == .sense, r.subjectRevision == sense.revision,
                   r.subjectContentSha256 == sense.contentSha256, r.verdict == .passed,
-                  audit.kind == .simulation || r.reviewerModel != "simulated-human",
+                  audit.kind == .simulation || !["human", "simulated-human"].contains(r.reviewerModel.lowercased()),
                   r.reviewerSession != lesson.author, checks.isSuperset(of: ["zh-Hant", "priority", "usage", "exclusions", "sources"]),
                   r.checklist.allSatisfy({ $0.result == .passed && Set($0.sourceEvidence).isSubset(of: lesson.sourceVersions.keys) })
             else { throw ContractFailure("incomplete_or_stale_review:\(id)") }
@@ -239,9 +244,9 @@ enum VocabularyBuilder {
             // cover every sense without depending on its own digest.
             inputs[id] = try CKHash.sha256Hex(of: Data(CKJSONL.canonicalJSON(binding).utf8))
             if checks.contains("random-sample") || checks.contains("high-risk") {
-                guard r.receiptRefs.contains(VocabularyAudit.path),
-                      r.reviewerModel == (audit.kind == .simulation ? "simulated-human" : "human") else {
-                    throw ContractFailure("human_review_receipt_required:\(id)")
+                guard audit.kind == .simulation, r.receiptRefs.contains(VocabularyAudit.path),
+                      r.reviewerModel == "simulated-human" else {
+                    throw ContractFailure("simulation_receipt_required:\(id)")
                 }
                 binding["release"] = releaseHash
                 if checks.contains("random-sample") { sampled[id] = r.reviewerSession }

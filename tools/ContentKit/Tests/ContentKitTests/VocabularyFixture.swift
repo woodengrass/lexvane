@@ -6,7 +6,7 @@ import Foundation
 /// No license, review or material from the repository is used.
 enum VocabularyFixture {
     enum Variant {
-        case standard, ignoredVerb, bothParts, missingVerb, pureReference, mixedUse
+        case standard, agents, ignoredVerb, bothParts, missingVerb, pureReference, mixedUse
         var count: Int { self == .ignoredVerb ? 5 : terms.count }
         var compound: Bool { self == .bothParts || self == .missingVerb }
     }
@@ -35,7 +35,7 @@ enum VocabularyFixture {
             try Data("自行編寫 \(id)：\(meanings.joined(separator: "、"))".utf8)
                 .write(to: root.appendingPathComponent("sources/originals/\(id)"))
         }
-        try registry(root, referenceOnly: variant == .pureReference)
+        try registry(root, referenceOnly: variant == .pureReference, agents: variant == .agents)
         let registry = try SourceRegistry.read(at: root.appendingPathComponent("sources/registry.jsonl"))
         let source = registry[0]
         let version = try source.sourceVersionHash()
@@ -54,11 +54,16 @@ enum VocabularyFixture {
                 reason: "自造單頁逐行對照", evidenceRefs: ["S01"])))
         }
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: root.appendingPathComponent(CoverageMap.localPath))
-        try records(root, variant: variant)
+        if variant == .agents {
+            try records(root, version: "1.12", variant: variant, reviewerModel: "review-agent")
+        } else {
+            try records(root, variant: variant)
+        }
     }
 
     static func registry(_ root: URL, denied: (String, SourceOperation, PermissionStatus)? = nil,
-                         edition: String = "1", ancestor: SourceOperation = .extract, referenceOnly: Bool = false) throws {
+                         edition: String = "1", ancestor: SourceOperation = .extract, referenceOnly: Bool = false,
+                         agents: Bool = false) throws {
         var rows = Data()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -70,7 +75,8 @@ enum VocabularyFixture {
                 permissions[operation.rawValue] = SourcePermission(status: status, evidence: "notice.txt", quote: evidence)
             }
             let original = root.appendingPathComponent("sources/originals/\(id)")
-            let source = SourceRecord(sourceID: id, locator: "https://local.invalid/\(id)", version: id == "BASE" ? edition : "1",
+            let host = agents ? "example.org" : "local.invalid"
+            let source = SourceRecord(sourceID: id, locator: "https://\(host)/\(id)", version: id == "BASE" ? edition : "1",
                 publicationDate: "2020-07-31", effectiveFrom: 111, effectiveTo: nil,
                 kind: id == "S01" ? "ceec_wordlist" : "dictionary", examYear: nil, retrievedAt: "2026-12-18T00:00:00Z",
                 contentSHA256: referenceOnly && id == "BASE" ? nil : try CKHash.sha256Hex(ofFileAt: original),
@@ -97,7 +103,7 @@ enum VocabularyFixture {
 
     static func records(_ root: URL, status: String = "approved", revision: Int = 1,
                         extra: [String: Any] = [:], version: String = "local-1.12", variant: Variant = .standard,
-                        reviewerModel: String = "simulated-human",
+                        reviewerModel: String = "simulated-human", reviewerSession: String = "local-reviewer",
                         auditChange: (inout [String: Any]) -> Void = { _ in }) throws {
         try release(root, version: version, count: variant.count)
         let versions = try SourceRegistry.validate(at: root.appendingPathComponent("sources/registry.jsonl")).sourceVersions
@@ -188,6 +194,9 @@ enum VocabularyFixture {
             "inputsSHA256": CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(inputs).utf8)),
             "riskReviews": [["senseID": sense(1), "reviewerSession": "local-reviewer", "verdict": "passed",
                              "reason": "模擬覆核多義與搭配"]]]
+        if variant == .agents {
+            audit = ["kind": "agent", "inputsSHA256": audit["inputsSHA256"]!]
+        }
         auditChange(&audit)
         let auditData = try json(audit)
         try auditData.write(to: root.appendingPathComponent(auditRef))
@@ -196,7 +205,7 @@ enum VocabularyFixture {
             binding[receipt] = CKHash.sha256Hex(of: Data(evidence.utf8))
             var checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
             var receipts = [receipt]
-            if i <= 2 {
+            if i <= 2 && variant != .agents {
                 checks.append(i == 1 ? "high-risk" : "random-sample")
                 binding["release"] = releaseHash
                 binding[auditRef] = CKHash.sha256Hex(of: auditData)
@@ -204,7 +213,7 @@ enum VocabularyFixture {
             }
             let review = try document("review", "review/\(i)", [
                 "subject_id": sense(i), "subject_kind": "sense", "subject_revision": revision,
-                "subject_content_sha256": binding["sense"]!, "reviewer_session": "local-reviewer",
+                "subject_content_sha256": binding["sense"]!, "reviewer_session": reviewerSession,
                 "reviewer_model": reviewerModel, "verdict": "passed", "findings": [], "receipt_refs": receipts,
                 "prompt_hash": CKHash.sha256Hex(of: Data("simulated-checklist".utf8)),
                 "input_hash": CKHash.sha256Hex(of: Data(try CKJSONL.canonicalJSON(binding).utf8)),
