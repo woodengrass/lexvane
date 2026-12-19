@@ -18,6 +18,7 @@
 - 驗證詞表覆蓋：`xcrun swift run --package-path tools/ContentKit contentkit ids audit --ledger content/ids/ledger.jsonl --coverage content/coverage/local/ceec-map.jsonl --evidence .agent/s01-audit.json`
 - 首次取得詞典原檔（已存在即略過）：`for id in S16 S17 S28; do test -e "content/sources/originals/$id" || curl -fL -o "content/sources/originals/$id" "$(jq -r --arg id "$id" 'select(.source_id == $id) | .locator' content/sources/registry.jsonl)" || break; done`（S28 網址會輪替，若雜湊不符須取回已鎖定的快照）
 - 初次或換版建立本機索引（先完成上列來源驗證及 S01 擷取）：`python3 tools/ContentKit/index_vocabulary.py`（Python 3.11+，只用標準函式庫）
+- 測試詞典與片語索引：`python3 -m unittest discover -s tools/ContentKit -p test_index_vocabulary.py`（新批次含片語證據，既有批次維持原稿與雜湊）
 - 準備剩餘詞條（每批新名稱；同時最多三批，先用 offset 0/25/50 全部備妥後逐批匯入）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --count 25 --offset 0`（可將 count 與 offset 換成 `--words WORD ...`）
 - 派稿：`shasum -a 256 "content/jobs/vocabulary/$BATCH/input.json"`（依 `content/prompts/vocabulary/writer.md` 讀此檔並寫同目錄 `draft.json`）
 - 獨立複核：`shasum -a 256 "content/jobs/vocabulary/$BATCH/draft.json"`（另一代理依 `content/prompts/vocabulary/reviewer.md` 讀兩檔、寫 `review.json`，退件改稿後重審；原始詞表、分級與對照資料只留本機）

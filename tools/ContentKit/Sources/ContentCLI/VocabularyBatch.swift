@@ -11,14 +11,16 @@ enum VocabularyBatch {
         let pos: String
         let forms: [String]
         let reserved: [String]
-        let evidence: [String: String]
+        var evidence: [String: String]
     }
     struct Index: Decodable {
         let versions: [String: String]
         let coverageHash: String
         let entries: [String: Lexeme]
+        let phrases: [String: [String: String]]?
     }
     struct Packet: Codable {
+        let evidenceVersion: Int?
         let versions: [String: String]
         let policy: String
         let writerHash: String
@@ -91,20 +93,30 @@ enum VocabularyBatch {
         guard Set(available).count == items.count else { throw ContractFailure("ambiguous_headword") }
         let lookup = Dictionary(uniqueKeysWithValues: zip(available, items))
         let preparing = args[0] == "prepare"
-        let words = try preparing ? select(Array(args.dropFirst(5)), from: available)
-            : JobLedger.read(Packet.self, at: input).entries.map(\.lemma)
+        let saved = try preparing ? nil : JobLedger.read(Packet.self, at: input)
+        let words = try saved?.entries.map(\.lemma) ?? select(Array(args.dropFirst(5)), from: available)
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
         }
+        // In-flight batches must reconstruct the original bytes (including policy)
+        // before the draft and review hashes can be checked.
+        let withPhrases = preparing || saved?.evidenceVersion != nil
+        var policy = try String(contentsOf: root.appendingPathComponent("policies/vocabulary.md"), encoding: .utf8)
+        if withPhrases {
+            guard index.phrases != nil else { throw ContractFailure("stale_lexical_index") }
+            policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-phrases.md"), encoding: .utf8)
+        }
         let entries = try words.map { word -> Lexeme in
-            guard let item = lookup[word], let entry = index.entries[item.originalId],
+            guard let item = lookup[word], var entry = index.entries[item.originalId],
                   entry.lemma == word, entry.pos == item.pos, !entry.evidence.isEmpty else {
                 throw ContractFailure("unavailable_or_already_imported:\(word)")
             }
+            if withPhrases, let additional = index.phrases?[word] {
+                entry.evidence.merge(additional) { bare, _ in bare }
+            }
             return entry
         }
-        let packet = try Packet(versions: index.versions,
-            policy: String(contentsOf: root.appendingPathComponent("policies/vocabulary.md"), encoding: .utf8),
+        let packet = try Packet(evidenceVersion: withPhrases ? 2 : nil, versions: index.versions, policy: policy,
             writerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/writer.md")),
             reviewerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/reviewer.md")),
             entries: entries)
