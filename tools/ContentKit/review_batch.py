@@ -2,6 +2,7 @@
 
 Usage (from the repo root):
     python3 tools/ContentKit/review_batch.py BATCH
+    python3 tools/ContentKit/review_batch.py BATCH --dry-run
     python3 tools/ContentKit/review_batch.py --batch-dir PATH
 
 Reads <batch>/input.json and <batch>/draft.json, builds inline prompt(s)
@@ -80,6 +81,8 @@ def main():
     parser.add_argument("batch", nargs="?", help="batch name under content/jobs/vocabulary/")
     parser.add_argument("--batch-dir", help="explicit batch directory (overrides BATCH)")
     parser.add_argument("--cli", default=str(DEFAULT_CLI))
+    parser.add_argument("--dry-run", action="store_true",
+                        help="report planned prompt sizes as JSON without running the CLI or writing files")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--work-id", help="session id to cite if the reviewer session is unknown")
     parser.add_argument("--max-prompt-bytes", type=int, default=DEFAULT_MAX_PROMPT_BYTES,
@@ -96,7 +99,7 @@ def main():
         parser.error("a batch name or --batch-dir is required")
 
     cli = Path(args.cli)
-    if not cli.is_file():
+    if not args.dry_run and not cli.is_file():
         fail(f"CLI not found: {cli} (install it into .agent/tools/ first; see AGENTS.md)")
     input_path = batch_dir / "input.json"
     draft_path = batch_dir / "draft.json"
@@ -127,6 +130,8 @@ def main():
             json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def fail_with_receipt(message, status="FAILED"):
+        if args.dry_run:
+            fail(message)
         write_receipt(status)
         fail(f"{message} (receipt saved to {receipt_path})")
 
@@ -185,6 +190,12 @@ def main():
                     f"over the {args.max_prompt_bytes}-byte cap; refusing to drop evidence")
         if chunk:
             prompts.append((chunk, chunk_prompt(chunk)))
+
+    if args.dry_run:
+        sizes = [len(prompt.encode("utf-8")) for _, prompt in prompts]
+        print(json.dumps({"batch": batch_dir.name, "full_prompt_bytes": len(full_prompt.encode("utf-8")),
+                          "chunks": len(sizes), "chunk_bytes": sizes, "total_bytes": sum(sizes)}))
+        return 0
 
     partials = []
     for index, (chunk_lemmas, prompt) in enumerate(prompts, 1):
