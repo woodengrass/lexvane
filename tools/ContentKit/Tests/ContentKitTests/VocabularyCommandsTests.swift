@@ -40,6 +40,28 @@ final class VocabularyCommandsTests: XCTestCase {
         blocked()
     }
 
+    func testPreparationAddsPhraseEvidenceWithoutReplacingBareSynsets() throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent("vocabulary/release.json"))
+        let map = root.appendingPathComponent(CoverageMap.localPath)
+        let version = try CoverageMap.read(at: map).0.sourceVersion
+        let lexeme: [String: Any] = ["lemma": "glim", "pos": "noun", "forms": [], "variants": [], "reserved": [],
+                                     "evidence": ["S16:1-n": "glim · n: light"]]
+        let index: [String: Any] = ["versions": ["S01": version], "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
+                                    "entries": ["p1:l1": lexeme], "phrases": ["glim": [
+                                        "S16:1-n": "a glim · n: light", "S28:7.2": "a glim · adv: slightly"]]]
+        try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
+        for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md",
+                     "prompts/vocabulary/writer.md", "prompts/vocabulary/reviewer.md"] {
+            let file = root.appendingPathComponent(path)
+            try CKPaths.ensureDirectory(at: file.deletingLastPathComponent())
+            try Data(path.utf8).write(to: file)
+        }
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "phrase", "--words", "glim"])
+        let packet = try JobLedger.read(VocabularyBatch.Packet.self, at: root.appendingPathComponent("jobs/vocabulary/phrase/input.json"))
+        XCTAssertEqual(packet.entries.first?.evidence, ["S16:1-n": "glim · n: light", "S28:7.2": "a glim · adv: slightly"])
+        XCTAssertTrue(packet.policy.contains("vocabulary-phrases.md"))
+    }
+
     func testIndependentAgentReviewBindsEverySenseWithoutOwnerSampling() throws {
         try use(.agents)
         XCTAssertEqual(CKCLI.run(build), 0)
