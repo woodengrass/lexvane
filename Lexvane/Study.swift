@@ -585,9 +585,13 @@ enum StudyEvent: Codable {
         let count = extraDay == day ? 0 : todayTarget - completed[day, default: 0] - (submitted ? 1 : 0)
         let currentPlan = plannedDay == day || (plannedDay == nil && !needsPlan && (index > 0 || presentation != nil))
         let elapsed = slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
+        var shown = skip ? nil : presentation
+        if let pending = shown, pending.exercise.mode != .card {
+            shown?.reviewGap = reviewGap(for: pending)
+        }
         return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip ? 1 : 0)) : nil,
                              needsReorder: needsPlan && plannedDay == day,
-                             load: reviewLoad, remainingCount: count, shown: skip ? nil : presentation,
+                             load: reviewLoad, remainingCount: count, shown: shown,
                              submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
                              unrevealedExtraCard: presentation?.extra == true && presentation?.exercise.mode == .card && !revealed,
                              elapsed: elapsed, revealed: revealed, retries: retries.mapValues(\.direction), priority: priority,

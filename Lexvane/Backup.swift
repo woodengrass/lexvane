@@ -27,7 +27,8 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    private static let version: UInt8 = 1
+    // Version 1 readers ignore reviewGap and can grant credit after lookup deletion.
+    private static let version: UInt8 = 2
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
@@ -54,7 +55,7 @@ extension StudyBackup {
         let body = data.dropFirst(Self.signature.count)
         guard let version = body.first else { throw BackupFailure.damaged }
         guard version <= Self.version else { throw BackupFailure.newer }
-        guard version == Self.version else { throw BackupFailure.incompatible }
+        guard version >= 1 else { throw BackupFailure.incompatible }
         let digest = body.dropFirst().prefix(SHA256.byteCount)
         let payload = body.dropFirst(1 + SHA256.byteCount)
         guard digest.elementsEqual(SHA256.hash(data: payload)) else { throw BackupFailure.damaged }
