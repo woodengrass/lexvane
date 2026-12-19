@@ -17,6 +17,11 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.search(" TOOK "), [took, entry, longer])
         XCTAssertEqual(catalog.search("café"), [longer, tool, took])
         XCTAssertEqual(catalog.suggestions("taek"), [entry])
+        let neighbors = ["chase", "share", "chart"].map {
+            StudyWord(id: $0, word: $0, aliases: [], partOfSpeech: "動詞", meaning: "測試", example: "", translation: "")
+        }
+        let spelling = Catalog(words: Catalog.preview.search("charge") + neighbors, version: "test")
+        XCTAssertEqual(spelling.suggestions("chare").map(\.word), ["charge", "chase", "share"])
         let text = "\u{feff}TOOK\r\n cafe\u{301} \nCAFÉ\nTake\nunknown\nUNKNOWN"
         let batch = catalog.preview(text, enrolled: [entry.id])
         XCTAssertEqual(batch.newWords, [took])
@@ -783,8 +788,14 @@ final class LexvaneTests: XCTestCase {
             let reopened = try StudySession(catalog: catalog, url: url)
             try reopened.open(words[0], at: start.addingTimeInterval(59))
             XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 2)
+            XCTAssertEqual(reopened.recent.map(\.id), [words[0].id, words[1].id])
+            let repeatRead = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(repeatRead.recent.map(\.id), [words[0].id, words[1].id])
             try reopened.open(words[0], at: start.addingTimeInterval(60))
             XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 3)
+            try reopened.open(words[1], at: start.addingTimeInterval(61))
+            let later = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(later.recent.map(\.id), [words[1].id, words[0].id])
         }
     }
 
