@@ -17,7 +17,7 @@ struct BundledVocabulary {
             }
             return StudyWord(id: word.id, word: word.word, aliases: word.aliases,
                              partOfSpeech: word.partOfSpeech, meaning: word.meaning,
-                             example: word.example, translation: word.translation,
+                             example: word.primaryExample, translation: word.primaryTranslation,
                              firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
         }
         let corrections = try pack.corrections.map { correction in

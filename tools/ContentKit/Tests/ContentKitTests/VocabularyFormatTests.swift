@@ -53,4 +53,28 @@ final class VocabularyFormatTests: XCTestCase {
                                     "affectedSenseIDs": ["unknown"], "explanation": "修正義項"]]
         }))
     }
+
+    func testEachSenseNeedsBilingualExamplesAndValidCardSelection() throws {
+        let sentence = ["english": "I saw a glim.", "translation": "我看到微光。"]
+        let phrase = ["english": "a faint glim", "translation": "一絲微光"]
+        func lesson(_ examples: [[String: String]], _ phrases: [[String: String]], card: String = "example") throws -> Data {
+            try file { word, pack in
+                pack["schema"] = "lexvane.vocabulary.v2"
+                word["example"] = nil
+                word["translation"] = nil
+                word["usage"] = ["examples": examples, "collocations": phrases, "card": card] as [String: Any]
+            }
+        }
+        let valid = try lesson([sentence], [phrase], card: "collocation")
+        XCTAssertEqual(try VocabularyPack.decode(valid).words.first?.firstUsage, .phrase("a faint glim", translation: "一絲微光"))
+        for invalid in try [
+            lesson([], [phrase]), lesson([sentence, ["english": "A glim faded.", "translation": ""]], []),
+            lesson([sentence], [], card: "collocation"), lesson([sentence], [phrase, phrase]),
+            lesson([sentence], [["english": "glim", "translation": "微光"]])
+        ] {
+            XCTAssertThrowsError(try VocabularyPack.decode(invalid)) {
+                XCTAssertEqual($0 as? VocabularyPack.Invalid, .word(self.sense))
+            }
+        }
+    }
 }

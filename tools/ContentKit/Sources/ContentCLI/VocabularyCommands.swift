@@ -10,7 +10,9 @@ enum VocabularyCommands {
           sources/registry.jsonl, its evidence and sources/originals/<source_id> (S01 is a PDF)
           ids/ledger.jsonl, coverage/ceec-map.jsonl and coverage/ceec-rule.json
           vocabulary/records.jsonl (approved entry and sense documents)
-          vocabulary/lessons.jsonl (one provenance and usage record per sense)
+          vocabulary/lessons.jsonl (one provenance and usage record per sense; usage.examples and
+            usage.collocations are arrays of {english,translation}; at least one example required.
+            Optional usage.card selects the first "example" or "collocation".)
           vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
           vocabulary/audit.json (human risk decisions and seeded, two-direction blind responses)
           vocabulary/release.json (version, denominator, coverageSHA256, ruleSHA256, corrections)
@@ -86,9 +88,7 @@ enum VocabularyBuilder {
         let model: String?
         let promptHash: String?
         let sourceVersions: [String: String]
-        let example: String
-        let translation: String
-        let firstUsage: VocabularyPack.FirstUsage?
+        let usage: VocabularyPack.Usage
         let excludedSenseIDs: [String]
     }
 
@@ -157,8 +157,8 @@ enum VocabularyBuilder {
                                                     ancestry: ancestry)
                 words.append(.init(id: id, entryID: entry.recordId, word: e.lemma,
                     aliases: (e.aliases + e.variants).map(\.text), partOfSpeech: s.pos.label,
-                    meaning: s.coreMeaningZhHant, example: value.example, translation: value.translation,
-                    firstUsage: value.firstUsage, priority: priority, priorityReason: s.priorityReason,
+                    meaning: s.coreMeaningZhHant, usage: value.usage,
+                    priority: priority, priorityReason: s.priorityReason,
                     excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.sorted(),
                     reviewSHA256: reviewHash))
             }

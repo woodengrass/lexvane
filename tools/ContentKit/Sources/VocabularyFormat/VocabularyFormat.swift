@@ -20,6 +20,17 @@ public struct VocabularyPack: Sendable {
         case phrase(String, translation: String?)
     }
 
+    public struct Usage: Codable, Sendable {
+        public struct Pair: Codable, Sendable {
+            public let english: String
+            public let translation: String
+        }
+        public enum Card: String, Codable, Sendable { case example, collocation }
+        public let examples: [Pair]
+        public let collocations: [Pair]
+        public let card: Card?
+    }
+
     public struct Word: Codable, Sendable {
         public let id: String
         public let entryID: String
@@ -27,9 +38,26 @@ public struct VocabularyPack: Sendable {
         public let aliases: [String]
         public let partOfSpeech: String
         public let meaning: String
-        public let example: String
-        public let translation: String
-        public let firstUsage: FirstUsage?
+        public let usage: Usage?
+        // Keep v1 fields separate so its original bytes can still be verified.
+        fileprivate let example: String?
+        fileprivate let translation: String?
+        fileprivate let legacyCard: FirstUsage?
+        private enum CodingKeys: String, CodingKey {
+            case id, entryID, word, aliases, partOfSpeech, meaning, usage, example, translation
+            case legacyCard = "firstUsage"
+            case priority, priorityReason, excludedSenseIDs, sourceIDs, reviewSHA256
+        }
+        public var primaryExample: String { usage?.examples.first?.english ?? example ?? "" }
+        public var primaryTranslation: String { usage?.examples.first?.translation ?? translation ?? "" }
+        public var firstUsage: FirstUsage? {
+            switch usage?.card {
+            case .example: return .example
+            case .collocation:
+                return usage?.collocations.first.map { .phrase($0.english, translation: $0.translation) }
+            case nil: return legacyCard
+            }
+        }
         public let priority: Priority
         public let priorityReason: String
         public let excludedSenseIDs: [String]
@@ -37,12 +65,12 @@ public struct VocabularyPack: Sendable {
         public let reviewSHA256: String
 
         public init(id: String, entryID: String, word: String, aliases: [String], partOfSpeech: String,
-                    meaning: String, example: String, translation: String, firstUsage: FirstUsage?,
+                    meaning: String, usage: Usage,
                     priority: Priority, priorityReason: String, excludedSenseIDs: [String], sourceIDs: [String],
                     reviewSHA256: String) {
             self.id = id; self.entryID = entryID; self.word = word; self.aliases = aliases
-            self.partOfSpeech = partOfSpeech; self.meaning = meaning; self.example = example
-            self.translation = translation; self.firstUsage = firstUsage; self.priority = priority
+            self.partOfSpeech = partOfSpeech; self.meaning = meaning; self.usage = usage
+            self.example = nil; self.translation = nil; self.legacyCard = nil; self.priority = priority
             self.priorityReason = priorityReason; self.excludedSenseIDs = excludedSenseIDs
             self.sourceIDs = sourceIDs; self.reviewSHA256 = reviewSHA256
         }
@@ -150,7 +178,7 @@ public struct VocabularyPack: Sendable {
     #if SWIFT_PACKAGE
     package static func encode(version: String, sources: [Source], denominator: Int, coverage: [Mapping],
                                words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
-        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v1", version: version, sources: sources,
+        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v2", version: version, sources: sources,
                                         denominator: denominator, coverage: coverage, words: words,
                                         index: index, corrections: corrections))
         try pack.validate()
@@ -187,7 +215,8 @@ public struct VocabularyPack: Sendable {
         func identifier(_ s: String) -> Bool {
             Self.isReleaseLabel(s) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
         }
-        guard payload.schema == "lexvane.vocabulary.v1", identifier(version), !words.isEmpty else {
+        let legacy = payload.schema == "lexvane.vocabulary.v1"
+        guard legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
             throw Invalid.manifest
         }
         let sourceIDs = Set(sources.map(\.id))
@@ -199,7 +228,7 @@ public struct VocabularyPack: Sendable {
         }) else { throw Invalid.sources }
         var byID: [String: Word] = [:]
         var expected: [String: [String]] = [:]
-        var entries = Set<String>()
+        var entries = [String: String]()
         var usedSources = Set<String>()
         var rank = 0
         for word in words {
@@ -212,19 +241,33 @@ public struct VocabularyPack: Sendable {
                   word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
                   word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
-                  (word.example.isEmpty && word.translation.isEmpty)
-                    || (english(word.example) && !keys.contains(Self.key(word.example)) && chinese(word.translation))
+                  entries[word.entryID, default: word.word] == word.word
             else { throw Invalid.word(word.id) }
-            switch word.firstUsage {
-            case .example: guard !word.example.isEmpty else { throw Invalid.word(word.id) }
-            case let .phrase(text, translation):
-                guard english(text), !keys.contains(Self.key(text)), translation.map(chinese) != false else {
-                    throw Invalid.word(word.id)
+            func validText(_ text: String) -> Bool { english(text) && !keys.contains(Self.key(text)) }
+            if legacy {
+                guard word.usage == nil, let example = word.example, let translation = word.translation,
+                      (example.isEmpty && translation.isEmpty) || (validText(example) && chinese(translation))
+                else { throw Invalid.word(word.id) }
+                switch word.legacyCard {
+                case .example: guard !example.isEmpty else { throw Invalid.word(word.id) }
+                case let .phrase(text, note):
+                    guard validText(text), note.map(chinese) != false else { throw Invalid.word(word.id) }
+                case nil: break
                 }
-            case nil: break
+            } else {
+                guard word.example == nil, word.translation == nil, word.legacyCard == nil,
+                      let usage = word.usage, !usage.examples.isEmpty,
+                      usage.card != .collocation || !usage.collocations.isEmpty else { throw Invalid.word(word.id) }
+                for pairs in [usage.examples, usage.collocations] {
+                    var seen = Set<String>()
+                    for pair in pairs {
+                        guard validText(pair.english), chinese(pair.translation), seen.insert(Self.key(pair.english)).inserted
+                        else { throw Invalid.word(word.id) }
+                    }
+                }
             }
             rank = word.priority.rank
-            entries.insert(word.entryID)
+            entries[word.entryID] = word.word
             usedSources.formUnion(word.sourceIDs)
             for key in keys { expected[key, default: []].append(word.id) }
         }
@@ -246,7 +289,7 @@ public struct VocabularyPack: Sendable {
                       && byID[$0]?.priority == .foundational }) else { throw Invalid.coverage }
             covered.insert(entry)
         }
-        guard covered == entries else { throw Invalid.coverage }
+        guard covered == Set(entries.keys) else { throw Invalid.coverage }
         for correction in corrections {
             guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
                   Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,

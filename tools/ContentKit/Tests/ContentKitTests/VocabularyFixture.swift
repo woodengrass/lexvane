@@ -146,14 +146,24 @@ enum VocabularyFixture {
                     "usage_ids": [], "provenance_refs": [ref], "status": status,
                     "source_refs": origins])
                 try register(topic, kind: .sense)
-                var lesson: [String: Any] = ["ref": ref, "example": "", "translation": "", "method": "adapt",
-                    "author": "local-author", "sourceVersions": versions, "excludedSenseIDs": i <= 2 ? [sense(3 - i)] : []]
-                if i == 1 { lesson["firstUsage"] = ["phrase": ["_0": "a faint glim", "translation": "一絲微光"]] }
-                if i == 3 {
-                    lesson["example"] = "We crossed the veln."
-                    lesson["translation"] = "我們走過窄橋。"
-                    lesson["firstUsage"] = ["example": [:]]
+                let examples = [
+                    ("A glim appeared.", "出現了一道微光。"), ("The lumo woke me.", "亮光把我照醒了。"),
+                    ("We crossed the veln.", "我們走過窄橋。"), ("I filled the spro.", "我裝滿了布袋。"),
+                    ("She played the kiva.", "她吹了短笛。"), ("Can you drel?", "你會跳躍嗎？"),
+                    ("Wait for the glim.", "等訊號。")
+                ]
+                let (english, translation) = examples[i - 1]
+                var usage: [String: Any] = ["examples": [["english": english, "translation": translation]], "collocations": []]
+                if i == 1 {
+                    usage["examples"] = [["english": english, "translation": translation],
+                                         ["english": "I saw a glim.", "translation": "我看到微光。"]]
+                    usage["collocations"] = [["english": "a faint glim", "translation": "一絲微光"],
+                                             ["english": "a distant glim", "translation": "遠處的微光"]]
+                    usage["card"] = "collocation"
                 }
+                if i == 3 { usage["card"] = "example" }
+                let lesson: [String: Any] = ["ref": ref, "usage": usage, "method": "adapt",
+                    "author": "local-author", "sourceVersions": versions, "excludedSenseIDs": i <= 2 ? [sense(3 - i)] : []]
                 let data = try json(lesson.merging(extra) { _, new in new })
                 lessons.append(data); lessons.append(10)
                 bindings[i] = ["entry": word.contentSha256, "sense": topic.contentSha256,
