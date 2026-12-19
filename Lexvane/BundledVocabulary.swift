@@ -9,16 +9,22 @@ struct BundledVocabulary {
         let pack = try VocabularyPack.decode(data)
         sources = pack.sources
         denominator = pack.denominator
-        let words = pack.words.map { word in
+        func pair(_ value: VocabularyPack.Usage.Pair) -> DictionarySense.Pair {
+            .init(english: value.english, translation: value.translation)
+        }
+        let senses = pack.words.map { word in
             let usage: StudyWord.FirstUsage? = switch word.firstUsage {
             case .example: .example
             case let .phrase(text, translation): .phrase(text, translation: translation)
             case nil: nil
             }
-            return StudyWord(id: word.id, word: word.word, aliases: word.aliases,
-                             partOfSpeech: word.partOfSpeech, meaning: word.meaning,
-                             example: word.primaryExample, translation: word.primaryTranslation,
-                             firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
+            let study = StudyWord(id: word.id, word: word.word, aliases: word.aliases,
+                                  partOfSpeech: word.partOfSpeech, meaning: word.meaning,
+                                  example: word.primaryExample, translation: word.primaryTranslation,
+                                  firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
+            return DictionarySense(study, entryID: word.entryID,
+                                   additionalExamples: word.usage?.examples.dropFirst().map(pair) ?? [],
+                                   collocations: word.usage?.collocations.map(pair))
         }
         let corrections = try pack.corrections.map { correction in
             let questions = try correction.withdrawnQuestionIDs.map { id in
@@ -33,7 +39,7 @@ struct BundledVocabulary {
                                      affectedSenseIDs: Set(correction.affectedSenseIDs),
                                      explanation: correction.explanation)
         }
-        catalog = Catalog(words: words, version: pack.version, corrections: corrections)
+        catalog = Catalog(senses: senses, version: pack.version, corrections: corrections)
     }
 
     static func load(from bundle: Bundle = .main) throws -> BundledVocabulary? {

@@ -104,6 +104,55 @@ struct CatalogCorrection: Sendable {
     }
 }
 
+// Exercise snapshots keep only the study prompt and its primary usage.
+// Additional dictionary text belongs to the catalog, not each saved attempt.
+struct DictionarySense: Identifiable {
+    struct Pair {
+        let english: String
+        let translation: String?
+    }
+    let entryID: String
+    let study: StudyWord
+    var id: String { study.id }
+    let examples: [Pair]
+    let collocations: [Pair]
+
+    init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil) {
+        self.study = study
+        self.entryID = entryID ?? Catalog.key(study.word)
+        let primary = Pair(english: study.example, translation: study.translation)
+        examples = (study.example.isEmpty ? [] : [primary]) + additionalExamples
+        if let collocations {
+            self.collocations = collocations
+        } else if case let .phrase(text, translation) = study.firstUsage {
+            self.collocations = [Pair(english: text, translation: translation)]
+        } else {
+            self.collocations = []
+        }
+    }
+}
+
+struct DictionaryEntry: Identifiable {
+    struct Part: Identifiable {
+        let id: String
+        let senses: [DictionarySense]
+    }
+    let id: String
+    let senses: [DictionarySense]
+    let parts: [Part]
+
+    init(id: String, senses: [DictionarySense]) {
+        self.id = id
+        self.senses = senses
+        var seen = Set<String>()
+        parts = senses.compactMap { sense in
+            let label = sense.study.partOfSpeech
+            guard seen.insert(label).inserted else { return nil }
+            return Part(id: label, senses: senses.filter { $0.study.partOfSpeech == label })
+        }
+    }
+}
+
 struct Catalog {
     let words: [StudyWord]
     let version: String
@@ -111,13 +160,24 @@ struct Catalog {
     private let headwords: [String: [StudyWord]]
     private let aliases: [String: [StudyWord]]
     let candidates: [String: [StudyWord]]
+    let dictionary: [String: DictionaryEntry]
 
     static func key(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     init(words: [StudyWord], version: String, corrections: [CatalogCorrection] = []) {
-        self.words = words
+        self.init(senses: words.map { DictionarySense($0) }, version: version, corrections: corrections)
+    }
+
+    init(senses: [DictionarySense], version: String, corrections: [CatalogCorrection] = []) {
+        var bySense = [String: DictionaryEntry]()
+        for (id, group) in Dictionary(grouping: senses, by: \.entryID) {
+            let entry = DictionaryEntry(id: id, senses: group)
+            for sense in group { bySense[sense.id] = entry }
+        }
+        dictionary = bySense
+        words = senses.map(\.study)
         self.version = version
         self.corrections = corrections
         headwords = Dictionary(grouping: words) { Self.key($0.word) }
@@ -129,6 +189,15 @@ struct Catalog {
         }
         aliases = forms
         candidates = headwords.merging(forms) { exact, _ in exact }
+    }
+
+    // Keep the first matching sense for navigation, including inflected and recent lookups.
+    func dictionaryMatches(_ hits: [StudyWord]) -> [StudyWord] {
+        var seen = Set<String>()
+        return hits.filter { word in
+            guard let entry = dictionary[word.id] else { return false }
+            return seen.insert(entry.id).inserted
+        }
     }
 
     func search(_ text: String) -> [StudyWord] {

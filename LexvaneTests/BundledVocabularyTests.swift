@@ -43,9 +43,12 @@ final class BundledVocabularyTests: XCTestCase {
             "corrections": [["fromVersion": "1", "affectedSenseIDs": [retired], "explanation": "撤回舊題",
                              "withdrawnQuestionIDs": ["\(retired)|chineseToEnglish|\(core),\(retired)"]]]
         ]
-        let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
-        let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let pack = try BundledVocabulary(data: Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8))
+        func load(_ document: [String: Any]) throws -> BundledVocabulary {
+            let bytes = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
+            let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            return try BundledVocabulary(data: Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8))
+        }
+        let pack = try load(payload)
         XCTAssertEqual(pack.denominator, 1)
         XCTAssertEqual(pack.sources.map(\.id), ["S01", "Z1"])
         XCTAssertEqual(pack.catalog.version, "2")
@@ -64,5 +67,30 @@ final class BundledVocabularyTests: XCTestCase {
         XCTAssertEqual(correction.withdrawnQuestions, [
             Exercise.QuestionID(entryID: retired, direction: .chineseToEnglish, optionIDs: [retired, core])
         ])
+
+        var updated = payload
+        updated["schema"] = "lexvane.vocabulary.v2"
+        var revised = words
+        for i in revised.indices {
+            for key in ["example", "translation", "firstUsage"] { revised[i][key] = nil }
+        }
+        revised[0]["usage"] = ["examples": [["english": "A glim appeared.", "translation": "出現了微光。"],
+                                            ["english": "A glim faded.", "translation": "微光消失了。"]],
+                               "collocations": [["english": "a faint glim", "translation": "一絲微光"],
+                                                ["english": "a distant glim", "translation": "遠處的微光"]],
+                               "card": "collocation"] as [String: Any]
+        revised[1]["usage"] = ["examples": [["english": "Light the glim.", "translation": "點燈。"]],
+                               "collocations": []]
+        updated["words"] = revised
+        let catalog = try load(updated).catalog
+        let hits = catalog.dictionaryMatches(catalog.search("glims"))
+        XCTAssertEqual(hits.map(\.id), [core])
+        let entry = try XCTUnwrap(catalog.dictionary[later])
+        XCTAssertEqual(entry.id, base["entryID"] as? String)
+        XCTAssertEqual(entry.senses.map(\.id), [core, later])
+        XCTAssertEqual(entry.senses[0].examples.map(\.translation), ["出現了微光。", "微光消失了。"])
+        XCTAssertEqual(entry.senses[0].collocations.map(\.english), ["a faint glim", "a distant glim"])
+        XCTAssertEqual(entry.senses[1].examples.map(\.english), ["Light the glim."])
+        XCTAssertEqual(hits.first?.usageDetail(), .usage(english: "a faint glim", translation: "一絲微光"))
     }
 }

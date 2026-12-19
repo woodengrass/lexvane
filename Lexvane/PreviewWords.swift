@@ -1,6 +1,38 @@
 #if DEBUG
 extension Catalog {
-    static let preview = Catalog(words: StudyWord.previewWords + StudyWord.additionalPreviewWords, version: "demo-3")
+    static let preview = Catalog(
+        senses: (StudyWord.previewWords + StudyWord.additionalPreviewWords).map { DictionarySense($0) } + charge,
+        version: "demo-4"
+    )
+
+    private static let charge: [DictionarySense] = [
+        DictionarySense(
+            StudyWord(id: "demo-63", word: "charge", aliases: ["charges", "charged", "charging"],
+                      partOfSpeech: "動詞", meaning: "收費；索價",
+                      example: "The hotel charges extra for breakfast.",
+                      translation: "這間飯店的早餐要另外收費。", firstUsage: .example),
+            additionalExamples: [
+                .init(english: "How much did they charge you for the repair?", translation: "他們收了你多少維修費？")
+            ],
+            collocations: [
+                .init(english: "charge a fee", translation: "收取費用"),
+                .init(english: "charge extra", translation: "額外收費")
+            ]
+        ),
+        DictionarySense(
+            StudyWord(id: "demo-64", word: "charge", aliases: ["charges", "charged", "charging"],
+                      partOfSpeech: "動詞", meaning: "充電",
+                      example: "I forgot to charge my phone last night.",
+                      translation: "我昨晚忘了幫手機充電。", firstUsage: .phrase("charge a battery", translation: "替電池充電"))
+        ),
+        DictionarySense(
+            StudyWord(id: "demo-65", word: "charge", aliases: ["charges"],
+                      partOfSpeech: "名詞", meaning: "費用",
+                      example: "There is no extra charge for parking.",
+                      translation: "停車不用另外付費。", firstUsage: .example),
+            collocations: [.init(english: "service charge", translation: "服務費")]
+        )
+    ]
 }
 
 extension StudyWord {

@@ -74,23 +74,33 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
-    func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() {
+    func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() throws {
         let catalog = Catalog.preview
-        let ids = catalog.words.map(\.id)
+        let original = StudyWord.previewWords + StudyWord.additionalPreviewWords
+        let ids = original.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count)
-        for word in catalog.words {
+        for word in original {
             for form in [word.word] + word.aliases {
                 XCTAssertTrue(catalog.search(form).contains(word), form)
                 XCTAssertEqual(catalog.preview(form, enrolled: []).newWords.map(\.id), [word.id], form)
             }
         }
-        let forms = catalog.words.flatMap { [$0.word] + $0.aliases }
+        let forms = original.flatMap { [$0.word] + $0.aliases }
         let batch = catalog.preview((forms + forms).joined(separator: "\n"), enrolled: [])
         XCTAssertEqual(batch.newWords.map(\.id), ids)
         XCTAssertEqual(batch.duplicates, forms.count * 2 - ids.count)
 
         let irregular = catalog.preview("criteria\nran out of", enrolled: [])
         XCTAssertEqual(irregular.newWords.map(\.word), ["criterion", "run out of"])
+
+        let senses = catalog.search("charge")
+        XCTAssertEqual(senses.map(\.meaning), ["收費；索價", "充電", "費用"])
+        XCTAssertEqual(catalog.preview("charged", enrolled: []).ambiguous.first?.choices, Array(senses.prefix(2)))
+        let charging = try XCTUnwrap(senses.first { $0.meaning == "充電" })
+        let selected = catalog.preview("charge\ncharged", enrolled: [],
+                                       selections: ["charge": charging.id, "charged": charging.id])
+        XCTAssertEqual(selected.newWords, [charging])
+        XCTAssertEqual(selected.duplicates, 1)
     }
 
     func testContinuousPracticeStopsAtTargetAndResumesAfterBudgetChanges() throws {
