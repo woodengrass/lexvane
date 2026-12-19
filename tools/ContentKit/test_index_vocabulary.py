@@ -42,6 +42,18 @@ class PhraseEvidenceTests(unittest.TestCase):
             index.main()
             return json.loads((coverage / "lexical.json").read_text())
 
+    def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
+        data = self.extract(["debate(debating)", "announce(ment)/notice"], [
+            {"word": "debate", "pos": "verb", "senses": [{"glosses": ["Discuss."]}]},
+            {"word": "debating", "pos": "noun", "senses": [{"glosses": ["Formal discussion."]}]},
+            {"word": "announce", "pos": "verb", "senses": [{"glosses": ["Declare."]}]},
+            {"word": "announcement", "pos": "noun", "senses": [{"glosses": ["A declaration."]}]},
+            {"word": "notice", "pos": "noun", "senses": [{"glosses": ["A bulletin."]}]},
+        ])["entries"]
+        self.assertEqual(["debating"], data["debate(debating)"]["variants"])
+        self.assertEqual("debating · noun: Formal discussion.", data["debate(debating)"]["evidence"]["S28:2.1"])
+        self.assertEqual(["announcement", "notice"], data["announce(ment)/notice"]["variants"])
+
     def test_phrase_locators_survive_filtering_and_do_not_change_bare_evidence(self):
         data = self.extract(["little", "lot"], [
             {"word": "little", "senses": [{"glosses": ["Hardly."]}]},
