@@ -15,13 +15,16 @@ def digest(path):
 
 
 def spellings(term):
-    if " (" in term:
-        base, rest = term[:-1].split(" (")
-        return [base, *rest.split(", ")]
-    if "(" in term:
-        base, suffix = term[:-1].split("(")
-        return [base, base + suffix]
-    return term.split("/")
+    forms = []
+    for part in term.split("/"):
+        base, marker, rest = part.partition("(")
+        forms.append(base.rstrip())
+        if marker:
+            # The pinned edition uses both suffixes and complete spellings.
+            for variant in rest.removesuffix(")").split(", "):
+                suffix = not base.endswith(" ") and variant in {"s", "ment", "ism"}
+                forms.append(base + variant if suffix else variant)
+    return forms
 
 
 def phrase_heads(title, words):
