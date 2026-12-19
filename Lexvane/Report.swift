@@ -257,7 +257,7 @@ struct ReportView: View {
                 summary(term, type: "缺詞")
             }
         case .entry(let word):
-            summary(word.word, type: "詞條")
+            summary(word.word, type: "\(word.partOfSpeech) · \(word.meaning)")
             DisclosureGroup("附上的詞條編號") {
                 Text(word.id).font(.footnote)
             }
