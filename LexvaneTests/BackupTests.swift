@@ -194,6 +194,53 @@ final class BackupTests: XCTestCase {
         }
     }
 
+    func testOpenChoiceForecastPreservesReviewGapAcrossLookupDeletionAndRestore() throws {
+        let word = words[0]
+        let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(43200)
+        let exam = StudyExam(id: UUID(), name: "小考", deadline: start.addingTimeInterval(21), timeZoneID: "UTC",
+                             items: [.init(term: word.word, wordID: word.id)])
+        let cases: [(TimeInterval, ReviewGap, Int)] = [
+            (1, .revealed, 0), (-30, .tooSoon, 0), (-900, .short, 0), (-87000, .days(1), 1)
+        ]
+        for (offset, gap, expected) in cases {
+            var now = start.addingTimeInterval(-90000)
+            let source = store("source-\(offset)")
+            let study = try StudySession(catalog: .preview, url: source.open().file.fileURL, now: { now })
+            try study.saveExam(exam)
+            try study.prepareNext()
+            try study.present(word)
+            let card = try XCTUnwrap(study.presentation)
+            try study.reveal(true, for: card.id)
+            try study.rate(true, for: card.id)
+            now = start
+            if offset < 0 { try study.open(word, at: start.addingTimeInterval(offset)) }
+            try study.prepareNext()
+            try study.present(word)
+            let choice = try XCTUnwrap(study.presentation)
+            XCTAssertEqual(choice.exercise.direction, .chineseToEnglish)
+            now.addTimeInterval(1)
+            if offset > 0 { try study.open(word) }
+            func checkForecast(_ session: StudySession) throws {
+                let scenarios = try ExamForecast(session: session, exam: exam).simulate()
+                XCTAssertEqual(scenarios.map(\.progress.chinese.checked), [expected, expected, expected], "\(gap)")
+                XCTAssertEqual(exam.progress(memory: session.memory, at: now).chinese.checked, 0)
+                XCTAssertTrue(session.answers.isEmpty)
+            }
+            try checkForecast(study)
+            let cleared = try study.clearingLookupHistory()
+            let target = store("target-\(offset)")
+            try target.install(target.prepare(StudyBackup(data: source.export())), replacing: nil)
+            let restored = try StudySession(catalog: .preview, url: target.open().file.fileURL, now: { now })
+            for session in [cleared, restored] {
+                XCTAssertEqual(session.presentation?.reviewGap, gap)
+                try checkForecast(session)
+                try session.answer(word.id, for: choice.id)
+                XCTAssertEqual(session.feedback?.evidence?.reviewGap, gap)
+                XCTAssertEqual(exam.progress(memory: session.memory, at: now).chinese.checked, expected)
+            }
+        }
+    }
+
     func testFailedLookupDeletionRollsBackBothTablesAndKeepsLiveSession() throws {
         let source = store("device")
         let study = try source.open()
@@ -274,6 +321,18 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(retired.answers.map(\.exercise), [question.exercise])
     }
 
+    func testRestoreVersionOneBackupAndReexportAsVersionTwo() throws {
+        // Exported by f644eee after adding demo-02.
+        let legacy = try XCTUnwrap(Data(base64Encoded:
+            "TGV4dmFuZSBCYWNrdXAKAUJglj95x2pM3D/c1HrDS3TH2LCKrAqVByylFwMrT+8feyJjYXRhbG9nVmVyc2lvbiI6ImRlbW8t" +
+            "MyIsImV2ZW50cyI6WyJleUpoWkdSbFpDSTZleUowWVhKblpYUWlPamd5TENKMWJtUnZZV0pzWlNJNmRISjFaU3dpWHpBaU9s" +
+            "c2laR1Z0Ynkwd01pSmRMQ0prWVhraU9qZ3hPVE14Tmpnd01IMTkiXSwiZXhwb3N1cmVzIjpbXSwidW5hdmFpbGFibGVBdEV4cG9ydCI6W119"))
+        let target = store("legacy")
+        try target.install(target.prepare(StudyBackup(data: legacy)), replacing: nil)
+        XCTAssertEqual(try target.open().enrolled, ["demo-02"])
+        XCTAssertEqual(try target.export()[StudyBackup.signature.count], 2)
+    }
+
     func testInvalidFilesAndUnreplayableEventsLeaveInstallationUntouched() throws {
         let target = store("active")
         let active = try target.open()
@@ -282,6 +341,7 @@ final class BackupTests: XCTestCase {
         let source = store("other")
         try source.open().add([words[1]])
         let valid = try source.export()
+        XCTAssertEqual(valid[StudyBackup.signature.count], 2)
         func reject(_ data: Data, _ reason: BackupFailure) throws {
             XCTAssertThrowsError(try target.prepare(StudyBackup(data: data))) {
                 XCTAssertEqual($0 as? BackupFailure, reason)
@@ -292,8 +352,11 @@ final class BackupTests: XCTestCase {
         try reject(Data(contentsOf: active.file.fileURL), .wrongFormat)
         try reject(valid.dropLast(), .damaged)
         var future = valid
-        future[StudyBackup.signature.count] = 2
+        future[StudyBackup.signature.count] = 3
         try reject(future, .newer)
+        var obsolete = valid
+        obsolete[StudyBackup.signature.count] = 0
+        try reject(obsolete, .incompatible)
         var backup = try StudyBackup(data: valid)
         backup.events.append(Data(#"{"unknown":{}}"#.utf8))
         try reject(backup.encoded(), .replay)
