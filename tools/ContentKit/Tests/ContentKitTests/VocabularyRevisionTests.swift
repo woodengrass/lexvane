@@ -36,7 +36,7 @@ final class VocabularyRevisionTests: XCTestCase {
         try Data(mapping.joined(separator: "\n").utf8).write(to: map)
         let entry: [String: Any] = ["lemma": "glim", "pos": "noun", "forms": [], "variants": [], "reserved": [],
                                     "evidence": ["S28:1.1": "glim · noun: a light", "S28:1.2": "glim · noun: a signal",
-                                                 "S28:1.3": "glim · noun: a spark"]]
+                                                 "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
                                     "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
                                     "entries": ["p1:l1": entry], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
@@ -56,7 +56,8 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed") throws {
         let dir = job(name)
-        let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:2.1"]
+        let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
+                    "暗示（a glim）": "S28:2.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             return ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
@@ -81,6 +82,30 @@ final class VocabularyRevisionTests: XCTestCase {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
     }
 
+    func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
+        try prepare("phrase", revision: false)
+        XCTAssertThrowsError(try submit("phrase", ["暗示（a glim）"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_usage_or_source:glim#1")
+        }
+    }
+
+    func testWordEvidenceDistinguishesCollocationsAndTheTwoGrammaticalExceptions() {
+        func allows(_ word: String, _ titles: [String], collocations: Bool = false) -> Bool {
+            let refs = titles.indices.map { "S28:1.\($0 + 1)" }
+            let evidence = Dictionary(uniqueKeysWithValues: zip(refs, titles.map { "\($0) · adv: usage" }))
+            let lexeme = VocabularyBatch.Lexeme(lemma: word, variants: [], pos: "adv.", forms: [],
+                                                reserved: [], evidence: evidence)
+            return lexeme.supportsWordSense(refs, hasCollocations: collocations)
+        }
+        XCTAssertTrue(allows("few", ["a few"]))
+        XCTAssertTrue(allows("little", ["a little"]))
+        XCTAssertTrue(allows("rain", ["rain", "heavy rain"], collocations: true))
+        XCTAssertFalse(allows("lot", ["a lot"]))
+        XCTAssertFalse(allows("after", ["look after"], collocations: true))
+        XCTAssertFalse(allows("after", ["after", "look after"]))
+        XCTAssertFalse(allows("little", ["little by little"]))
+    }
+
     func testReviewedReplacementKeepsProgressAndWithdrawsOnlyRemovedSenses() throws {
         try prepare("initial", revision: false)
         try submit("initial", ["微光", "訊號", "火花"])
@@ -89,6 +114,7 @@ final class VocabularyRevisionTests: XCTestCase {
         let before = try IdentityLedger.audit(at: ledger)
         try prepare("edit", revision: true)
         try prepare("obsolete", revision: true)
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "edit", "--refresh"])
         let data = try Data(contentsOf: job("edit").appendingPathComponent("input.json"))
         let packet = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let entries = try XCTUnwrap(packet["entries"] as? [[String: Any]])
@@ -125,6 +151,9 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertFalse(articles[0].contains("火花"))
         XCTAssertThrowsError(try submit("obsolete", replacement)) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_batch_or_stale_verdict")
+        }
+        XCTAssertThrowsError(try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "obsolete", "--refresh"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_published_article:glim")
         }
         try prepare("later", revision: true)
         try submit("later", ["訊號", "微光", "暗示"])

@@ -14,7 +14,8 @@ enum VocabularyCommands {
         Prepare chooses up to 25 unimported entries. Hand jobs/vocabulary/NAME/input.json to
         the writer, then input.json and draft.json to an independent reviewer. Import requires
         review.json in the same directory. See prompts/vocabulary/ and policies/vocabulary.md.
-        --refresh replaces only the unimported input in place, preserving existing evidence.
+        --refresh updates only input.json for an unimported batch, including a revision
+        whose published articles have not changed. Existing evidence is preserved.
         The writer must update input_hash and obtain a new review before import.
         --revise includes current_article for each imported word. Submit complete replacements
         in the usual draft format. Import preserves sense IDs for matching POS and meaning;

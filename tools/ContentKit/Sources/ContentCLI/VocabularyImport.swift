@@ -97,15 +97,14 @@ extension VocabularyBatch {
                 }
                 guard definition.priority != .deferred, !definition.usage.examples.isEmpty,
                       definition.usage.collocations.count <= 3, ContractRules.refs(definition.refs),
-                      definition.refs.allSatisfy({ source.evidence[$0] != nil }) else {
+                      source.supportsWordSense(definition.refs, hasCollocations: !definition.usage.collocations.isEmpty) else {
                     throw ContractFailure("invalid_usage_or_source:\(label)")
                 }
                 var lexical = Set<String>()
                 for ref in definition.refs {
                     if ref.hasPrefix("S16:") {
                         lexical.insert("S16")
-                    } else if ref.hasPrefix("S28:"), let text = source.evidence[ref],
-                              let spelling = text.components(separatedBy: " · ").first,
+                    } else if ref.hasPrefix("S28:"), let spelling = source.sourceTitle(ref),
                               let page = spelling.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
                         lexical.insert("S28")
                         pages.insert("https://en.wiktionary.org/wiki/\(page)#English")
@@ -156,5 +155,27 @@ extension VocabularyBatch {
             else { try write(bytes, to: "dictionary.jsonl") }
             return id
         }
+    }
+}
+
+extension VocabularyBatch.Lexeme {
+    func sourceTitle(_ ref: String) -> String? {
+        evidence[ref]?.components(separatedBy: " · ").first
+    }
+
+    func supportsWordSense(_ refs: [String], hasCollocations: Bool) -> Bool {
+        // The quiz shows only the lemma. Reviewers judge semantic alignment;
+        // a multiword citation alone cannot establish the answer.
+        var supported = false
+        for ref in refs {
+            guard let title = sourceTitle(ref) else { return false }
+            if title == lemma || variants.contains(title) ||
+                (lemma == "few" && title == "a few") || (lemma == "little" && title == "a little") {
+                supported = true
+            } else if !hasCollocations {
+                return false
+            }
+        }
+        return supported
     }
 }

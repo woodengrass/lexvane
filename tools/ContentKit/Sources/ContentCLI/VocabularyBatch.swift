@@ -95,7 +95,7 @@ enum VocabularyBatch {
         let options = args.dropFirst(5)
         let refresh = preparing && options.elementsEqual(["--refresh"])
         let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
-        let revising = preparing ? options.starts(with: ["--revise", "--words"]) : saved?.entries.first?.currentArticle != nil
+        let revising = options.starts(with: ["--revise", "--words"]) || saved?.entries.first?.currentArticle != nil
         let (_, rows) = try CoverageMap.read(at: coverage)
         let items = rows.compactMap(\.item).filter { $0.level == "1" && (mappings[$0.originalId] != nil) == revising }
         let available = items.map(\.headword)
@@ -140,6 +140,9 @@ enum VocabularyBatch {
             if refresh, let saved {
                 guard saved.versions == packet.versions else { throw ContractFailure("stale_source_versions") }
                 for (old, new) in zip(saved.entries, entries) {
+                    guard old.currentRevision == new.currentRevision else {
+                        throw ContractFailure("changed_published_article:\(old.lemma)")
+                    }
                     guard old.evidence.allSatisfy({ new.evidence[$0.key] == $0.value }) else {
                         throw ContractFailure("changed_existing_evidence:\(old.lemma)")
                     }
