@@ -10,4 +10,4 @@
 {"input_hash":"<64 lowercase hex>","session":"<writer session>","model":"<provider/model>","entries":[{"lemma":"lantern","aliases":["lanterns"],"senses":[{"pos":"noun","meaning":"燈籠","priority":"foundational","reason":"節慶活動中常見的照明物品。","refs":["S16:<synset>","S28:<line>.<sense>"],"usage":{"examples":[{"english":"We hung a red lantern by the door.","translation":"我們在門邊掛了一盞紅燈籠。"}],"collocations":[],"card":"example"}}]}]}
 ```
 
-每義的 refs 從該詞 evidence 複製精確鍵名；examples、collocations 均為 `{english,translation}` 陣列。card 可省略或填 `example`，有常用搭配時可選 `collocation`。別名可留空。理由用簡短繁中說明該義在什麼情境值得學；避免任何選詞清單、級別、頁碼或內部流程資訊。退回修正時重新交完整 JSON，交給另一工作階段複核。
+每義的 refs 從該詞 evidence 複製精確鍵名；examples、collocations 均為 `{english,translation}` 陣列。card 可省略或填 `example`，有常用搭配時可選 `collocation`。依規則 6 核對別名，保留本詞的變化形及衍生詞，即使也列在 reserved 或其他詞條的詞頭、別名中。同一詞條內去除重複，無適用別名可留空。理由用簡短繁中說明該義在什麼情境值得學；避免任何選詞清單、級別、頁碼或內部流程資訊。退回修正時重新交完整 JSON，交給另一工作階段複核。

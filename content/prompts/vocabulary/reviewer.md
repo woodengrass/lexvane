@@ -4,7 +4,9 @@
 
 逐義先做單字測試：只看 lemma，遮住括號、搭配與例句，該中文意思還能成立嗎？after → 照顧（look after）、give → 放棄（give up）、least → 至少（at least）、lot → 非常（a lot）都必須判 changes_requested。即使有單字引證也要核對語意。把這些片語移到搭配、別名或不相干的例句同樣退件。book → 預訂可搭配 book a room，因為 book 仍是「預訂」。片語證據只能補充對應的常用或常考搭配；只准 few 的 a few 與 little 的 a little 直接作義項。修訂時核對 current_article，應刪的片語義不可保留，不因缺少片語退件。
 
-確認 `shasum -a 256 input.json` 與稿件相符。依原順序逐詞逐義檢查，核對每一個 refs 的內容，並檢查缺漏、別名碰撞、例句是否真能辨義、翻譯與搭配。zh-Hant 逐字檢查釋義、理由、例句翻譯與搭配翻譯是否為台灣用語（例如腳踏車而非自行車、影片而非視頻、品質而非質量、計程車而非出租車），有大陸用語即退件。只有指定五項都過才可填 passed；缺義或詞條級問題記在該詞第一義。能修就填 changes_requested 並在 checks 對應項指出問題和具體修法，缺少證據或仍有選項歧義填 quarantined。禁止僅回整批通過。退稿後必須重新讀修正版再判斷。
+依規則 6 核對別名。真正的變化形或衍生詞即使與其他詞條的詞頭或別名同形，也不得因此退回或隔離詞條或義項。同一詞條內重複列出的別名或誤收的詞形（如 burn 收 born）須判 changes_requested。
+
+確認 `shasum -a 256 input.json` 與稿件相符。依原順序逐詞逐義檢查，核對每一個 refs 的內容，並檢查缺漏、例句是否真能辨義、翻譯與搭配。zh-Hant 逐字檢查釋義、理由、例句翻譯與搭配翻譯是否為台灣用語（例如腳踏車而非自行車、影片而非視頻、品質而非質量、計程車而非出租車），有大陸用語即退件。只有指定五項都過才可填 passed；缺義或詞條級問題記在該詞第一義。能修就填 changes_requested 並在 checks 對應項指出問題和具體修法，缺少證據或仍有選項歧義填 quarantined。禁止僅回整批通過。退稿後必須重新讀修正版再判斷。
 
 只交付同目錄 `review.json`，用 `shasum -a 256 draft.json` 計算原檔雜湊。單一 UTF-8 JSON 物件，無額外欄位，逐義填寫具體理由。使用真實 session 和模型；若同模型，model 加 `-separate-session` 並在第一個 sources 理由註明。格式例：
 
