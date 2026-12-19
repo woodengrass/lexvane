@@ -48,7 +48,7 @@ final class VocabularySources {
             // declare a smaller denominator and overlay its own entry IDs.
             selected = try rows.compactMap { row in
                 guard let item = row.item, let id = mappings[item.originalId] else { return nil }
-                guard row.recordType == .originalItem, item.level == "1",
+                guard row.recordType == .originalItem,
                       row.status == .notYetAuthored || row.entryId == id else {
                     throw ContractFailure("invalid_private_mapping:\(item.originalId)")
                 }

@@ -186,7 +186,7 @@ def main():
         if not header["complete"] or header["source_version"] != versions["S01"]:
             raise SystemExit("incomplete or outdated coverage")
         items = [r["item"] for r in map(json.loads, stream)
-                 if r["record_type"] == "original_item" and r["item"]["level"] == "1"]
+                 if r["record_type"] == "original_item"]
     words = {}
     for item in items:
         for word in spellings(item["term"]):
@@ -199,6 +199,8 @@ def main():
     by_head = phrase_evidence(words, phrases, examples)
     entries = {}
     reserved = {spellings(item["term"])[0].casefold() for item in items}
+    # Level-one drafts are pinned to the original reservation set.
+    first_level = {spellings(item["term"])[0].casefold() for item in items if item["level"] == "1"}
     for item in items:
         forms = spellings(item["term"])
         evidence = {}
@@ -210,7 +212,8 @@ def main():
         if not evidence:
             raise SystemExit(f"missing lexical evidence: {item['term']}")
         candidates = forms[1:] + [form.split(": ", 1)[1].split(" (")[0] for form in usage]
-        conflicts = sorted({s for s in candidates if s.casefold() in reserved and s.casefold() != forms[0].casefold()})
+        heads = first_level if item["level"] == "1" else reserved
+        conflicts = sorted({s for s in candidates if s.casefold() in heads and s.casefold() != forms[0].casefold()})
         entries[item["original_id"]] = dict(lemma=forms[0], variants=forms[1:], pos=item["pos"],
                                             forms=usage, reserved=conflicts, evidence=evidence)
     index = dict(versions=versions, coverageHash=digest(coverage), entries=entries, phrases=by_head)

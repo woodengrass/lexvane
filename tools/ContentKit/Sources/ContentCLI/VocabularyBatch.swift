@@ -97,10 +97,15 @@ enum VocabularyBatch {
         let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
         let revising = options.starts(with: ["--revise", "--words"]) || saved?.entries.first?.currentArticle != nil
         let (_, rows) = try CoverageMap.read(at: coverage)
-        let items = rows.compactMap(\.item).filter { $0.level == "1" && (mappings[$0.originalId] != nil) == revising }
-        let available = items.map(\.headword)
-        guard Set(available).count == items.count else { throw ContractFailure("ambiguous_headword") }
-        let lookup = Dictionary(uniqueKeysWithValues: zip(available, items))
+        // Stable sort preserves source order within each level. Several CEEC
+        // rows can supply different parts of speech for one dictionary article.
+        let items = rows.filter { $0.recordType == .originalItem }.compactMap(\.item).sorted { $0.level < $1.level }
+        let groups = Dictionary(grouping: items, by: \.headword)
+        let lookup = groups.compactMapValues { group -> ExtractedItem? in
+            let published = group.first { mappings[$0.originalId] != nil }
+            return revising ? published : (published == nil ? group.first : nil)
+        }
+        let available = items.filter { lookup[$0.headword]?.originalId == $0.originalId }.map(\.headword)
         let words = try saved?.entries.map(\.lemma) ?? select(Array(options.dropFirst(revising ? 1 : 0)), from: available)
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
@@ -120,9 +125,22 @@ enum VocabularyBatch {
             policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-revision.md"), encoding: .utf8)
         }
         let entries = try words.map { word -> Lexeme in
-            guard let item = lookup[word], var entry = index.entries[item.originalId],
-                  entry.lemma == word, entry.pos == item.pos, !entry.evidence.isEmpty else {
+            guard lookup[word] != nil, let group = groups[word] else {
                 throw ContractFailure("unavailable_or_already_imported:\(word)")
+            }
+            let parts = try group.map { item -> Lexeme in
+                guard let part = index.entries[item.originalId], part.lemma == word,
+                      part.pos == item.pos, !part.evidence.isEmpty else {
+                    throw ContractFailure("unavailable_or_already_imported:\(word)")
+                }
+                return part
+            }
+            var entry = parts[0]
+            for part in parts.dropFirst() {
+                entry = Lexeme(lemma: word, variants: entry.variants + part.variants,
+                    pos: entry.pos + "/" + part.pos, forms: entry.forms + part.forms.filter { !entry.forms.contains($0) },
+                    reserved: Set(entry.reserved + part.reserved).sorted(),
+                    evidence: entry.evidence.merging(part.evidence) { first, _ in first })
             }
             if withPhrases, let additional = index.phrases?[word] {
                 entry.evidence.merge(additional) { bare, _ in bare }
@@ -182,8 +200,9 @@ enum VocabularyBatch {
         var batch = Importer(output: output, rights: rights, packet: packet, draft: draft, review: review,
                              receipt: receipt, receiptHash: CKHash.sha256Hex(of: receiptBytes))
         for (i, word) in words.enumerated() {
-            guard let item = lookup[word] else { throw ContractFailure("missing_item:\(word)") }
-            mappings[item.originalId] = try batch.append(i, replacing: published[word])
+            guard let group = groups[word] else { throw ContractFailure("missing_item:\(word)") }
+            let id = try batch.append(i, replacing: published[word])
+            for item in group { mappings[item.originalId] = id }
         }
         try batch.replaceArticles()
         var corrections = previousRelease?.corrections ?? []
