@@ -172,8 +172,11 @@ enum VocabularyBuilder {
         var reviews = try Reviews(root: root, releaseHash: CKHash.sha256Hex(of: releaseData),
                                   simulation: rights.simulation, createAudit: createAudit)
         var words: [VocabularyPack.Word] = []
+        var headwords = Set<String>()
         for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
             let e = entry.payload
+            let key = SearchIndex.normalizeKey(e.lemma)
+            guard headwords.insert(key).inserted else { throw ContractFailure("duplicate_headword:\(key)") }
             var refs = Set<String>()
             for id in e.senseIds {
                 guard let sense = senses.removeValue(forKey: id), sense.payload.entryId == entry.recordId,
@@ -199,19 +202,19 @@ enum VocabularyBuilder {
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
         try reviews.validateAudit(words: words)
         words.sort { ($0.priority.rank, $0.word, $0.id) < ($1.priority.rank, $1.word, $1.id) }
-        let terms = try SearchIndex.build(records: entries.values.map(ContractRecord.entry)).terms
         let grouped = Dictionary(grouping: words, by: \.entryID)
         var index: [String: [String]] = [:]
-        for term in terms {
-            guard term.entryIds.count == 1, let id = term.entryIds.first, let matches = grouped[id] else {
-                throw ContractFailure("unresolved_spelling_collision:\(term.key)")
+        // Pack postings follow sense order, even when several entries share a form.
+        for word in words {
+            for form in [word.word] + word.aliases {
+                index[SearchIndex.normalizeKey(form), default: []].append(word.id)
             }
-            index[term.key] = matches.map(\.id)
         }
         var coverage: [VocabularyPack.Mapping] = []
         for row in rows {
             guard let item = row.item, let id = row.entryId, let matches = grouped[id],
-                  let candidates = index[SearchIndex.normalizeKey(item.headword)], candidates == matches.map(\.id) else {
+                  let candidates = index[SearchIndex.normalizeKey(item.headword)],
+                  matches.allSatisfy({ candidates.contains($0.id) }) else {
                 throw ContractFailure("coverage_spelling_mismatch:\(row.item?.originalId ?? "unknown")")
             }
             let parts = item.pos.components(separatedBy: "/")

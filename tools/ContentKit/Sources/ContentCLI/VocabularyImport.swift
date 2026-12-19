@@ -59,10 +59,6 @@ extension VocabularyBatch {
         mutating func append(_ i: Int, replacing previous: Published?) throws -> String {
             let source = packet.entries[i], article = draft.entries[i], decisions = review.entries[i].senses
             let word = article.lemma
-            let reserved = Set(source.reserved.map(SearchIndex.normalizeKey))
-            guard reserved.isDisjoint(with: article.aliases.map(SearchIndex.normalizeKey)) else {
-                throw ContractFailure("alias_shadows_another_entry:\(word)")
-            }
             guard !article.senses.isEmpty, decisions.count == article.senses.count,
                   Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
                 throw ContractFailure("missing_or_duplicate_senses:\(word)")
