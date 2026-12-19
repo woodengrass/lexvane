@@ -192,12 +192,16 @@ struct Catalog {
     }
 
     // Keep the first matching sense for navigation, including inflected and recent lookups.
-    func dictionaryMatches(_ hits: [StudyWord]) -> [StudyWord] {
+    func dictionaryMatches(_ hits: some Sequence<StudyWord>, limit: Int = .max) -> [StudyWord] {
+        guard limit > 0 else { return [] }
         var seen = Set<String>()
-        return hits.filter { word in
-            guard let entry = dictionary[word.id] else { return false }
-            return seen.insert(entry.id).inserted
+        var results: [StudyWord] = []
+        for word in hits {
+            guard let entry = dictionary[word.id], seen.insert(entry.id).inserted else { continue }
+            results.append(word)
+            if results.count == limit { break }
         }
+        return results
     }
 
     func search(_ text: String) -> [StudyWord] {
@@ -225,7 +229,7 @@ struct Catalog {
             return a.dropFirst() == b || a == b.dropFirst() || a.dropFirst() == b.dropFirst() ||
                 (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
         }
-        return Array(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }.prefix(3))
+        return dictionaryMatches(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }, limit: 3)
     }
 
     struct Ambiguity {
@@ -554,6 +558,7 @@ enum StudyEvent: Codable {
                 if !rows.isEmpty { try replay(rows, validating: validateReplay) }
             }
             // Earlier answers already carry their own exposure and spacing facts.
+            var latestLookup = lastOpened
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
                 while true {
                     let code = sqlite3_step(statement)
@@ -563,8 +568,14 @@ enum StudyEvent: Codable {
                     let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
                     hasLookupHistory = true
                     remember(.exposure(id, date))
+                    if date > latestLookup[id, default: .distantPast] {
+                        if latestLookup[id] == nil, let word = entries[id] { recent.append(word) }
+                        latestLookup[id] = date
+                    }
                 }
             }
+            // Repeated views affect navigation but never extend the 60-second prompt window.
+            recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         replaying = false
         rebuildMemory()
@@ -861,6 +872,12 @@ enum StudyEvent: Codable {
         return shown.reviewGap ?? exposure.map { ReviewGap(shown: shown.date, exposure: $0) }
     }
 
+    private func moveToRecent(_ id: String) {
+        guard let word = entries[id] else { return }
+        recent.removeAll { $0.id == id }
+        recent.insert(word, at: 0)
+    }
+
     func open(_ entry: StudyWord, at time: Date? = nil) throws {
         let date = time ?? now()
         if let last = lastOpened[entry.id], (0..<60).contains(date.timeIntervalSince(last)) {
@@ -878,6 +895,7 @@ enum StudyEvent: Codable {
                 }
             }
             remember(.exposure(entry.id, date))
+            moveToRecent(entry.id)
             return
         }
         try record(.opened(entry.id, date))
@@ -1352,10 +1370,7 @@ enum StudyEvent: Codable {
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
             remember(.exposure(id, date))
-            if let word = entries[id] {
-                recent.removeAll { $0.id == id }
-                recent.insert(word, at: 0)
-            }
+            moveToRecent(id)
         case .added(let ids, let day, let count, let undoable):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
             undoableIDs = undoable == true ? Set(ids).subtracting(enrolled) : []

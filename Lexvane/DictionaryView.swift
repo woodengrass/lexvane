@@ -26,10 +26,10 @@ struct DictionaryView: View {
                     }
                 }
                 if term.isEmpty && !session.recent.isEmpty {
-                    Section("最近查詢") { rows(Array(catalog.dictionaryMatches(session.recent).prefix(3))) }
+                    Section("最近查詢") { rows(catalog.dictionaryMatches(session.recent, limit: 3)) }
                 }
                 if matches.isEmpty {
-                    let suggestions = catalog.dictionaryMatches(catalog.suggestions(term))
+                    let suggestions = catalog.suggestions(term)
                     if !suggestions.isEmpty {
                         Section("拼字建議") { rows(suggestions) }
                     }
