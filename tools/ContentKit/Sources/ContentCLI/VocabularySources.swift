@@ -32,7 +32,7 @@ final class VocabularySources {
 
     func mapping(release: VocabularyBuilder.Release, ledger: IdentitySnapshot) throws -> [CoverageRow] {
         guard simulation == release.version.hasPrefix("local-") else { throw ContractFailure("wrong_vocabulary_scope") }
-        let map = root.appendingPathComponent("coverage/ceec-map.jsonl")
+        let map = root.appendingPathComponent(CoverageMap.localPath)
         let (header, rows) = try CoverageMap.read(at: map)
         let report = try CoverageMap.audit(header: header, rows: rows, identities: ledger)
         guard !report.mappingBlocked, report.materialComplete, let denominator = report.denominator,

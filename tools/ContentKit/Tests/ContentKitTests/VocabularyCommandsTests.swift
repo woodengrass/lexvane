@@ -161,7 +161,7 @@ final class VocabularyCommandsTests: XCTestCase {
     }
 
     func testMissingRowUnknownCountAndFalseMappingCannotBecomeCoverage() throws {
-        let path = "coverage/ceec-map.jsonl"
+        let path = CoverageMap.localPath
         let file = root.appendingPathComponent(path)
         let original = try Data(contentsOf: file)
         let lines = try CKJSONL.readLines(at: file)

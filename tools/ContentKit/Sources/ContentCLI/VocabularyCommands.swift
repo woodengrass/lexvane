@@ -8,7 +8,7 @@ enum VocabularyCommands {
                contentkit vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json
         Both commands require the same local inputs under CONTENT_DIR:
           sources/registry.jsonl, its evidence and sources/originals/<source_id> (S01 is a PDF)
-          ids/ledger.jsonl, coverage/ceec-map.jsonl and coverage/ceec-rule.json
+          ids/ledger.jsonl, \(CoverageMap.localPath) and coverage/ceec-rule.json
           vocabulary/records.jsonl (approved entry and sense documents)
           vocabulary/lessons.jsonl (one provenance and usage record per sense; usage.examples and
             usage.collocations are arrays of {english,translation}; at least one example required.

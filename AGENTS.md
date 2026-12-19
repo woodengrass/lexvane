@@ -14,7 +14,7 @@
 - 初次開啟：字典與範例詞即 ready
 - 測試 ContentKit：`xcrun swift test --package-path tools/ContentKit`
 - 驗證來源：`xcrun swift run --package-path tools/ContentKit contentkit sources validate --registry content/sources/registry.jsonl --evidence .agent/s01-registry.json`
-- 本機私人開發擷取 S01：`xcrun swift run --package-path tools/ContentKit contentkit ids extract-pdf --file content/sources/originals/S01 --rule content/coverage/ceec-rule.json --registry content/sources/registry.jsonl --source-id S01 --evidence content/coverage/local/s01-extract.json`（原檔與擷取詞表僅限本機，不提交、不推送）
+- 本機私人開發擷取 S01：`xcrun swift run --package-path tools/ContentKit contentkit ids extract-pdf --file content/sources/originals/S01 --rule content/coverage/ceec-rule.json --registry content/sources/registry.jsonl --source-id S01 --evidence content/coverage/local/s01-extract.json`（首次建立覆蓋表時在最後加 `--init-coverage`；原檔與擷取詞表僅限本機，不提交、不推送）
 - 驗證詞表覆蓋：`xcrun swift run --package-path tools/ContentKit contentkit ids audit --ledger content/ids/ledger.jsonl --coverage content/coverage/local/ceec-map.jsonl --evidence .agent/s01-audit.json`
 - 依已核准來源建立詞彙包：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（不覆寫舊包；輸入說明：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary --help`）
 - 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）

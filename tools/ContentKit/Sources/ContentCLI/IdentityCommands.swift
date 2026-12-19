@@ -21,6 +21,8 @@ public enum IdentityCommands {
         var output: URL?
         do {
             guard let command = arguments.first else { throw IdentityFailure("missing_ids_subcommand") }
+            let initialize = command == "extract-pdf" && arguments.last == "--init-coverage"
+            let arguments = arguments.dropLast(initialize ? 1 : 0)
             let allowed: [String]
             switch command {
             case "audit": allowed = ["--ledger", "--coverage", "--evidence"]
@@ -52,6 +54,15 @@ public enum IdentityCommands {
                     }
                 }
             }
+            if command == "extract-pdf", flags["--source-id"] == "S01", let registry = flags["--registry"] {
+                let root = URL(fileURLWithPath: registry).standardizedFileURL.resolvingSymlinksInPath()
+                    .deletingLastPathComponent().deletingLastPathComponent()
+                let local = root.appendingPathComponent(CoverageMap.localPath).deletingLastPathComponent()
+                guard destination.path == local.appendingPathComponent("s01-extract.json").path else {
+                    throw IdentityFailure("S01_requires_coverage/local/s01-extract.json")
+                }
+                try CKPaths.ensureDirectory(at: local)
+            }
             output = destination
             switch command {
             case "audit":
@@ -66,7 +77,7 @@ public enum IdentityCommands {
                 try write(report, to: destination)
                 print("IDs structurally valid: \(report.identityCount) identities, \(report.eventCount) append-only events; denominator=\(report.coverage.denominatorState); \(report.coverage.mappingBlocked ? "T005 mapping-blocked (rights_pending)" : "locked material mapped structurally")")
             case "extract-pdf":
-                return try extract(flags, to: destination)
+                return try extract(flags, to: destination, initialize: initialize)
             default: throw IdentityFailure("unknown_ids_subcommand")
             }
             return 0
@@ -90,7 +101,7 @@ public enum IdentityCommands {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(report).write(to: url, options: .atomic)
     }
-    private static func extract(_ flags: [String: String], to destination: URL) throws -> Int32 {
+    private static func extract(_ flags: [String: String], to destination: URL, initialize: Bool) throws -> Int32 {
         guard let file = flags["--file"], let ruleFile = flags["--rule"], let registryPath = flags["--registry"],
               let sourceId = flags["--source-id"] else { throw IdentityFailure("missing_explicit_flags") }
         let registryURL = URL(fileURLWithPath: registryPath).resolvingSymlinksInPath()
@@ -122,6 +133,13 @@ public enum IdentityCommands {
         guard report.complete else {
             fputs("\(PDFExtractionFailure(reason: "manual_line_review_required", page: nil))\n", stderr)
             return 65
+        }
+        if initialize {
+            guard sourceId == "S01", rule.version == "ceec-111-alphabetical-v1" else {
+                throw IdentityFailure("requires_ceec_alphabetical_table")
+            }
+            try CoverageMap.initializeLocal(at: registryURL.deletingLastPathComponent().deletingLastPathComponent(),
+                                            source: source, extraction: report)
         }
         print("Local extraction: \(report.pageCount) pages, \(report.lineCount) lines, \(report.parsedItemCount) parsed items; no OCR; not a CEEC coverage declaration")
         return 0

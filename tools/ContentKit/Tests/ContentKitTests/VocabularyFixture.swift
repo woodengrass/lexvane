@@ -25,7 +25,7 @@ enum VocabularyFixture {
         let rule = PDFParseRule(version: "space-v1", pattern: "^([a-z]+) ([a-z./]+) ([0-9]+)$",
                                 termGroup: 1, posGroup: 2, levelGroup: 3,
                                 ignoredPatterns: variant == .ignoredVerb ? ["^.* verb [0-9]+$"] : [])
-        for path in ["ids", "coverage", "sources/originals", "vocabulary"] {
+        for path in ["ids", "coverage/local", "sources/originals", "vocabulary"] {
             try CKPaths.ensureDirectory(at: root.appendingPathComponent(path))
         }
         try Data(evidence.utf8).write(to: root.appendingPathComponent("sources/notice.txt"))
@@ -53,7 +53,7 @@ enum VocabularyFixture {
                 item: item, entryId: entry(i + 1), status: .mapped, qualifiedActiveTarget: true,
                 reason: "自造單頁逐行對照", evidenceRefs: ["S01"])))
         }
-        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: root.appendingPathComponent("coverage/ceec-map.jsonl"))
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: root.appendingPathComponent(CoverageMap.localPath))
         try records(root, variant: variant)
     }
 
@@ -90,7 +90,7 @@ enum VocabularyFixture {
             "explanation": "舊義項的例句有誤，請參考新版釋義。"
         ]
         try json(["version": version, "corrections": [correction], "denominator": count,
-            "coverageSHA256": try CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("coverage/ceec-map.jsonl")),
+            "coverageSHA256": try CKHash.sha256Hex(ofFileAt: root.appendingPathComponent(CoverageMap.localPath)),
             "ruleSHA256": try CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("coverage/ceec-rule.json"))])
             .write(to: root.appendingPathComponent("vocabulary/release.json"))
     }

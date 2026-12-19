@@ -27,7 +27,9 @@ public enum CKCLI {
           sources validate --registry PATH --evidence PATH
           sources audit-inventory --inventory PATH --discovery PATH --from YEAR --evidence PATH
           ids audit --ledger PATH --coverage PATH --evidence PATH
-          ids extract-pdf --file PATH --rule PATH --registry PATH --source-id ID --evidence PATH
+          ids extract-pdf --file PATH --rule PATH --registry PATH --source-id ID --evidence PATH [--init-coverage]
+            S01: use coverage/local/s01-extract.json under the content root. --init-coverage creates
+            coverage/local/ceec-map.jsonl without overwriting existing mappings.
           selection validate --selection PATH --ledger PATH --words COUNT --phrases COUNT --subset-words COUNT --evidence PATH
           validate --dataset PATH --stage candidate --evidence PATH
           validate --dataset PATH --stage agent-accepted --reviews PATH --profile PATH --expected-words N --expected-phrases N --evidence PATH
