@@ -8,7 +8,7 @@ struct DailyPlan {
         let direction: String
     }
 
-    private let calendar: Calendar
+    let calendar: Calendar
     private let dayStartHour: Int
 
     init(calendar: Calendar, dayStartHour: Int = 4) {

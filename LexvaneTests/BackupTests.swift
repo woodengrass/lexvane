@@ -134,6 +134,83 @@ final class BackupTests: XCTestCase {
         XCTAssertThrowsError(try unrelated.prepare(backup)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
     }
 
+    func testClearLookupsKeepsReviewsAndProtectsTheOpenQuestionAcrossBackup() throws {
+        let source = store("device")
+        let study = try source.open()
+        try study.add(words)
+        try study.setDailyMinutes(11)
+        let now = Date()
+        let word = words[0]
+        let other = words[1]
+        func show(at date: Date) throws -> UUID {
+            let exercise = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
+                                    options: Array(words.prefix(4)))
+            let item = Presentation(id: UUID(), exercise: exercise, version: study.catalog.version, date: date,
+                                    delaySeconds: 0, day: study.plan.day(containing: date), spacedAtPresentation: true)
+            try study.record(.shown(item))
+            return item.id
+        }
+        let past = now.addingTimeInterval(-3 * 86400)
+        try study.open(word, at: past.addingTimeInterval(-90000))
+        let first = try show(at: past)
+        let evidence = ReviewEvidence(version: 2, day: study.plan.day(containing: past), presentedAt: past,
+                                      scopeCount: 4, eligible: true, lastExposure: past.addingTimeInterval(-90000),
+                                      daysLeft: nil, budget: 660, spacedAtPresentation: true)
+        try study.record(.recognized(first, optionID: word.id, choice: "原始答案", past, evidence: evidence))
+        try study.next(first)
+        let due = try XCTUnwrap(study.memory.status(word.id, direction: .englishToChinese, at: now).due)
+        try study.open(other, at: past)
+        try study.record(.insight(.dismissLookup(other.id, past)))
+        try study.record(.planned(day: study.plan.day(containing: now), order: words.map(\.id),
+                                  reasons: [other.id: "查詢後診斷"]))
+        let current = try show(at: now)
+        try study.open(word)
+        try study.open(word)
+        XCTAssertTrue(study.diagnosticIDs.contains(other.id))
+        let cleared = try study.clearingLookupHistory()
+        let backup = try StudyBackup(data: source.export())
+        XCTAssertTrue(backup.exposures.isEmpty)
+        for data in backup.events {
+            let text = String(decoding: data, as: UTF8.self)
+            XCTAssertFalse(["opened", "dismissLookup", "lastExposure", "查詢後診斷"].contains(where: text.contains))
+        }
+        let target = store("restored")
+        let restored = try target.prepare(backup)
+        try target.install(restored, replacing: nil)
+        for session in [cleared, try target.open()] {
+            XCTAssertTrue(session.recent.isEmpty)
+            XCTAssertFalse(session.hasLookupHistory)
+            XCTAssertTrue(session.diagnosticIDs.isEmpty)
+            XCTAssertNil(session.memory.status(other.id, direction: .englishToChinese, at: now).lastExposure)
+            XCTAssertEqual(session.normalMinutes, 11)
+            XCTAssertEqual(session.queue, study.queue)
+            XCTAssertEqual(session.answers.map(\.choice), ["原始答案"])
+            XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: now).due, due)
+            try session.answer(word.id, for: current)
+            XCTAssertEqual(session.feedback?.evidence?.eligible, false)
+            XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: now).delayedSuccesses, 1)
+            try session.open(word)
+            XCTAssertEqual(session.recent, [word])
+        }
+    }
+
+    func testFailedLookupDeletionRollsBackBothTablesAndKeepsLiveSession() throws {
+        let source = store("device")
+        let study = try source.open()
+        try study.open(words[0])
+        try study.open(words[0])
+        let before = try source.export()
+        try study.file.withDatabase { db in
+            try check(sqlite3_exec(db, """
+                CREATE TRIGGER refuse BEFORE DELETE ON repeat_exposure BEGIN SELECT RAISE(ABORT, 'stop'); END;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        XCTAssertThrowsError(try study.clearingLookupHistory())
+        XCTAssertEqual(try source.export(), before)
+        XCTAssertEqual(study.recent, [words[0]])
+        try study.add(words)
+    }
+
     func testOpenWALRoundTripPreservesLookupsExamsAndOriginalAnswerAfterCatalogUpdate() throws {
         let source = store("source")
         let session = try source.open()
