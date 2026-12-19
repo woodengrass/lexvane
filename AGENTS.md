@@ -20,6 +20,7 @@
 - 初次或換版建立本機索引（先完成上列來源驗證及 S01 擷取）：`python3 tools/ContentKit/index_vocabulary.py`（Python 3.11+，只用標準函式庫）
 - 測試詞典與片語索引：`python3 -m unittest discover -s tools/ContentKit -p test_index_vocabulary.py`（新批次含片語證據，既有批次維持原稿與雜湊）
 - 準備剩餘詞條（每批新名稱；同時最多三批，先用 offset 0/25/50 全部備妥後逐批匯入）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --count 25 --offset 0`（可將 count 與 offset 換成 `--words WORD ...`）
+- 更新未匯入批次的證據：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --refresh`（僅改 input.json，保留原詞序及證據鍵值；作者更新 input_hash 和稿件後重審）
 - 派稿：`shasum -a 256 "content/jobs/vocabulary/$BATCH/input.json"`（依 `content/prompts/vocabulary/writer.md` 讀此檔並寫同目錄 `draft.json`）
 - 獨立複核：`shasum -a 256 "content/jobs/vocabulary/$BATCH/draft.json"`（另一代理依 `content/prompts/vocabulary/reviewer.md` 讀兩檔、寫 `review.json`，退件改稿後重審；原始詞表、分級與對照資料只留本機）
 - 安裝 Antigravity CLI（本機 `.agent/tools/`，以 manifest 的 SHA-512 驗證）：`mkdir -p .agent/tools && curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json -o .agent/tools/manifest.json && curl -fL -o .agent/tools/cli_mac_arm64.tar.gz "$(jq -r .url .agent/tools/manifest.json)" && test "$(shasum -a 512 .agent/tools/cli_mac_arm64.tar.gz | cut -d' ' -f1)" = "$(jq -r .sha512 .agent/tools/manifest.json)" && tar -xzf .agent/tools/cli_mac_arm64.tar.gz -C .agent/tools && chmod +x .agent/tools/antigravity && rm .agent/tools/cli_mac_arm64.tar.gz .agent/tools/manifest.json`

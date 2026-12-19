@@ -60,6 +60,26 @@ final class VocabularyCommandsTests: XCTestCase {
         let packet = try JobLedger.read(VocabularyBatch.Packet.self, at: root.appendingPathComponent("jobs/vocabulary/phrase/input.json"))
         XCTAssertEqual(packet.entries.first?.evidence, ["S16:1-n": "glim · n: light", "S28:7.2": "a glim · adv: slightly"])
         XCTAssertTrue(packet.policy.contains("vocabulary-phrases.md"))
+
+        let job = root.appendingPathComponent("jobs/vocabulary/phrase")
+        let input = job.appendingPathComponent("input.json")
+        let expected = try Data(contentsOf: input)
+        var previous = try XCTUnwrap(JSONSerialization.jsonObject(with: expected) as? [String: Any])
+        previous.removeValue(forKey: "evidence_version")
+        previous["policy"] = "policies/vocabulary.md"
+        previous["entries"] = [lexeme]
+        try JSONSerialization.data(withJSONObject: previous).write(to: input)
+        let returns = [job.appendingPathComponent("draft.json"), job.appendingPathComponent("review.json")]
+        for url in returns { try Data("unmodified".utf8).write(to: url) }
+        let refresh = ["prepare", "--root", root.path, "--batch", "phrase", "--refresh"]
+        try VocabularyBatch.run(refresh)
+        XCTAssertEqual(try Data(contentsOf: input), expected)
+        for url in returns { XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "unmodified") }
+        try replace("coverage/local/lexical.json", "slightly", "unrelated")
+        XCTAssertThrowsError(try VocabularyBatch.run(refresh)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_existing_evidence:glim")
+        }
+        XCTAssertEqual(try Data(contentsOf: input), expected)
     }
 
     func testIndependentAgentReviewBindsEverySenseWithoutOwnerSampling() throws {

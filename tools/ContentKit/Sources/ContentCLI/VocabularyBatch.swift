@@ -93,7 +93,8 @@ enum VocabularyBatch {
         guard Set(available).count == items.count else { throw ContractFailure("ambiguous_headword") }
         let lookup = Dictionary(uniqueKeysWithValues: zip(available, items))
         let preparing = args[0] == "prepare"
-        let saved = try preparing ? nil : JobLedger.read(Packet.self, at: input)
+        let refresh = preparing && args.dropFirst(5).elementsEqual(["--refresh"])
+        let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
         let words = try saved?.entries.map(\.lemma) ?? select(Array(args.dropFirst(5)), from: available)
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
@@ -122,8 +123,16 @@ enum VocabularyBatch {
             entries: entries)
         let bytes = try JobLedger.bytes(packet)
         if preparing {
+            if refresh, let saved {
+                guard saved.versions == packet.versions else { throw ContractFailure("stale_source_versions") }
+                for (old, new) in zip(saved.entries, entries) {
+                    guard old.evidence.allSatisfy({ new.evidence[$0.key] == $0.value }) else {
+                        throw ContractFailure("changed_existing_evidence:\(old.lemma)")
+                    }
+                }
+            }
             try CKPaths.ensureDirectory(at: job)
-            try bytes.write(to: input, options: .withoutOverwriting)
+            try bytes.write(to: input, options: refresh ? .atomic : .withoutOverwriting)
             print("prepared=\(words.count) input=\(input.path) sha256=\(CKHash.sha256Hex(of: bytes))")
             return
         }

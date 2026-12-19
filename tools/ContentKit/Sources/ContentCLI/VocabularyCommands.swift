@@ -4,7 +4,7 @@ import VocabularyFormat
 
 enum VocabularyCommands {
     static let usage = """
-        Usage: contentkit vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ...]
+        Usage: contentkit vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
                contentkit vocabulary import --root CONTENT_DIR --batch NAME
                contentkit vocabulary build --root CONTENT_DIR --out DIRECTORY
                contentkit vocabulary build-private --root CONTENT_DIR --out DIRECTORY
@@ -13,6 +13,8 @@ enum VocabularyCommands {
         Prepare chooses up to 25 unimported entries. Hand jobs/vocabulary/NAME/input.json to
         the writer, then input.json and draft.json to an independent reviewer. Import requires
         review.json in the same directory. See prompts/vocabulary/ and policies/vocabulary.md.
+        --refresh replaces only the unimported input in place, preserving existing evidence.
+        The writer must update input_hash and obtain a new review before import.
         Build and verify require distribution rights and complete coverage. Only build-private
         accepts local-* versions with privateMappings and private_pack rights for local development.
         Inputs under CONTENT_DIR:
