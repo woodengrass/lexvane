@@ -57,10 +57,18 @@ public enum PDFExtractor {
         guard groups.allSatisfy({ $0 > 0 && $0 <= expression.numberOfCaptureGroups }), Set(groups).count == 3 else {
             throw PDFExtractionFailure(reason: "invalid_field_mapping", page: nil)
         }
+        let ceec = rule.version == "ceec-111-alphabetical-v1"
+        if ceec {
+            guard materialHash == "27b010f8230b2e8763653ddb35783fe9e0140c143b0040f13839046aebb2a126",
+                  pages.count == 116 else { throw PDFExtractionFailure(reason: "wrong_ceec_edition", page: nil) }
+        }
         var items: [ExtractedItem] = []; var ignoredLines: [ExtractionLine] = []
         var lineCount = 0; var complete = true
         for (pageIndex, text) in pages.enumerated() {
             let page = pageIndex + 1
+            // Only the alphabetical table gives all three fields. The earlier
+            // level tables repeat the entries; the appendix has no levels.
+            if ceec && !(65...115).contains(page) { continue }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw PDFExtractionFailure(reason: "empty_page", page: page)
             }
@@ -70,14 +78,30 @@ public enum PDFExtractor {
                 throw PDFExtractionFailure(reason: "garbled_page", page: page)
             }
             let lines = text.components(separatedBy: .newlines)
+            var continuationThrough = 0
             for (lineIndex, raw) in lines.enumerated() {
                 lineCount += 1
                 let line = lineIndex + 1
-                let trimmed = raw.trimmingCharacters(in: .whitespaces)
-                let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+                if line <= continuationThrough {
+                    ignoredLines.append(ExtractionLine(page: page, line: line, text: raw, reason: "joined_to_previous_item"))
+                    continue
+                }
+                var trimmed = raw.trimmingCharacters(in: .whitespaces)
+                var range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
                 if trimmed.isEmpty || ignored.contains(where: { $0.firstMatch(in: trimmed, range: range)?.range == range }) {
                     ignoredLines.append(ExtractionLine(page: page, line: line, text: raw, reason: "explicit_rule_ignored"))
                     continue
+                }
+                // PDFKit wraps some cells across up to three lines. Keep the
+                // first physical locator and account for each continuation.
+                if ceec {
+                    for next in line..<min(lines.count, line + 2) {
+                        if trimmed.last?.isNumber == true { break }
+                        let joinWord = trimmed.hasSuffix("/") || trimmed.hasSuffix("sportswoma")
+                        trimmed += (joinWord ? "" : " ") + lines[next].trimmingCharacters(in: .whitespaces)
+                        continuationThrough = next + 1
+                    }
+                    range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
                 }
                 guard let match = expression.firstMatch(in: trimmed, range: range), match.range == range else {
                     complete = false
@@ -97,6 +121,10 @@ public enum PDFExtractor {
             }
         }
         guard !items.isEmpty else { throw PDFExtractionFailure(reason: "no_parsed_items", page: nil) }
+        if ceec {
+            let levels = Dictionary(grouping: items, by: \.level)
+            complete = complete && levels.count == 6 && levels.values.allSatisfy { $0.count == 1002 }
+        }
         return ExtractionAudit(contentHash: materialHash, parseRule: rule.version, pageCount: pages.count,
             lineCount: lineCount, items: items, ignoredLines: ignoredLines,
             fieldMapping: ["term", "pos", "level"], complete: complete)
