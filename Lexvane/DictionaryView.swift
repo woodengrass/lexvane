@@ -97,12 +97,14 @@ struct DictionaryView: View {
     }
 
     private func rows(_ words: [StudyWord]) -> some View {
-        ForEach(words) { word in
+        let key = Catalog.key(query)
+        return ForEach(words) { word in
+            let alias = key.isEmpty ? nil : word.aliases.first { Catalog.key($0) == key }
             NavigationLink(value: word) {
                 HStack {
                     if let group = session.catalog.dictionary[word.id], group.senses.count > 1 {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(word.word).font(.headline)
+                            WordLabel(entry: word, alias: alias).heading
                             ForEach(group.parts) { part in
                                 let meanings = part.senses.map(\.study.meaning).joined(separator: "、")
                                 Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
@@ -115,7 +117,7 @@ struct DictionaryView: View {
                         }
                         .padding(.vertical, 4)
                     } else {
-                        WordLabel(entry: word)
+                        WordLabel(entry: word, alias: alias)
                         Spacer()
                         if session.enrolled.contains(word.id) {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
@@ -130,9 +132,16 @@ struct DictionaryView: View {
 
 struct WordLabel: View {
     let entry: StudyWord
+    var alias: String? = nil
+
+    @ViewBuilder var heading: some View {
+        Text(entry.word).font(.headline)
+        if let alias { Text("詞形：\(alias)").font(.footnote).foregroundStyle(.secondary) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(entry.word).font(.headline)
+            heading
             Text("\(entry.partOfSpeech) · \(entry.meaning)").font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
