@@ -77,10 +77,10 @@ final class VocabularySources {
         guard try CKHash.sha256Hex(ofFileAt: file) == hash else { throw ContractFailure("original_sha256_mismatch:S01") }
         let rule = try JSONDecoder().decode(PDFParseRule.self, from: ruleData)
         let extracted = try PDFExtractor.extract(file: file, rule: rule)
-        // The historical extractor applies ignore rules first. A release must
-        // account for every parseable line, even if the stored map agrees.
+        // Wrapped continuations already belong to the preceding parsed item.
+        // Only an ignore rule can silently discard a complete, parseable row.
         let expression = try NSRegularExpression(pattern: rule.pattern)
-        for ignored in extracted.ignoredLines {
+        for ignored in extracted.ignoredLines where ignored.reason == "explicit_rule_ignored" {
             let line = ignored.text.trimmingCharacters(in: .whitespaces)
             let range = NSRange(line.startIndex..<line.endIndex, in: line)
             if !line.isEmpty, expression.firstMatch(in: line, range: range)?.range == range {
