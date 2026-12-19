@@ -12,7 +12,7 @@ public struct IdentityFailure: Error, CustomStringConvertible, Equatable {
 }
 public enum IdentityKind: String, Codable, CaseIterable { case word, phrase, sense, usage, target, question, family }
 public enum IdentityBasis: String, Codable { case coordinator, translation }
-public enum IdentityOperation: String, Codable { case issue, registerExisting, revise, split, merge }
+public enum IdentityOperation: String, Codable { case issue, registerExisting, revise, split, merge, withdraw }
 public struct IdentityDraft {
     public var kind: IdentityKind
     public var issuanceKey: String
@@ -121,7 +121,7 @@ public enum IdentityLedger {
         for event in events {
             guard event.sequence == state.eventCount + 1, event.previousHash == state.terminalHash,
                   try event.eventHash == digest(event) else { throw IdentityFailure("broken_append_chain") }
-            guard !event.records.isEmpty else { throw IdentityFailure("empty_event") }
+            guard !event.records.isEmpty || event.operation == .withdraw else { throw IdentityFailure("empty_event") }
             guard event.operation == .registerExisting || event.observations == nil else {
                 throw IdentityFailure("unexpected_registration_evidence")
             }
@@ -133,6 +133,13 @@ public enum IdentityLedger {
                 try validateRegistrationEvidence(event)
             case .revise:
                 guard event.records.count == 1, event.predecessors.isEmpty else { throw IdentityFailure("invalid_revision") }
+            case .withdraw:
+                guard event.records.isEmpty, !event.predecessors.isEmpty,
+                      Set(event.predecessors).count == event.predecessors.count,
+                      event.predecessors.allSatisfy({ state.records[$0]?.kind == .sense && !state.retiredIds.contains($0) }),
+                      !event.reason.isEmpty, !event.evidenceRefs.isEmpty, event.evidenceRefs.allSatisfy({ !$0.isEmpty })
+                else { throw IdentityFailure("invalid_sense_withdrawal") }
+                state.retiredIds.formUnion(event.predecessors)
             case .split, .merge:
                 let split = event.operation == .split
                 guard (split ? event.predecessors.count == 1 && event.records.count >= 2 : event.predecessors.count >= 2 && event.records.count == 1),
@@ -236,6 +243,14 @@ public enum IdentityLedger {
     }
     /// Validate a whole adoption batch under one lock before appending any of it.
     public static func registerExisting(_ registrations: [IdentityRegistration], at url: URL) throws -> [IdentityRecord] {
+        try apply(registrations, revisions: [], withdrawing: [], at: url)
+    }
+
+    /// A reviewed replacement can add, revise and withdraw senses together.
+    /// Replay checks each predecessor and revision before the single append.
+    @discardableResult
+    package static func apply(_ registrations: [IdentityRegistration], revisions: [IdentityObservation],
+                              withdrawing: [String], at url: URL) throws -> [IdentityRecord] {
         return try transaction(at: url) { events, state, handle in
             var current = state
             var keys = Set(state.records.values.map(\.issuanceKey))
@@ -266,6 +281,24 @@ public enum IdentityLedger {
                 pending.append(event); adoptions[candidate.id] = event; result.append(candidate)
                 current.records[candidate.id] = candidate
                 current.eventCount += 1; current.terminalHash = event.eventHash
+            }
+            for revision in revisions {
+                guard let old = state.records[revision.recordId], old.kind == .word || old.kind == .sense else {
+                    throw IdentityFailure("invalid_revision")
+                }
+                let updated = IdentityRecord(id: old.id, kind: old.kind, issuanceKey: old.issuanceKey,
+                    revision: revision.revision, contentHash: revision.contentSha256,
+                    semanticHash: old.semanticHash, vendorIds: old.vendorIds)
+                let event = IdentityEvent(sequence: current.eventCount + 1, previousHash: current.terminalHash, eventHash: "",
+                    operation: .revise, records: [updated], predecessors: [], reason: "reviewed vocabulary revision",
+                    evidenceRefs: ["vocabulary/records.jsonl"])
+                pending.append(event)
+                current.eventCount += 1; current.terminalHash = try digest(event)
+            }
+            if !withdrawing.isEmpty {
+                pending.append(IdentityEvent(sequence: current.eventCount + 1, previousHash: current.terminalHash,
+                    eventHash: "", operation: .withdraw, records: [], predecessors: withdrawing,
+                    reason: "withdrawn vocabulary senses", evidenceRefs: ["vocabulary/release.json"]))
             }
             try append(pending, events: events, handle: handle)
             return result

@@ -6,7 +6,7 @@ Usage (from the repo root):
 
 Reads <batch>/input.json and <batch>/draft.json, builds inline prompt(s)
 from content/prompts/vocabulary/reviewer.md plus the policy, per-lemma
-forms+evidence (CEEC list metadata such as raw POS, level and locators
+forms+evidence and, for revisions, the published article (CEEC list metadata such as raw POS, level and locators
 excluded; evidence itself is passed through unfiltered) and the draft,
 runs the local Antigravity CLI, and writes review.json and receipt.json
 into the batch directory. Exits non-zero if the CLI status is not
@@ -130,11 +130,12 @@ def main():
         write_receipt(status)
         fail(f"{message} (receipt saved to {receipt_path})")
 
-    # Allowlist only: lemma + forms + evidence. Everything else in the
+    # Allowlist only: lemma + forms + evidence + public article. Everything else in the
     # input entry (raw CEEC POS, level/locators, reserved, variants)
     # is list metadata and stays out; evidence values pass through whole.
     evidence_by_lemma = {
-        e["lemma"]: {"lemma": e["lemma"], "forms": e["forms"], "evidence": e["evidence"]}
+        e["lemma"]: {"lemma": e["lemma"], "forms": e["forms"], "evidence": e["evidence"],
+                     **({"current_article": e["current_article"]} if "current_article" in e else {})}
         for e in data["entries"]
     }
     draft_by_lemma = {e["lemma"]: e for e in draft["entries"]}

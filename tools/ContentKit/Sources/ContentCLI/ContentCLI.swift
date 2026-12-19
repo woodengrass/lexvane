@@ -45,6 +45,7 @@ public enum CKCLI {
           index build --dataset PATH --out PATH --evidence PATH
           search --index PATH --query WORD
           vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
+          vocabulary prepare --root CONTENT_DIR --batch NAME --revise --words WORD ...
           vocabulary import --root CONTENT_DIR --batch NAME
           vocabulary build --root CONTENT_DIR --out DIRECTORY
           vocabulary build-private --root CONTENT_DIR --out DIRECTORY

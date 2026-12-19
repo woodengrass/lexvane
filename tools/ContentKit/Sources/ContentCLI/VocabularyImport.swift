@@ -11,16 +11,28 @@ extension VocabularyBatch {
         let receipt: String
         let receiptHash: String
         var registrations: [IdentityRegistration] = []
+        var revisions: [IdentityObservation] = []
+        var withdrawn = [String]()
+        var replacements = [String: String]()
 
-        private struct DictionaryEntry: Encodable {
-            let article: Article
-            let sources: [String: String]
-            let pages: [String]
+        func updateLedger(at url: URL) throws {
+            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(), at: url)
         }
 
-        private func seal(_ kind: ContractKind, _ id: String, _ payload: [String: Any]) throws -> ContractRecord {
+        func replaceArticles() throws {
+            guard !replacements.isEmpty else { return }
+            let file = output.appendingPathComponent("dictionary.jsonl")
+            let lines = try CKJSONL.readLines(at: file).map { line in
+                let entry = try JSONDecoder().decode(DictionaryEntry.self, from: Data(line.utf8))
+                return replacements[entry.article.lemma] ?? line
+            }
+            try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file)
+        }
+
+        private func seal(_ kind: ContractKind, _ id: String, revision: Int = 1,
+                          _ payload: [String: Any]) throws -> ContractRecord {
             let row: [String: Any] = ["schema": "lexvane.content.v1", "kind": kind.rawValue, "record_id": id,
-                                      "revision": 1, "content_sha256": "", "payload": payload]
+                                      "revision": revision, "content_sha256": "", "payload": payload]
             return try ContractJSON.seal(JSONSerialization.data(withJSONObject: row))
         }
 
@@ -28,16 +40,23 @@ extension VocabularyBatch {
             try CKJSONL.appendLine(String(decoding: bytes, as: UTF8.self), to: output.appendingPathComponent(name))
         }
 
-        private mutating func register(_ record: ContractRecord, kind: IdentityKind) throws {
+        private mutating func register(_ record: ContractRecord, kind: IdentityKind,
+                                       previous: (any ContractDocumentInfo)? = nil) throws {
             try write(ContractJSON.bytes(record), to: "records.jsonl")
             let hash = record.contentSha256
+            let observation = IdentityObservation(recordId: record.recordId, revision: record.document.revision,
+                                                  contentSha256: hash)
+            if let previous {
+                if previous.contentSha256 != hash { revisions.append(observation) }
+                return
+            }
             registrations.append(.init(id: record.recordId,
                 draft: .init(kind: kind, issuanceKey: record.recordId, contentHash: hash, semanticHash: hash, vendorIds: []),
-                observations: [.init(recordId: record.recordId, revision: 1, contentSha256: hash)],
+                observations: [observation],
                 reason: "reviewed vocabulary", evidenceRefs: ["vocabulary/records.jsonl"]))
         }
 
-        mutating func append(_ i: Int) throws -> String {
+        mutating func append(_ i: Int, replacing previous: Published?) throws -> String {
             let source = packet.entries[i], article = draft.entries[i], decisions = review.entries[i].senses
             let word = article.lemma
             let reserved = Set(source.reserved.map(SearchIndex.normalizeKey))
@@ -48,14 +67,24 @@ extension VocabularyBatch {
                   Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
                 throw ContractFailure("missing_or_duplicate_senses:\(word)")
             }
-            let id = "lx:word:\(UUID().uuidString.lowercased())"
-            let ids = decisions.map { _ in "lx:sense:\(UUID().uuidString.lowercased())" }
+            let id = previous?.entry.recordId ?? "lx:word:\(UUID().uuidString.lowercased())"
+            // Match within this entry by the same unique POS/gloss pair used
+            // above. A different meaning must never inherit a learner's history.
+            let matches = article.senses.map { definition in
+                previous?.senses.firstIndex {
+                    $0.payload.pos == definition.pos && $0.payload.coreMeaningZhHant == definition.meaning
+                }
+            }
+            let ids = matches.map { index in
+                index.flatMap { previous?.senses[$0].recordId } ?? "lx:sense:\(UUID().uuidString.lowercased())"
+            }
+            if let previous { withdrawn += previous.entry.payload.senseIds.filter { !ids.contains($0) } }
             let lessons = ids.map { "lesson/" + $0.dropFirst("lx:sense:".count) }
-            let entry = try seal(.entry, id, [
+            let entry = try seal(.entry, id, revision: (previous?.entry.revision ?? 0) + 1, [
                 "entry_kind": "word", "lemma": word, "sense_ids": ids, "status": "approved",
                 "aliases": article.aliases.map { ["text": $0, "entry_id": id] }, "variants": [], "provenance_refs": lessons
             ])
-            try register(entry, kind: .word)
+            try register(entry, kind: .word, previous: previous?.entry)
             var articleSources = [String: String]()
             var pages = Set<String>()
             for (j, definition) in article.senses.enumerated() {
@@ -84,12 +113,18 @@ extension VocabularyBatch {
                 }
                 let origins = [["source_id": "S01", "operations": ["extract"]] as [String: Any]]
                     + lexical.sorted().map { ["source_id": $0, "operations": ["extract", "adapt"]] }
-                let sense = try seal(.sense, ids[j], [
+                let old = matches[j].flatMap { previous?.senses[$0] }
+                var revision = old?.revision ?? 1
+                if let previous, let index = matches[j],
+                   try VocabularyBuilder.bytes(previous.article.senses[index]) != VocabularyBuilder.bytes(definition) {
+                    revision += 1
+                }
+                let sense = try seal(.sense, ids[j], revision: revision, [
                     "entry_id": id, "pos": definition.pos.rawValue, "core_meaning_zh_hant": definition.meaning,
                     "priority_tier": definition.priority.rawValue, "priority_reason": definition.reason,
                     "usage_ids": [], "provenance_refs": [lessons[j]], "status": "approved", "source_refs": origins
                 ])
-                try register(sense, kind: .sense)
+                try register(sense, kind: .sense, previous: old)
                 guard case .sense(let document) = sense else { throw ContractFailure("invalid_sense:\(label)") }
                 if lexical.contains("S16") { lexical.insert("S17") }
                 let versions = packet.versions.filter { $0.key == "S01" || lexical.contains($0.key) }
@@ -107,7 +142,7 @@ extension VocabularyBatch {
                     ["item": $0, "result": "passed", "reason": decision.checks[$0]!, "source_evidence": lexical.sorted()]
                 }
                 let verdict = try seal(.review, "review/\(UUID().uuidString.lowercased())", [
-                    "subject_id": ids[j], "subject_kind": "sense", "subject_revision": 1,
+                    "subject_id": ids[j], "subject_kind": "sense", "subject_revision": revision,
                     "subject_content_sha256": sense.contentSha256, "reviewer_session": review.session,
                     "reviewer_model": review.model, "verdict": decision.verdict.rawValue, "findings": [],
                     "receipt_refs": [receipt], "prompt_hash": packet.reviewerHash,
@@ -116,7 +151,9 @@ extension VocabularyBatch {
                 try write(ContractJSON.bytes(verdict), to: "reviews.jsonl")
             }
             let publicEntry = DictionaryEntry(article: article, sources: articleSources, pages: pages.sorted())
-            try write(VocabularyBuilder.bytes(publicEntry), to: "dictionary.jsonl")
+            let bytes = try VocabularyBuilder.bytes(publicEntry)
+            if previous != nil { replacements[word] = String(decoding: bytes, as: UTF8.self) }
+            else { try write(bytes, to: "dictionary.jsonl") }
             return id
         }
     }

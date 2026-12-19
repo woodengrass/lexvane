@@ -108,6 +108,13 @@ public struct VocabularyPack: Sendable {
         public let affectedSenseIDs: [String]
         public let explanation: String
 
+        public init(fromVersion: String, withdrawnQuestionIDs: [String], affectedSenseIDs: [String], explanation: String) {
+            self.fromVersion = fromVersion
+            self.withdrawnQuestionIDs = withdrawnQuestionIDs
+            self.affectedSenseIDs = affectedSenseIDs
+            self.explanation = explanation
+        }
+
         /// Historical identities may have retired after a split or merge.
         public func referencedSenseIDs() throws -> Set<String> {
             var ids = Set(affectedSenseIDs)

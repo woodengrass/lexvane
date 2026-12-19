@@ -12,6 +12,8 @@ enum VocabularyBatch {
         let forms: [String]
         let reserved: [String]
         var evidence: [String: String]
+        var currentArticle: Article?
+        var currentRevision: Int?
     }
     struct Index: Decodable {
         let versions: [String: String]
@@ -79,23 +81,27 @@ enum VocabularyBatch {
         }
         let existing = root.appendingPathComponent("vocabulary/release.json")
         var mappings = [String: String]()
+        var previousRelease: VocabularyBuilder.Release?
         if FileManager.default.fileExists(atPath: existing.path) {
             let release = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: existing))
-            guard let current = release.privateMappings, release.corrections.isEmpty,
+            guard let current = release.privateMappings,
                   release.version.hasPrefix("local-"), release.coverageSHA256 == index.coverageHash else {
                 throw ContractFailure("cannot_append_to_this_release")
             }
             mappings = current
+            previousRelease = release
         }
+        let preparing = args[0] == "prepare"
+        let options = args.dropFirst(5)
+        let refresh = preparing && options.elementsEqual(["--refresh"])
+        let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
+        let revising = preparing ? options.starts(with: ["--revise", "--words"]) : saved?.entries.first?.currentArticle != nil
         let (_, rows) = try CoverageMap.read(at: coverage)
-        let items = rows.compactMap(\.item).filter { $0.level == "1" && mappings[$0.originalId] == nil }
+        let items = rows.compactMap(\.item).filter { $0.level == "1" && (mappings[$0.originalId] != nil) == revising }
         let available = items.map(\.headword)
         guard Set(available).count == items.count else { throw ContractFailure("ambiguous_headword") }
         let lookup = Dictionary(uniqueKeysWithValues: zip(available, items))
-        let preparing = args[0] == "prepare"
-        let refresh = preparing && args.dropFirst(5).elementsEqual(["--refresh"])
-        let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
-        let words = try saved?.entries.map(\.lemma) ?? select(Array(args.dropFirst(5)), from: available)
+        let words = try saved?.entries.map(\.lemma) ?? select(Array(options.dropFirst(revising ? 1 : 0)), from: available)
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
         }
@@ -107,6 +113,12 @@ enum VocabularyBatch {
             guard index.phrases != nil else { throw ContractFailure("stale_lexical_index") }
             policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-phrases.md"), encoding: .utf8)
         }
+        let directory = root.appendingPathComponent("vocabulary")
+        let published = try revising ? Published.read(directory: directory, words: words,
+                                                       lookup: lookup, mappings: mappings) : [:]
+        if revising {
+            policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-revision.md"), encoding: .utf8)
+        }
         let entries = try words.map { word -> Lexeme in
             guard let item = lookup[word], var entry = index.entries[item.originalId],
                   entry.lemma == word, entry.pos == item.pos, !entry.evidence.isEmpty else {
@@ -115,6 +127,8 @@ enum VocabularyBatch {
             if withPhrases, let additional = index.phrases?[word] {
                 entry.evidence.merge(additional) { bare, _ in bare }
             }
+            entry.currentArticle = published[word]?.article
+            entry.currentRevision = published[word]?.entry.revision
             return entry
         }
         let packet = try Packet(evidenceVersion: withPhrases ? 2 : nil, versions: index.versions, policy: policy,
@@ -153,11 +167,11 @@ enum VocabularyBatch {
         defer { try? files.removeItem(at: staging) }
         let ledger = root.appendingPathComponent("ids/ledger.jsonl")
         let tempLedger = staging.appendingPathComponent("ids/ledger.jsonl")
-        let directory = root.appendingPathComponent("vocabulary")
         let output = staging.appendingPathComponent("vocabulary")
         try files.copyItem(at: ledger, to: tempLedger)
         let hasDirectory = files.fileExists(atPath: directory.path)
         if hasDirectory { try files.copyItem(at: directory, to: output) }
+        if revising { try Published.removeActiveRecords(published, from: output) }
         try CKPaths.ensureDirectory(at: output.appendingPathComponent("receipts"))
         let receipt = "vocabulary/receipts/\(args[4]).json"
         let receiptBytes = try Data(contentsOf: reviewURL)
@@ -166,16 +180,23 @@ enum VocabularyBatch {
                              receipt: receipt, receiptHash: CKHash.sha256Hex(of: receiptBytes))
         for (i, word) in words.enumerated() {
             guard let item = lookup[word] else { throw ContractFailure("missing_item:\(word)") }
-            mappings[item.originalId] = try batch.append(i)
+            mappings[item.originalId] = try batch.append(i, replacing: published[word])
+        }
+        try batch.replaceArticles()
+        var corrections = previousRelease?.corrections ?? []
+        if let previousRelease, !batch.withdrawn.isEmpty {
+            corrections.append(.init(fromVersion: previousRelease.version, withdrawnQuestionIDs: [],
+                                     affectedSenseIDs: batch.withdrawn.sorted(),
+                                     explanation: "詞典已撤回部分舊義項，相關題目不再出現。"))
         }
         let release = try VocabularyBuilder.Release(version: "local-\(mappings.count)-\(review.draftHash.prefix(12))",
-            corrections: [], denominator: mappings.count, coverageSHA256: index.coverageHash,
+            corrections: corrections, denominator: mappings.count, coverageSHA256: index.coverageHash,
             ruleSHA256: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("coverage/ceec-rule.json")),
             privateMappings: mappings)
         try VocabularyBuilder.bytes(release).write(to: output.appendingPathComponent("release.json"))
-        _ = try IdentityLedger.registerExisting(batch.registrations, at: tempLedger)
+        try batch.updateLedger(at: tempLedger)
         try VocabularyBuilder.validateImport(staging: staging, rights: rights)
-        _ = try IdentityLedger.registerExisting(batch.registrations, at: ledger)
+        try batch.updateLedger(at: ledger)
         if hasDirectory {
             _ = try files.replaceItemAt(directory, withItemAt: output)
         } else {
