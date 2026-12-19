@@ -44,6 +44,8 @@ public enum CKCLI {
           reports current-recheck|audit-current-recheck --dataset PATH --reviews PATH --out PATH --evidence PATH [--policy PATH [--quality-profile PATH]]
           index build --dataset PATH --out PATH --evidence PATH
           search --index PATH --query WORD
+          vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ...]
+          vocabulary import --root CONTENT_DIR --batch NAME
           vocabulary build --root CONTENT_DIR --out DIRECTORY
           vocabulary build-private --root CONTENT_DIR --out DIRECTORY
           vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json

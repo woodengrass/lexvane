@@ -219,9 +219,9 @@
     "id": "S28",
     "title": "English Wiktionary",
     "publisher": "Wikimedia",
-    "checked_on": "2026-12-18",
+    "checked_on": "2026-12-19",
     "url": "https://en.wiktionary.org/wiki/Wiktionary:Copyrights",
-    "use_and_limits": "候選來源評估。正文通常採 CC BY-SA 4.0／GFDL，須逐條目核查署名與相同方式分享要求；音檔授權另行核查，暫不混入自有詞庫。"
+    "use_and_limits": "依 content/sources/registry.jsonl 鎖定版本，可改寫正文，標示貢獻者、詞條連結與改寫，詞典資料以 CC BY-SA 4.0 分享。排除第三方引文及媒體。"
   },
   {
     "id": "S29",

@@ -27,7 +27,7 @@ private struct Result: Encodable {
 
 private struct Summary: Encodable {
     let scope = "QA42 結構檢查：每義項每方向以 step=0、seed=0 實測一次；普通與延遲共用組題。"
-    let review = "未驗證官方來源、授權、語義唯一性及人審結果；可查或可組題不代表已通過發行驗收。"
+    let review = "未驗證官方來源、授權、語義唯一性及代理複核結果；可查或可組題不代表已通過發行驗收。"
     let version: String
     let policyVersion: String
     let choiceCount: Int

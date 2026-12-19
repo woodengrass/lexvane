@@ -1,0 +1,180 @@
+import ContentModel
+import Foundation
+import VocabularyFormat
+
+/// Coordinator only. Agent returns never supply identities, registry permissions,
+/// coverage mappings, or approved contract records.
+enum VocabularyBatch {
+    struct Lexeme: Codable {
+        let lemma: String
+        let variants: [String]
+        let pos: String
+        let forms: [String]
+        let reserved: [String]
+        let evidence: [String: String]
+    }
+    struct Index: Decodable {
+        let versions: [String: String]
+        let coverageHash: String
+        let entries: [String: Lexeme]
+    }
+    struct Packet: Codable {
+        let versions: [String: String]
+        let policy: String
+        let writerHash: String
+        let reviewerHash: String
+        let entries: [Lexeme]
+    }
+    struct Draft: Codable {
+        let inputHash: String
+        let session: String
+        let model: String
+        let entries: [Article]
+    }
+    struct Article: Codable {
+        let lemma: String
+        let aliases: [String]
+        let senses: [Definition]
+    }
+    struct Definition: Codable {
+        let pos: PartOfSpeech
+        let meaning: String
+        let priority: PriorityTier
+        let reason: String
+        let refs: [String]
+        let usage: VocabularyPack.Usage
+    }
+    struct Verdicts: Codable {
+        struct Entry: Codable {
+            let lemma: String
+            let senses: [Decision]
+        }
+        struct Decision: Codable {
+            let verdict: ReviewVerdict
+            let checks: [String: String]
+        }
+        let draftHash: String
+        let session: String
+        let model: String
+        let entries: [Entry]
+    }
+
+    static func run(_ args: [String]) throws {
+        guard args.count >= 5, args[1] == "--root", args[3] == "--batch",
+              args[4].range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil,
+              args[0] == "prepare" || args.count == 5 else {
+            throw ContractFailure("usage:vocabulary prepare|import --root DIR --batch NAME")
+        }
+        let root = URL(fileURLWithPath: args[2]).standardizedFileURL
+        let rights = try VocabularySources(root: root, purpose: .privatePreview)
+        let job = try JobLedger.localURL("jobs/vocabulary/\(args[4])", base: root)
+        let input = job.appendingPathComponent("input.json")
+        let index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: root.appendingPathComponent("coverage/local/lexical.json")))
+        let coverage = root.appendingPathComponent(CoverageMap.localPath)
+        guard try index.coverageHash == CKHash.sha256Hex(ofFileAt: coverage),
+              index.versions == rights.versions.filter({ ["S01", "S16", "S17", "S28"].contains($0.key) }) else {
+            throw ContractFailure("stale_lexical_index")
+        }
+        let existing = root.appendingPathComponent("vocabulary/release.json")
+        var mappings = [String: String]()
+        if FileManager.default.fileExists(atPath: existing.path) {
+            let release = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: existing))
+            guard let current = release.privateMappings, release.corrections.isEmpty,
+                  release.version.hasPrefix("local-"), release.coverageSHA256 == index.coverageHash else {
+                throw ContractFailure("cannot_append_to_this_release")
+            }
+            mappings = current
+        }
+        let (_, rows) = try CoverageMap.read(at: coverage)
+        let items = rows.compactMap(\.item).filter { $0.level == "1" && mappings[$0.originalId] == nil }
+        let available = items.map(\.headword)
+        guard Set(available).count == items.count else { throw ContractFailure("ambiguous_headword") }
+        let lookup = Dictionary(uniqueKeysWithValues: zip(available, items))
+        let preparing = args[0] == "prepare"
+        let words = try preparing ? select(Array(args.dropFirst(5)), from: available)
+            : JobLedger.read(Packet.self, at: input).entries.map(\.lemma)
+        guard (1...25).contains(words.count), Set(words).count == words.count else {
+            throw ContractFailure("expected_1_to_25_distinct_headwords")
+        }
+        let entries = try words.map { word -> Lexeme in
+            guard let item = lookup[word], let entry = index.entries[item.originalId],
+                  entry.lemma == word, entry.pos == item.pos, !entry.evidence.isEmpty else {
+                throw ContractFailure("unavailable_or_already_imported:\(word)")
+            }
+            return entry
+        }
+        let packet = try Packet(versions: index.versions,
+            policy: String(contentsOf: root.appendingPathComponent("policies/vocabulary.md"), encoding: .utf8),
+            writerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/writer.md")),
+            reviewerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/reviewer.md")),
+            entries: entries)
+        let bytes = try JobLedger.bytes(packet)
+        if preparing {
+            try CKPaths.ensureDirectory(at: job)
+            try bytes.write(to: input, options: .withoutOverwriting)
+            print("prepared=\(words.count) input=\(input.path) sha256=\(CKHash.sha256Hex(of: bytes))")
+            return
+        }
+        let draftURL = job.appendingPathComponent("draft.json")
+        let reviewURL = job.appendingPathComponent("review.json")
+        let draft = try JobLedger.read(Draft.self, at: draftURL)
+        let review = try JobLedger.read(Verdicts.self, at: reviewURL)
+        guard try Data(contentsOf: input) == bytes, draft.inputHash == CKHash.sha256Hex(of: bytes),
+              try review.draftHash == CKHash.sha256Hex(ofFileAt: draftURL),
+              draft.entries.map(\.lemma) == words, review.entries.map(\.lemma) == words else {
+            throw ContractFailure("changed_batch_or_stale_verdict")
+        }
+        guard [draft.session, draft.model, review.session, review.model].allSatisfy(ContractRules.present),
+              draft.session != review.session else { throw ContractFailure("self_review_or_missing_identity") }
+        let staging = job.appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        try CKPaths.ensureDirectory(at: staging.appendingPathComponent("ids"))
+        defer { try? files.removeItem(at: staging) }
+        let ledger = root.appendingPathComponent("ids/ledger.jsonl")
+        let tempLedger = staging.appendingPathComponent("ids/ledger.jsonl")
+        let directory = root.appendingPathComponent("vocabulary")
+        let output = staging.appendingPathComponent("vocabulary")
+        try files.copyItem(at: ledger, to: tempLedger)
+        let hasDirectory = files.fileExists(atPath: directory.path)
+        if hasDirectory { try files.copyItem(at: directory, to: output) }
+        try CKPaths.ensureDirectory(at: output.appendingPathComponent("receipts"))
+        let receipt = "vocabulary/receipts/\(args[4]).json"
+        let receiptBytes = try Data(contentsOf: reviewURL)
+        try receiptBytes.write(to: staging.appendingPathComponent(receipt), options: .withoutOverwriting)
+        var batch = Importer(output: output, rights: rights, packet: packet, draft: draft, review: review,
+                             receipt: receipt, receiptHash: CKHash.sha256Hex(of: receiptBytes))
+        for (i, word) in words.enumerated() {
+            guard let item = lookup[word] else { throw ContractFailure("missing_item:\(word)") }
+            mappings[item.originalId] = try batch.append(i)
+        }
+        let release = try VocabularyBuilder.Release(version: "local-\(mappings.count)-\(review.draftHash.prefix(12))",
+            corrections: [], denominator: mappings.count, coverageSHA256: index.coverageHash,
+            ruleSHA256: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("coverage/ceec-rule.json")),
+            privateMappings: mappings)
+        try VocabularyBuilder.bytes(release).write(to: output.appendingPathComponent("release.json"))
+        _ = try IdentityLedger.registerExisting(batch.registrations, at: tempLedger)
+        try VocabularyBuilder.validateImport(staging: staging, rights: rights)
+        _ = try IdentityLedger.registerExisting(batch.registrations, at: ledger)
+        if hasDirectory {
+            _ = try files.replaceItemAt(directory, withItemAt: output)
+        } else {
+            try files.moveItem(at: output, to: directory)
+        }
+        print("imported=\(words.count) total=\(mappings.count) version=\(release.version)")
+    }
+
+    private static func select(_ args: [String], from available: [String]) throws -> [String] {
+        if args.first == "--words" { return Array(args.dropFirst()) }
+        var count = 25, offset = 0
+        guard args.count.isMultiple(of: 2) else { throw ContractFailure("expected_--count_N_--offset_N") }
+        for i in stride(from: 0, to: args.count, by: 2) {
+            guard let n = Int(args[i + 1]), n >= 0 else { throw ContractFailure("invalid_batch_range") }
+            switch args[i] {
+            case "--count" where (1...25).contains(n): count = n
+            case "--offset": offset = n
+            default: throw ContractFailure("expected_--count_1...25_--offset_N")
+            }
+        }
+        return Array(available.dropFirst(offset).prefix(count))
+    }
+}

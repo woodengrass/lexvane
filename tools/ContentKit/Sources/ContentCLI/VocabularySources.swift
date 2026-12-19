@@ -6,7 +6,7 @@ import VocabularyFormat
 final class VocabularySources {
     private let root: URL
     private let registry: [SourceRecord]
-    private let versions: [String: String]
+    let versions: [String: String]
     private let purpose: SourcePurpose
     let simulation: Bool
     private var used: [String: VocabularyPack.Source] = [:]

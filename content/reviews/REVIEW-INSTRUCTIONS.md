@@ -1,4 +1,18 @@
-# Review instructions (M1 content pilot)
+# Vocabulary v2
+
+Use `content/prompts/vocabulary/writer.md` and `reviewer.md` with the policy
+in `content/policies/vocabulary.md`. Prepare up to three disjoint batches before
+importing any of them (offsets 0, 25, 50 among remaining entries). Import serially.
+The coordinator checks actual session identities, saves unchanged returns in
+`content/jobs/vocabulary/<batch>/`, and keeps rejected rounds there under new
+filenames before requesting corrections. Every sense must pass in a separate
+review session on the exact draft hash. No owner receipt or sampling is required.
+Only `dictionary.jsonl` in `content/vocabulary/` is for version control; the
+map, source bytes, work packets, release inputs, receipts and packs stay local.
+The dictionary credits S16/S17/S28 in `content/sources/licenses/` and links the
+Wiktionary pages. Distribution still requires separate rights clearance.
+
+# Archived review instructions (M1 sentence pilot only)
 
 This document is the single protocol for exhaustive independent review of
 pilot content. Every author, reviewer, blind solver, check author, family
