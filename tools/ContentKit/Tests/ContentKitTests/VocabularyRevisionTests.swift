@@ -9,11 +9,11 @@ final class VocabularyRevisionTests: XCTestCase {
     private var ledger: URL { root.appendingPathComponent("ids/ledger.jsonl") }
     private func job(_ name: String) -> URL { root.appendingPathComponent("jobs/vocabulary/\(name)") }
 
-    override func setUpWithError() throws {
+    private func setUpBatch(compoundPOS: Bool = false) throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         root = temp.appendingPathComponent("content")
         addTeardownBlock { try FileManager.default.removeItem(at: temp) }
-        try VocabularyFixture.write(to: root, variant: .agents)
+        try VocabularyFixture.write(to: root, variant: .agents, compoundPOS: compoundPOS)
         try FileManager.default.removeItem(at: root.appendingPathComponent("vocabulary"))
         let registry = root.appendingPathComponent("sources/registry.jsonl")
         var sources = try SourceRegistry.read(at: registry)
@@ -34,7 +34,8 @@ final class VocabularyRevisionTests: XCTestCase {
         }
         let mapping = try [CKIdentityJSON.line(header)] + rows.map(CKIdentityJSON.line)
         try Data(mapping.joined(separator: "\n").utf8).write(to: map)
-        let entry: [String: Any] = ["lemma": "glim", "pos": "noun", "forms": [], "variants": [], "reserved": [],
+        let entry: [String: Any] = ["lemma": "glim", "pos": try XCTUnwrap(rows.first?.item?.pos),
+                                    "forms": [], "variants": [], "reserved": [],
                                     "evidence": ["S28:1.1": "glim · noun: a light", "S28:1.2": "glim · noun: a signal",
                                                  "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
         let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
@@ -86,6 +87,7 @@ final class VocabularyRevisionTests: XCTestCase {
     }
 
     func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {
+        try setUpBatch()
         try prepare("initial", revision: false)
         try submit("initial", ["微光"], aliases: ["lumo", "glims"])
         let original = try XCTUnwrap(pack().words.first)
@@ -99,7 +101,30 @@ final class VocabularyRevisionTests: XCTestCase {
         }
     }
 
+    func testMissingDesignatedPOSRequiresExactPhraseOnlyPair() throws {
+        try setUpBatch(compoundPOS: true)
+        try prepare("initial", revision: false)
+        let list = root.appendingPathComponent("vocabulary/phrase-only-pos.jsonl")
+        try CKPaths.ensureDirectory(at: list.deletingLastPathComponent())
+        let unrelated = """
+        {"lemma":"lumo","pos":"verb","phrase":"lumo up","reason":"僅見於片語"}
+        {"lemma":"glim","pos":"adverb","phrase":"glim away","reason":"僅見於片語"}
+
+        """
+        try Data(unrelated.utf8).write(to: list)
+        XCTAssertThrowsError(try submit("initial", ["微光"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "missing_core_pos:p1:l1")
+        }
+        let matching = #"{"lemma":"glim","pos":"verb","phrase":"glim up","reason":"僅見於片語"}"#
+        try Data((unrelated + matching).utf8).write(to: list)
+        try VocabularyBatch.run(["import", "--root", root.path, "--batch", "initial"])
+        let result = try pack()
+        XCTAssertEqual(result.words.map(\.partOfSpeech), ["名詞"])
+        XCTAssertEqual(result.coverage.first?.senseIDs, result.words.map(\.id))
+    }
+
     func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
+        try setUpBatch()
         try prepare("phrase", revision: false)
         XCTAssertThrowsError(try submit("phrase", ["暗示（a glim）"])) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_usage_or_source:glim#1")
@@ -124,6 +149,7 @@ final class VocabularyRevisionTests: XCTestCase {
     }
 
     func testReviewedReplacementKeepsProgressAndWithdrawsOnlyRemovedSenses() throws {
+        try setUpBatch()
         try prepare("initial", revision: false)
         try submit("initial", ["微光", "訊號", "火花"])
         let original = try pack()

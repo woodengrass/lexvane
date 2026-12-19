@@ -21,7 +21,7 @@ enum VocabularyFixture {
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    static func write(to root: URL, variant: Variant = .standard) throws {
+    static func write(to root: URL, variant: Variant = .standard, compoundPOS: Bool = false) throws {
         let rule = PDFParseRule(version: "space-v1", pattern: "^([a-z]+) ([a-z./]+) ([0-9]+)$",
                                 termGroup: 1, posGroup: 2, levelGroup: 3,
                                 ignoredPatterns: variant == .ignoredVerb ? ["^.* verb [0-9]+$"] : [])
@@ -30,7 +30,7 @@ enum VocabularyFixture {
         }
         try Data(evidence.utf8).write(to: root.appendingPathComponent("sources/notice.txt"))
         let original = root.appendingPathComponent("sources/originals/S01")
-        try pdf(compound: variant.compound).write(to: original)
+        try pdf(compound: variant.compound || compoundPOS).write(to: original)
         for id in ["AUTH", "BASE"] {
             try Data("自行編寫 \(id)：\(meanings.joined(separator: "、"))".utf8)
                 .write(to: root.appendingPathComponent("sources/originals/\(id)"))

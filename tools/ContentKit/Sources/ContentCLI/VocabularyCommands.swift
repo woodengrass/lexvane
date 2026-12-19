@@ -132,6 +132,26 @@ enum VocabularyBuilder {
         _ = try assemble(root: staging, rights: rights, createAudit: true)
     }
 
+    private struct PhraseOnlyPOS: Decodable {
+        let lemma: String
+        let pos: PartOfSpeech
+        let phrase, reason: String
+
+        static func labels(root: URL) throws -> [String: Set<String>] {
+            let file = root.appendingPathComponent("vocabulary/phrase-only-pos.jsonl")
+            guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+            var result: [String: Set<String>] = [:]
+            for line in try CKJSONL.readLines(at: file) {
+                let row = try JSONDecoder().decode(Self.self, from: Data(line.utf8))
+                guard [row.lemma, row.phrase, row.reason].allSatisfy(ContractRules.present),
+                      result[row.lemma, default: []].insert(row.pos.label).inserted else {
+                    throw ContractFailure("invalid_or_duplicate_phrase_only_pos:\(row.lemma)")
+                }
+            }
+            return result
+        }
+    }
+
     private static func assemble(root: URL, rights: VocabularySources, createAudit: Bool) throws -> Data {
         let ledger = try IdentityLedger.audit(at: root.appendingPathComponent("ids/ledger.jsonl"))
         let releaseData = try Data(contentsOf: root.appendingPathComponent("vocabulary/release.json"))
@@ -210,6 +230,7 @@ enum VocabularyBuilder {
                 index[SearchIndex.normalizeKey(form), default: []].append(word.id)
             }
         }
+        let phraseOnly = try PhraseOnlyPOS.labels(root: root)
         var coverage: [VocabularyPack.Mapping] = []
         for row in rows {
             guard let item = row.item, let id = row.entryId, let matches = grouped[id],
@@ -220,11 +241,14 @@ enum VocabularyBuilder {
             let parts = item.pos.components(separatedBy: "/")
             let labels = parts.compactMap(PartOfSpeech.label)
             let core = matches.filter { $0.priority == .foundational && labels.contains($0.partOfSpeech) }
-            guard labels.count == parts.count, Set(core.map(\.partOfSpeech)) == Set(labels) else {
+            let missing = Set(labels).subtracting(core.map(\.partOfSpeech))
+            guard labels.count == parts.count, missing.isSubset(of: phraseOnly[item.headword] ?? []) else {
                 throw ContractFailure("missing_core_pos:\(item.originalId)")
             }
             if row.recordType == .originalItem {
-                coverage.append(.init(originalID: item.originalId, term: item.headword, senseIDs: core.map(\.id)))
+                // A separate CEEC row may contain only the phrase-bound POS.
+                let targets = core.isEmpty ? matches.filter { $0.priority == .foundational } : core
+                coverage.append(.init(originalID: item.originalId, term: item.headword, senseIDs: targets.map(\.id)))
             }
         }
         return try VocabularyPack.encode(version: release.version, sources: rights.sources, denominator: release.denominator,
