@@ -37,9 +37,11 @@ final class VocabularyRevisionTests: XCTestCase {
         let entry: [String: Any] = ["lemma": "glim", "pos": "noun", "forms": [], "variants": [], "reserved": [],
                                     "evidence": ["S28:1.1": "glim · noun: a light", "S28:1.2": "glim · noun: a signal",
                                                  "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
+        let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
+                                     "evidence": ["S28:2.2": "lumo · noun: a light"]]
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
                                     "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
-                                    "entries": ["p1:l1": entry], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
+                                    "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
         try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
         for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
                      "prompts/vocabulary/writer.md", "prompts/vocabulary/reviewer.md"] {
@@ -54,32 +56,47 @@ final class VocabularyRevisionTests: XCTestCase {
             + (revision ? ["--revise"] : []) + ["--words", "glim"])
     }
 
-    private func submit(_ name: String, _ meanings: [String], verdict: String = "passed") throws {
+    private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
+                        lemma: String = "glim", aliases: [String] = []) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
-                    "暗示（a glim）": "S28:2.1"]
+                    "暗示（a glim）": "S28:2.1", "亮光": "S28:2.2"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             return ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
-                        "english": edited ? "I saw a faint glim." : "There was a glim.",
+                        "english": edited ? "I saw a faint glim." : "There was a \(lemma).",
                         "translation": "看見了\(meaning)。"]]]]
         }
         let draft: [String: Any] = ["input_hash": try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent("input.json")),
                                     "session": "writer", "model": "author-model",
-                                    "entries": [["lemma": "glim", "aliases": [], "senses": senses]]]
+                                    "entries": [["lemma": lemma, "aliases": aliases, "senses": senses]]]
         let bytes = try JSONSerialization.data(withJSONObject: draft)
         try bytes.write(to: dir.appendingPathComponent("draft.json"))
         let checks = Dictionary(uniqueKeysWithValues: ["zh-Hant", "usage", "exclusions", "priority", "sources"].map { ($0, "已核對") })
         let decisions: [[String: Any]] = meanings.map { _ in ["verdict": verdict, "checks": checks] }
         let review: [String: Any] = ["draft_hash": CKHash.sha256Hex(of: bytes), "session": "reviewer", "model": "agent",
-                                     "entries": [["lemma": "glim", "senses": decisions]]]
+                                     "entries": [["lemma": lemma, "senses": decisions]]]
         try JSONSerialization.data(withJSONObject: review).write(to: dir.appendingPathComponent("review.json"))
         try VocabularyBatch.run(["import", "--root", root.path, "--batch", name])
     }
 
     private func pack() throws -> VocabularyPack {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"], aliases: ["lumo", "glims"])
+        let original = try XCTUnwrap(pack().words.first)
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "second", "--words", "lumo"])
+        try submit("second", ["亮光"], lemma: "lumo", aliases: ["glim", "glims"])
+        let result = try pack()
+        let added = try XCTUnwrap(result.words.first { $0.word == "lumo" })
+        XCTAssertEqual(result.words.first { $0.id == original.id }?.aliases, ["lumo", "glims"])
+        for key in ["glim", "lumo", "glims"] {
+            XCTAssertEqual(result.index[key], [original.id, added.id])
+        }
     }
 
     func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
