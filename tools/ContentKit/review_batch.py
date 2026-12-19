@@ -4,14 +4,29 @@ Usage (from the repo root):
     python3 tools/ContentKit/review_batch.py BATCH
     python3 tools/ContentKit/review_batch.py --batch-dir PATH
 
-Reads <batch>/input.json and <batch>/draft.json, builds one inline
-prompt from content/prompts/vocabulary/reviewer.md plus the policy,
-per-lemma forms+evidence (CEEC list metadata such as raw POS, level
-and locators excluded; evidence itself is passed through unfiltered)
-and the draft, runs the local Antigravity CLI, and writes review.json
-and receipt.json into the batch directory. Exits non-zero if the CLI
-status is not SUCCESS, the response is not valid JSON, or its
-draft_hash does not match the draft file.
+Reads <batch>/input.json and <batch>/draft.json, builds inline prompt(s)
+from content/prompts/vocabulary/reviewer.md plus the policy, per-lemma
+forms+evidence (CEEC list metadata such as raw POS, level and locators
+excluded; evidence itself is passed through unfiltered) and the draft,
+runs the local Antigravity CLI, and writes review.json and receipt.json
+into the batch directory. Exits non-zero if the CLI status is not
+SUCCESS, the response is not valid JSON, or its draft_hash does not
+match the draft file.
+
+The CLI truncates prompt content beyond roughly 191-192 KB regardless
+of channel (measured 2026-12-19: a 191,003-byte probe prompt passed
+whole, 192,002 bytes was truncated; a 220,230-byte probe truncated
+identically via -p argv and via stdin stream-json, input_tokens
+45226 vs 45224; --help offers no file-attach channel, and --add-dir
+would expose the workspace to tools, breaking the inline-only input
+design). Prompts are therefore capped at --max-prompt-bytes (default
+180,000, below every observed success). A batch whose single prompt
+exceeds the cap is split by lemma into several calls, each still
+seeing the full batch lemma/meaning overview for cross-entry
+collisions, each in its own conversation (all recorded in
+receipt.json), and the partial reviews are merged into one
+review.json bound to the same draft_hash. A prompt that cannot fit
+even alone, or a merged review missing any draft sense, fails loudly.
 """
 
 import argparse
@@ -26,11 +41,38 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_CLI = REPO / ".agent" / "tools" / "antigravity"
 DEFAULT_MODEL = "gemini-4-neon-medium"
+DEFAULT_MAX_PROMPT_BYTES = 180_000
 
 
 def fail(message):
     print(f"review_batch: error: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def build_prompt(reviewer_text, policy, evidence_data, draft_text,
+                 draft_hash, model, work_id, overview=None, chunk_lemmas=None):
+    lines = [
+        reviewer_text.rstrip(),
+        "",
+        "資料以本提示內文提供，不要使用工具或讀取檔案。",
+        "只輸出一個 JSON 物件，不要用 Markdown 圍欄或任何額外文字。",
+        f'模型名稱填 "{model}"；session 若不知道，填 "{work_id}"。',
+        f"draft_hash={draft_hash}",
+        f"政策：{policy}",
+    ]
+    if overview is not None:
+        lines += [
+            "本次為分批複核的一部分，只審核下列詞條，entries 只輸出這些詞條："
+            + "、".join(chunk_lemmas) + "。",
+            "全批詞條與義項清單僅供判斷跨詞條別名碰撞，不要審核本次以外的詞條："
+            + json.dumps(overview, ensure_ascii=False, separators=(",", ":")),
+        ]
+    lines += [
+        "資料：" + json.dumps(evidence_data, ensure_ascii=False, separators=(",", ":")),
+        "稿件：" + draft_text,
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main():
@@ -40,6 +82,8 @@ def main():
     parser.add_argument("--cli", default=str(DEFAULT_CLI))
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--work-id", help="session id to cite if the reviewer session is unknown")
+    parser.add_argument("--max-prompt-bytes", type=int, default=DEFAULT_MAX_PROMPT_BYTES,
+                        help="per-call prompt cap in bytes (default %(default)s)")
     args = parser.parse_args()
 
     if args.batch_dir:
@@ -66,73 +110,168 @@ def main():
     draft_bytes = draft_path.read_bytes()
     draft_hash = hashlib.sha256(draft_bytes).hexdigest()
     data = json.loads(input_path.read_text(encoding="utf-8"))
+    draft = json.loads(draft_bytes.decode("utf-8"))
+    reviewer_text = prompt_path.read_text(encoding="utf-8")
+    receipt_path = batch_dir / "receipt.json"
+    calls = []
+
+    def write_receipt(status):
+        receipt = {
+            "status": status,
+            "draft_hash": draft_hash,
+            "conversation_id": calls[0]["conversation_id"] if calls else None,
+            "conversation_ids": [c["conversation_id"] for c in calls],
+            "calls": calls,
+        }
+        receipt_path.write_text(
+            json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def fail_with_receipt(message, status="FAILED"):
+        write_receipt(status)
+        fail(f"{message} (receipt saved to {receipt_path})")
+
     # Allowlist only: lemma + forms + evidence. Everything else in the
     # input entry (raw CEEC POS, level/locators, reserved, variants)
     # is list metadata and stays out; evidence values pass through whole.
-    evidence_data = [
-        {"lemma": e["lemma"], "forms": e["forms"], "evidence": e["evidence"]}
+    evidence_by_lemma = {
+        e["lemma"]: {"lemma": e["lemma"], "forms": e["forms"], "evidence": e["evidence"]}
         for e in data["entries"]
+    }
+    draft_by_lemma = {e["lemma"]: e for e in draft["entries"]}
+    lemmas = [e["lemma"] for e in data["entries"]]
+    if [e["lemma"] for e in draft["entries"]] != lemmas:
+        fail_with_receipt("draft lemmas do not match input lemmas in order")
+    overview = [
+        {"lemma": e["lemma"],
+         "senses": [{"pos": s["pos"], "meaning": s["meaning"]} for s in e["senses"]]}
+        for e in draft["entries"]
     ]
-    prompt = "\n".join([
-        prompt_path.read_text(encoding="utf-8").rstrip(),
-        "",
-        "資料以本提示內文提供，不要使用工具或讀取檔案。",
-        "只輸出一個 JSON 物件，不要用 Markdown 圍欄或任何額外文字。",
-        f'模型名稱填 "{args.model}"；session 若不知道，填 "{work_id}"。',
-        f"draft_hash={draft_hash}",
-        f"政策：{data['policy']}",
-        "資料：" + json.dumps(evidence_data, ensure_ascii=False, separators=(",", ":")),
-        "稿件：" + draft_bytes.decode("utf-8"),
-        "",
-    ])
 
-    result = subprocess.run(
-        [str(cli), "--no-server", "--model", args.model,
-         "--output-format", "json", "-p", prompt],
-        cwd=REPO, capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        fail(f"CLI exited {result.returncode}: {(result.stderr or result.stdout).strip()[:500]}")
-    try:
-        receipt = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        fail(f"CLI stdout is not the JSON receipt: {exc}; head: {result.stdout[:200]!r}")
+    def chunk_prompt(chunk_lemmas):
+        return build_prompt(
+            reviewer_text, data["policy"],
+            [evidence_by_lemma[l] for l in chunk_lemmas],
+            json.dumps({"entries": [draft_by_lemma[l] for l in chunk_lemmas]},
+                       ensure_ascii=False, indent=2),
+            draft_hash, args.model, work_id,
+            overview=overview if len(chunk_lemmas) < len(lemmas) else None,
+            chunk_lemmas=chunk_lemmas)
 
-    receipt_path = batch_dir / "receipt.json"
-    receipt_path.write_text(
-        json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    full_prompt = build_prompt(
+        reviewer_text, data["policy"],
+        [evidence_by_lemma[l] for l in lemmas],
+        draft_bytes.decode("utf-8"),
+        draft_hash, args.model, work_id)
+    prompts = []  # (lemmas, prompt text)
+    if len(full_prompt.encode("utf-8")) <= args.max_prompt_bytes:
+        prompts.append((lemmas, full_prompt))
+    else:
+        chunk = []
+        for lemma in lemmas:
+            if chunk:
+                trial = chunk_prompt(chunk + [lemma])
+                if len(trial.encode("utf-8")) <= args.max_prompt_bytes:
+                    chunk.append(lemma)
+                    continue
+                prompts.append((chunk, chunk_prompt(chunk)))
+                chunk = [lemma]
+            else:
+                chunk = [lemma]
+            alone = len(chunk_prompt(chunk).encode("utf-8"))
+            if alone > args.max_prompt_bytes:
+                fail_with_receipt(
+                    f"prompt for single lemma {lemma!r} is {alone} bytes, "
+                    f"over the {args.max_prompt_bytes}-byte cap; refusing to drop evidence")
+        if chunk:
+            prompts.append((chunk, chunk_prompt(chunk)))
 
-    if receipt.get("status") != "SUCCESS":
-        fail(f"CLI status {receipt.get('status')!r} != SUCCESS "
-             f"(conversation_id={receipt.get('conversation_id')}, receipt saved to {receipt_path})")
-    try:
-        review = json.loads(receipt["response"])
-    except (KeyError, TypeError, json.JSONDecodeError) as exc:
-        fail(f"response is not valid JSON: {exc} (receipt saved to {receipt_path})")
-    if not isinstance(review, dict):
-        fail(f"response JSON is not an object (receipt saved to {receipt_path})")
-    if review.get("draft_hash") != draft_hash:
-        fail(f"draft_hash mismatch: reviewer returned {review.get('draft_hash')!r}, "
-             f"expected {draft_hash} (receipt saved to {receipt_path}; review.json not written)")
+    partials = []
+    for index, (chunk_lemmas, prompt) in enumerate(prompts, 1):
+        _nbytes = len(prompt.encode("utf-8"))
+        if _nbytes > args.max_prompt_bytes:  # defensive; checked during planning
+            fail_with_receipt(f"chunk {index} prompt is {_nbytes} bytes, over cap")
+        result = subprocess.run(
+            [str(cli), "--no-server", "--model", args.model,
+             "--output-format", "json", "-p", prompt],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            fail_with_receipt(
+                f"chunk {index}/{len(prompts)}: CLI exited {result.returncode}: "
+                f"{(result.stderr or result.stdout).strip()[:500]}")
+        try:
+            wrapper = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            fail_with_receipt(f"chunk {index}/{len(prompts)}: CLI stdout is not the "
+                              f"JSON receipt: {exc}; head: {result.stdout[:200]!r}")
+        call = {k: wrapper.get(k) for k in
+                ("conversation_id", "status", "duration_seconds", "num_turns", "usage", "response")}
+        call.update({"prompt_bytes": _nbytes, "lemmas": chunk_lemmas})
+        calls.append(call)
+        write_receipt("IN_PROGRESS")
+        where = f"chunk {index}/{len(prompts)} (conversation_id={call['conversation_id']})"
+        if wrapper.get("status") != "SUCCESS":
+            fail_with_receipt(f"{where}: CLI status {wrapper.get('status')!r} != SUCCESS")
+        response = wrapper.get("response") or ""
+        if "<truncated" in response:
+            fail_with_receipt(f"{where}: response reports truncation: {response[:200]!r}")
+        try:
+            review = json.loads(response)
+        except (TypeError, json.JSONDecodeError) as exc:
+            fail_with_receipt(f"{where}: response is not valid JSON: {exc}")
+        if not isinstance(review, dict):
+            fail_with_receipt(f"{where}: response JSON is not an object")
+        if review.get("draft_hash") != draft_hash:
+            fail_with_receipt(f"{where}: draft_hash mismatch: reviewer returned "
+                              f"{review.get('draft_hash')!r}, expected {draft_hash}; "
+                              f"review.json not written")
+        call["session"] = review.get("session")
+        call["model"] = review.get("model")
+        entries = review.get("entries")
+        if not isinstance(entries, list) or [e.get("lemma") for e in entries] != chunk_lemmas:
+            fail_with_receipt(f"{where}: entries lemmas "
+                              f"{[e.get('lemma') for e in entries] if isinstance(entries, list) else entries!r} "
+                              f"!= chunk {chunk_lemmas}; possible truncation, review.json not written")
+        for entry in entries:
+            expected = len(draft_by_lemma[entry["lemma"]]["senses"])
+            senses = entry.get("senses")
+            if not isinstance(senses, list) or len(senses) != expected or \
+                    any(not isinstance(s, dict) or "verdict" not in s for s in senses):
+                fail_with_receipt(f"{where}: lemma {entry['lemma']!r} has "
+                                  f"{len(senses) if isinstance(senses, list) else senses!r} senses, "
+                                  f"draft has {expected}; possible truncation, review.json not written")
+        partials.append(review)
+        print(f"chunk {index}/{len(prompts)}: {len(chunk_lemmas)} lemmas, "
+              f"prompt {len(prompt.encode('utf-8'))} bytes, "
+              f"conversation_id={call['conversation_id']}")
 
+    merged_entries = [entry for part in partials for entry in part["entries"]]
+    if [e["lemma"] for e in merged_entries] != lemmas or any(
+            len(e["senses"]) != len(draft_by_lemma[e["lemma"]]["senses"])
+            for e in merged_entries):
+        fail_with_receipt("merged review does not cover every draft sense; "
+                          "possible truncation, review.json not written")
+    merged = {
+        "draft_hash": draft_hash,
+        "session": partials[0].get("session") or work_id,
+        "model": partials[0].get("model") or args.model,
+        "entries": merged_entries,
+    }
     review_path = batch_dir / "review.json"
     review_path.write_text(
-        json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_receipt("SUCCESS")
 
     counts = collections.Counter()
     non_passed = []
-    try:
-        for entry in review["entries"]:
-            for index, sense in enumerate(entry["senses"], 1):
-                verdict = sense["verdict"]
-                counts[verdict] += 1
-                if verdict != "passed":
-                    non_passed.append(f"{entry['lemma']} sense {index}: {verdict}")
-    except (KeyError, TypeError) as exc:
-        fail(f"review.json written but entries/senses structure is malformed: {exc}")
-
+    for entry in merged_entries:
+        for index, sense in enumerate(entry["senses"], 1):
+            counts[sense["verdict"]] += 1
+            if sense["verdict"] != "passed":
+                reason = " | ".join(str(v) for v in (sense.get("checks") or {}).values())
+                non_passed.append(f"{entry['lemma']} sense {index}: {sense['verdict']}: {reason[:240]}")
     print(f"review: {review_path}")
-    print(f"receipt: {receipt_path} (conversation_id={receipt.get('conversation_id')})")
+    print(f"receipt: {receipt_path} (conversation_ids={', '.join(str(c['conversation_id']) for c in calls)})")
     print("verdicts: " + ", ".join(f"{k}={counts[k]}" for k in sorted(counts)))
     if non_passed:
         print("non-passed senses:")
