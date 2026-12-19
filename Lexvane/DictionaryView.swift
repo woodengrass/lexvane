@@ -277,9 +277,6 @@ private struct EntryView: View {
             }
             .padding(.vertical, 6)
         }
-        if added {
-            WordMasteryView(session: session, entry: word).rows
-        }
         if !added && session.insights.shouldSuggest(word.id, on: day) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("最近常查這個字，要加入學習嗎？")
@@ -307,6 +304,9 @@ private struct EntryView: View {
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
         .disabled(added && !canUndo)
+        if added {
+            WordMasteryView(session: session, entry: word).rows
+        }
     }
 
     private func pair(_ value: DictionarySense.Pair) -> some View {
