@@ -1,7 +1,8 @@
 SHELL := /bin/bash
 export DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 
-XCODEBUILD := xcodebuild -scheme Lexvane -derivedDataPath .agent/build CODE_SIGNING_ALLOWED=NO
+DERIVED_DATA ?= .agent/build
+XCODEBUILD := xcodebuild -scheme Lexvane -derivedDataPath "$(DERIVED_DATA)" CODE_SIGNING_ALLOWED=NO
 TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate WritingExclusion ContentKit/Migrations
 
 # Swift Testing can report zero after a successful XCTest run.
@@ -35,7 +36,8 @@ RELEASE_BUILD := xcodebuild -quiet -scheme Lexvane -configuration Release -desti
 	'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' \
 	$${LexvanePrivacyPolicyURL:+"LexvanePrivacyPolicyURL=$$LexvanePrivacyPolicyURL"} \
 	$${LexvanePrivacyContact:+"LexvanePrivacyContact=$$LexvanePrivacyContact"}
-RELEASE_APP := .agent/release-preflight/Build/Products/Release-iphoneos/Lexvane.app
+RELEASE_DERIVED_DATA ?= .agent/release-preflight
+RELEASE_APP := $(RELEASE_DERIVED_DATA)/Build/Products/Release-iphoneos/Lexvane.app
 RELEASE_ARCHIVE := .agent/Lexvane.xcarchive
 ARCHIVED_APP := $(RELEASE_ARCHIVE)/Products/Applications/Lexvane.app
 VOCABULARY ?= .agent/vocabulary-release/LexvaneVocabulary.json
@@ -54,9 +56,10 @@ check-vocabulary:
 
 check-release:
 	@rm -f .agent/vocabulary-check.jsonl
-	$(RELEASE_BUILD) -derivedDataPath .agent/release-preflight CODE_SIGNING_ALLOWED=NO clean build
+	$(RELEASE_BUILD) -derivedDataPath "$(RELEASE_DERIVED_DATA)" CODE_SIGNING_ALLOWED=NO clean build
 	status=0; \
 	xcrun swift tools/ReleaseCheck/main.swift "$(RELEASE_APP)" || status=1; \
+	bash tools/ReleaseCheck/test-privacy.sh "$(RELEASE_APP)" || status=1; \
 	if xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
 		--pack "$(RELEASE_APP)/LexvaneVocabulary.json"; then \
 		make check-vocabulary VOCABULARY="$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \

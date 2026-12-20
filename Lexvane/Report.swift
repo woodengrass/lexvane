@@ -64,19 +64,15 @@ enum ReportResult {
 struct ReportPost {
     #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
     static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
-    static let notice = "僅供本機測試，不會送到正式服務。"
     static let receipt = "本機測試已收到回報"
     #elseif DEBUG
     static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
-    static let notice = "回報會送給 Lexvane 開發者。"
     static let receipt = "Lexvane 測試區已收到回報"
     #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
-    static let notice = "回報會送給 Lexvane 開發者。"
     static let receipt = "已收到回報"
     #else
     static let endpoint: URL? = nil
-    static let notice = ""
     static let receipt = ""
     #endif
 
@@ -335,8 +331,8 @@ struct ReportView: View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
         return VStack(spacing: 10) {
             if result != .received {
-                Text("請勿填寫姓名、學校或其他個資。")
-                    .foregroundStyle(.secondary)
+                ReportPrivacyNotice(summary: privacySummary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if note.count > ReportTarget.noteLimit {
                 Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
@@ -358,16 +354,26 @@ struct ReportView: View {
         .multilineTextAlignment(.center)
     }
 
+    private var privacySummary: String {
+        let context = switch target {
+        case .missing: "缺詞"
+        case .entry: "詞條"
+        case .question, .prompt: "題目"
+        }
+        let data = "\(context)、錯誤類型、詞庫版本及備註"
+        switch ReportPost.endpoint?.scheme {
+        case "https": return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
+        case "http": return "按「送出」才將\(data)送到本機測試服務。"
+        default: return "按「送出」才開啟分享；由你決定是否分享\(data)。"
+        }
+    }
+
     var body: some View {
         let inline = typeSize.isAccessibilitySize || verticalSize == .compact
         NavigationStack {
             Form {
                 Section {
                     reportItem
-                } footer: {
-                    if ReportPost.endpoint != nil {
-                        Text(ReportPost.notice)
-                    }
                 }
                 Section {
                     Picker("錯誤類型", selection: $issue) {

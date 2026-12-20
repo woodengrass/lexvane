@@ -48,10 +48,6 @@ enum BugReport {
     static let endpoint = (ReportPost.endpoint ?? URL(string: "https://reports.lexvane.app/v1/reports")!)
         .deletingLastPathComponent().appending(path: "bug-reports")
 
-    static var notice: String {
-        endpoint.scheme == "http" ? ReportPost.notice : "回報會送給 Lexvane 開發者。"
-    }
-
     static var receipt: String {
         ReportPost.endpoint == nil ? "已收到回報" : ReportPost.receipt
     }
@@ -200,6 +196,14 @@ struct BugReportView: View {
             && description.count <= BugReport.descriptionLimit
     }
 
+    private var privacySummary: String {
+        let data = screenshot == nil ? "說明、版本、機型與畫面類別" : "說明、版本、機型、畫面類別與截圖"
+        if BugReport.endpoint.scheme == "http" {
+            return "按「送出」才將\(data)送到本機測試服務。"
+        }
+        return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -208,7 +212,6 @@ struct BugReportView: View {
                         .lineLimit(3...8)
                         .focused($descriptionFocused)
                 } footer: {
-                    Text("請勿填寫姓名、學校或其他個資。")
                     if description.count > BugReport.descriptionLimit {
                         Text("說明過長，請刪減 \(description.count - BugReport.descriptionLimit) 字。")
                             .foregroundStyle(.red)
@@ -258,7 +261,7 @@ struct BugReportView: View {
                             .disabled(!ready || sending != nil)
                     }
                 } footer: {
-                    if result != .received { Text(BugReport.notice) }
+                    if result != .received { ReportPrivacyNotice(summary: privacySummary) }
                 }
             }
             .scrollDismissesKeyboard(.interactively)

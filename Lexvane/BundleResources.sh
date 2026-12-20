@@ -7,6 +7,7 @@ pack=.agent/vocabulary-release/LexvaneVocabulary.json
 rm -f "$destination"
 
 plutil -create xml1 "$info"
+plutil -insert ITSAppUsesNonExemptEncryption -bool NO "$info"
 if [ -n "${LexvanePrivacyPolicyURL:-}" ]; then
     plutil -insert LexvanePrivacyPolicyURL -string "$LexvanePrivacyPolicyURL" "$info"
 fi
@@ -19,8 +20,11 @@ if [ "$CONFIGURATION" = Debug ] || { [ ! -e "$pack" ] && [ ! -L "$pack" ]; }; th
         echo "error: Archive / Install 須使用非 Debug 設定及已核准的 ${pack}。" >&2
         exit 1
     fi
-    if [ "$CONFIGURATION" = Debug ] && [ -f "$pack" ]; then
-        cp "$pack" "$destination"
+    if [ "$CONFIGURATION" = Debug ]; then
+        cp "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_2"
+        if [ -f "$pack" ]; then
+            cp "$pack" "$destination"
+        fi
     fi
     exit 0
 fi
