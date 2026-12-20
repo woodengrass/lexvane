@@ -196,7 +196,7 @@ private struct ExamEditor: View {
                         }
                         do { try session.saveExam(exam); dismiss() } catch { failed = true }
                     }
-                    .disabled(exam.name.isEmpty || exam.items.isEmpty)
+                    .disabled(exam.name.isEmpty || exam.items.isEmpty || rows.contains(where: \.requiresSelection))
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     if editingScope {
@@ -268,7 +268,7 @@ private struct ExamEditor: View {
             }
         })) {
             if selectedID == nil {
-                Text("請選擇").tag(String?.none)
+                Text(row.requiresSelection ? "請選擇" : "未收錄").tag(String?.none)
             }
             ImportSenseChoices(words: row.choices)
         }
@@ -280,6 +280,7 @@ private struct ExamEditor: View {
         let known = rows.compactMap(\.item.wordID).filter { scope.entries[$0] != nil }
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
+        let missing = rows.count - known.count - rows.filter(\.requiresSelection).count
         return Section {
             ForEach(rows) { row in
                 Group {
@@ -300,7 +301,7 @@ private struct ExamEditor: View {
         } header: {
             Text("範圍 · \(rows.count) 項")
         } footer: {
-            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(rows.count - known.count)")
+            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(missing)")
         }
     }
 }

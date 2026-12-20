@@ -92,6 +92,10 @@ struct ExamScope {
         let item: ExamItem
         let choices: [StudyWord]
         var id: Source { source }
+        var requiresSelection: Bool {
+            if case .input = source { return item.wordID == nil && choices.count > 1 }
+            return false
+        }
     }
 
     private let candidates: [String: [StudyWord]]
@@ -142,7 +146,7 @@ struct ExamScope {
             let key = Catalog.key(term)
             guard byKey[key] == nil else { return nil }
             let choices = candidates[key] ?? []
-            let entry = choices.first(where: { $0.id == selections[key] }) ?? choices.first
+            let entry = choices.count == 1 ? choices.first : choices.first(where: { $0.id == selections[key] })
             let row = Row(source: .input(key), item: ExamItem(term: entry?.word ?? term, wordID: entry?.id),
                           choices: choices)
             byKey[key] = row
@@ -154,7 +158,7 @@ struct ExamScope {
             let key = Catalog.key(item.term)
             let choices = candidates[key] ?? []
             if item.wordID == nil {
-                if let exact = byKey[key], exact.item.wordID != nil { return exact }
+                if let exact = byKey[key], !exact.choices.isEmpty { return exact }
                 if choices.count == 1, let entry = choices.first, addedIDs.contains(entry.id) {
                     return Row(source: .saved(item), item: ExamItem(term: entry.word, wordID: entry.id), choices: choices)
                 }
