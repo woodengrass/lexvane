@@ -58,24 +58,35 @@ extension VocabularyBatch {
         }
 
         mutating func append(_ i: Int, replacing previous: Published?) throws -> String {
-            let source = packet.entries[i], article = draft.entries[i], decisions = review.entries[i].senses
+            let source = packet.entries[i], decisions = review.entries[i].senses
+            var article = draft.entries[i]
             let word = article.lemma
             guard !article.senses.isEmpty, decisions.count == article.senses.count,
                   Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
                 throw ContractFailure("missing_or_duplicate_senses:\(word)")
             }
             let id = previous?.entry.recordId ?? "lx:word:\(UUID().uuidString.lowercased())"
-            // Match within this entry by the same unique POS/gloss pair used
-            // above. A different meaning must never inherit a learner's history.
-            let matches = article.senses.map { definition in
-                previous?.senses.firstIndex {
-                    $0.payload.pos == definition.pos && $0.payload.coreMeaningZhHant == definition.meaning
+            var claimed = Set<String>()
+            let matches = try article.senses.indices.map { j -> Int? in
+                let definition = article.senses[j]
+                let invalid = ContractFailure("invalid_sense_identity:\(word)#\(j + 1)")
+                guard definition.senseId == decisions[j].senseId else { throw invalid }
+                guard let previous else {
+                    guard definition.senseId == nil else { throw invalid }
+                    return nil
                 }
+                guard let key = definition.senseId else { throw invalid }
+                if key == "new" { return nil }
+                guard let index = previous.senses.firstIndex(where: { $0.recordId == key }),
+                      previous.senses[index].payload.pos == definition.pos,
+                      claimed.insert(key).inserted else { throw invalid }
+                return index
             }
             let ids = matches.map { index in
                 index.flatMap { previous?.senses[$0].recordId } ?? "lx:sense:\(UUID().uuidString.lowercased())"
             }
-            if let previous { withdrawn += previous.entry.payload.senseIds.filter { !ids.contains($0) } }
+            for j in ids.indices { article.senses[j].senseId = ids[j] }
+            if let previous { withdrawn += previous.entry.payload.senseIds.filter { !claimed.contains($0) } }
             let lessons = ids.map { "lesson/" + $0.dropFirst("lx:sense:".count) }
             let entry = try seal(.entry, id, revision: (previous?.entry.revision ?? 0) + 1, [
                 "entry_kind": "word", "lemma": word, "sense_ids": ids, "status": "approved",

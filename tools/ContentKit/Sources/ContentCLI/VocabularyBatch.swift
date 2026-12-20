@@ -2,8 +2,8 @@ import ContentModel
 import Foundation
 import VocabularyFormat
 
-/// Coordinator only. Agent returns never supply identities, registry permissions,
-/// coverage mappings, or approved contract records.
+/// Only the coordinator issues identities. Revisions can refer to existing senses
+/// in the supplied article.
 enum VocabularyBatch {
     struct Lexeme: Codable {
         let lemma: String
@@ -38,9 +38,10 @@ enum VocabularyBatch {
     struct Article: Codable {
         let lemma: String
         let aliases: [String]
-        let senses: [Definition]
+        var senses: [Definition]
     }
     struct Definition: Codable {
+        var senseId: String?
         let pos: PartOfSpeech
         let meaning: String
         let priority: PriorityTier
@@ -54,6 +55,7 @@ enum VocabularyBatch {
             let senses: [Decision]
         }
         struct Decision: Codable {
+            let senseId: String?
             let verdict: ReviewVerdict
             let checks: [String: String]
         }

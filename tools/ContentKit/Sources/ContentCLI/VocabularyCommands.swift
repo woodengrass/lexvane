@@ -17,9 +17,10 @@ enum VocabularyCommands {
         --refresh updates only input.json for an unimported batch, including a revision
         whose published articles have not changed. Existing evidence is preserved.
         The writer must update input_hash and obtain a new review before import.
-        --revise includes current_article for each imported word. Submit complete replacements
-        in the usual draft format. Import preserves sense IDs for matching POS and meaning;
-        omitted senses are withdrawn. An intervening edit of the same entry invalidates the draft.
+        --revise includes current_article with sense_id for each sense. Both draft and review
+        must use that ID for the same sense and POS (including wording edits), or "new" for
+        new, changed, split or merged senses. Unclaimed IDs are withdrawn. An intervening
+        edit of the same entry invalidates the draft.
         Build and verify require distribution rights for included content. S01 is attribution only.
         Only build-private checks the local CEEC mapping and private_pack rights.
         Inputs under CONTENT_DIR:

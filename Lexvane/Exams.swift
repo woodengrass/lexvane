@@ -157,7 +157,7 @@ struct ExamScope {
         let saved = items.map { item in
             let key = Catalog.key(item.term)
             let choices = candidates[key] ?? []
-            if item.wordID == nil {
+            if item.wordID.flatMap({ entries[$0] }) == nil {
                 if let exact = byKey[key], !exact.choices.isEmpty { return exact }
                 if choices.count == 1, let entry = choices.first, addedIDs.contains(entry.id) {
                     return Row(source: .saved(item), item: ExamItem(term: entry.word, wordID: entry.id), choices: choices)

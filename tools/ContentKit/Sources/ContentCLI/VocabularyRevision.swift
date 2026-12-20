@@ -32,15 +32,19 @@ extension VocabularyBatch {
             var result = [String: Published]()
             for word in words {
                 guard let item = lookup[word], let id = mappings[item.originalId],
-                      let article = articles[word], let entry = entries[id], entry.payload.lemma == word,
+                      var article = articles[word], let entry = entries[id], entry.payload.lemma == word,
                       entry.payload.senseIds.count == article.senses.count else {
                     throw ContractFailure("missing_published_article:\(word)")
                 }
-                let ordered = try zip(entry.payload.senseIds, article.senses).map { key, definition in
+                let ordered = try entry.payload.senseIds.enumerated().map { index, key in
+                    let definition = article.senses[index]
                     guard let sense = senses[key], sense.payload.entryId == id,
+                          definition.senseId == nil || definition.senseId == key,
                           sense.payload.pos == definition.pos, sense.payload.coreMeaningZhHant == definition.meaning else {
                         throw ContractFailure("published_sense_mismatch:\(key)")
                     }
+                    // Older dictionary rows stored the ID only in the approved records.
+                    article.senses[index].senseId = key
                     return sense
                 }
                 result[word] = Published(article: article, entry: entry, senses: ordered)
