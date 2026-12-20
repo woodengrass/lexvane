@@ -137,6 +137,8 @@ public enum ProvenanceRepair {
                 senseOut.append(bytes + Data([10]))
             }
             guard senses.count == 2 else { throw ContractFailure("missing_targeted_senses") }
+            // The archive collision check below requires byte-identical originals.
+            lazy var provenanceHash = CKHash.sha256Hex(of: provenanceOriginal)
             for line in provenanceLines {
                 let bytes = Data(line.utf8)
                 guard case .provenance(let provenance) = try ContractJSON.decode(bytes) else { throw ContractFailure("expected_provenance") }
@@ -178,8 +180,7 @@ public enum ProvenanceRepair {
                     payload["subject_revision"] = sense.revision; payload["subject_content_sha256"] = sense.contentSha256
                     payload["review_refs"] = []
                 }
-                let archived = (try? Data(contentsOf: root.appendingPathComponent(provenanceHistory))) ?? provenanceOriginal
-                payload["migration_evidence"] = ["history_ref": provenanceHistory, "history_sha256": CKHash.sha256Hex(of: archived),
+                payload["migration_evidence"] = ["history_ref": provenanceHistory, "history_sha256": provenanceHash,
                     "reason": rebind ? "Remove quarantined writing usage dependency; preserve original work refs and retain pending current review. Maintenance only, not author/reviewer execution."
                         : "Separate external sources from internal work and preserve unverified original identifiers. No external verification, rights grant or new author/reviewer execution claimed."]
                 raw["schema"] = "lexvane.provenance.v2"; raw["revision"] = provenance.revision + 1; raw["payload"] = payload

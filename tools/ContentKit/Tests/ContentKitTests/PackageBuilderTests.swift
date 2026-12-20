@@ -74,6 +74,11 @@ final class PackageBuilderTests: XCTestCase {
             try PackageBuilder.assemble(snapshot, mode: "private-preview", out: a)
             try PackageBuilder.assemble(snapshot, mode: "private-preview", out: b)
             try PackageBuilder.compare(a, b)
+            let other = root.appendingPathComponent("other")
+            try PackageBuilder.assemble(fixture(root, attribution: "Another author"), mode: "private-preview", out: other)
+            XCTAssertThrowsError(try PackageBuilder.compare(a, other)) {
+                XCTAssertEqual($0 as? PackageFailure, PackageFailure(reason: "different_bytes:attribution.json"))
+            }
             try Data("corrupt".utf8).write(to: b.appendingPathComponent("index.json"))
             XCTAssertThrowsError(try PackageBuilder.verify(b))
             XCTAssertThrowsError(try PackageBuilder.compare(a, b))

@@ -56,15 +56,30 @@ public struct QuestionEligibilityDecision: Codable {
     public var eligible: Bool { state == .eligible }
 }
 
-public enum QuestionEligibility {
+public struct QuestionEligibility {
+    private let version: String
+    private let reviewsBySubject: [String: [Review]]
+    private let assessmentsByQuestion: [String: [QuestionQualityAssessment]]
+
+    package init(policy: QuestionEligibilityPolicy, reviews: [Review]) {
+        version = policy.version
+        reviewsBySubject = Dictionary(grouping: reviews.filter { $0.payload.subjectKind == .question },
+                                      by: \.payload.subjectId)
+        assessmentsByQuestion = Dictionary(grouping: policy.assessments, by: \.questionId)
+    }
+
     public static func evaluate(_ question: Question, policy: QuestionEligibilityPolicy,
                                 reviews: [Review]) -> QuestionEligibilityDecision {
+        QuestionEligibility(policy: policy, reviews: reviews).evaluate(question)
+    }
+
+    package func evaluate(_ question: Question) -> QuestionEligibilityDecision {
         let p = question.payload
         var work: [String] = [], author = false, review = false, rejected = false
         func reject(_ reason: String, authorWork: Bool = false) {
             work.append(reason); rejected = true; author = author || authorWork
         }
-        if policy.version != "question-eligibility-v3" { reject("unsupported_policy") }
+        if version != "question-eligibility-v3" { reject("unsupported_policy") }
         if p.testedAbility == .writing { reject("writing_not_supported") }
         if p.status == .quarantined { reject("quarantined") }
         if (try? question.revisionHash()) != question.contentSha256 { reject("invalid_content_binding") }
@@ -95,7 +110,7 @@ public enum QuestionEligibility {
             reject("answer_feedback_required", authorWork: true)
         }
 
-        let subjectReviews = reviews.filter { $0.payload.subjectKind == .question && $0.payload.subjectId == question.recordId }
+        let subjectReviews = reviewsBySubject[question.recordId] ?? []
         let currentReviews = subjectReviews.filter {
             $0.payload.subjectRevision == question.revision && $0.payload.subjectContentSha256 == question.contentSha256
         }
@@ -123,7 +138,7 @@ public enum QuestionEligibility {
         }) {
             reject("current_review_checklist_incomplete"); review = true
         }
-        let all = policy.assessments.filter { $0.questionId == question.recordId }
+        let all = assessmentsByQuestion[question.recordId] ?? []
         let current = all.filter { $0.matches(question) }
         if current.isEmpty {
             work.append(all.isEmpty ? "independent_semantic_assessment_missing" : "independent_semantic_assessment_stale")

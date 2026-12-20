@@ -148,9 +148,12 @@ private struct BackupReplay {
         case .todayBudget(let minutes, _, let count):
             if let minutes { try require((1...1440).contains(minutes)) }
             try checkTarget(count)
-        case .planned(_, let order, let count, _, _, _, _):
+        case .planned(_, let order, let count, _, _, _, _, let runs):
             try checkTarget(count)
             if let order { try require(order.allSatisfy(enrolled)) }
+            for run in runs ?? [] {
+                try require(session.enrollmentIDs[run.start..<(run.start + run.count)].allSatisfy(enrolled))
+            }
         case .activity(_, let seconds, _):
             try require((0...86400).contains(seconds))
         case .shown(let item):
@@ -202,27 +205,39 @@ struct StudyStore: Sendable {
         FileManager.default.fileExists(atPath: current.path) ? current.appending(path: "practice.sqlite") : legacy
     }
 
-    func open() throws -> StudySession {
+    func open(history: StudySession.AnswerHistory = .full) throws -> StudySession {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try cleanup()
         let url = database
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         }
-        return try StudySession(catalog: catalog, url: url, policy: policy)
+        return try StudySession(catalog: catalog, url: url, policy: policy, history: history)
     }
 
     func export() throws -> Data {
         var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
-            let rows = "SELECT data FROM events WHERE expires IS NULL OR expires > unixepoch() ORDER BY id"
+            let rows = """
+                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.id = 1 AND p.event = e.id
+                WHERE e.expires IS NULL OR e.expires > unixepoch() ORDER BY e.id
+                """
             try withStatement(db, sql: rows) { statement in
                 while true {
                     let code = sqlite3_step(statement)
                     if code == SQLITE_DONE { break }
                     try check(code, expected: SQLITE_ROW, database: db)
                     guard let bytes = sqlite3_column_blob(statement, 0) else { throw BackupFailure.damaged }
-                    backup.events.append(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0))))
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                    if let ranking = sqlite3_column_blob(statement, 1) {
+                        let order = Data(bytes: ranking, count: Int(sqlite3_column_bytes(statement, 1)))
+                        let event = try JSONDecoder().decode(StudyEvent.self, from: data)
+                        let encoder = JSONEncoder()
+                        encoder.outputFormatting = [.sortedKeys]
+                        backup.events.append(try encoder.encode(event.includingOrder(order)))
+                    } else {
+                        backup.events.append(data)
+                    }
                 }
             }
             let repeats = """

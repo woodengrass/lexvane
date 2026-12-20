@@ -74,7 +74,7 @@ final class SessionTests: XCTestCase {
         let order = Array(words.prefix(count))
         try study.add(Array(order.prefix(2) + order.dropFirst(4)))
         try study.add(Array(order[2...3]))
-        try study.record(.planned(day: study.plan.day(containing: now), order: order.map(\.id)))
+        try study.record(.planned(day: study.plan.savedDay(containing: now), order: order.map(\.id)))
         let card = try show(study)
         try study.reveal(true, for: card.id)
         try study.rate(false, for: card.id)
@@ -298,6 +298,46 @@ final class SessionTests: XCTestCase {
         let reopened = try session(catalog: catalog)
         XCTAssertEqual(reopened.todayCompleted, 2)
         XCTAssertEqual(reopened.answers.map(\.correct), [true])
+    }
+
+    func testWithdrawnOpenCardExpiresWithoutScoringOrSkippingTheNextWord() throws {
+        let original = try session()
+        try original.add(words)
+        let withdrawn = try show(original)
+        now.addTimeInterval(86400)
+        let catalog = Catalog(words: Array(words.dropFirst()), version: "updated")
+        func reopen() throws -> StudySession {
+            try StudySession(catalog: catalog, url: url, calendar: original.plan.calendar,
+                             history: .recent, now: { self.now })
+        }
+        let updated = try reopen()
+        try updated.prepareNext()
+        XCTAssertNil(updated.presentation)
+        XCTAssertEqual(updated.current, words[1])
+        let resumed = try reopen()
+        try resumed.prepareNext()
+        XCTAssertEqual(resumed.step, 1)
+        XCTAssertEqual(resumed.todayCompleted, 0)
+        XCTAssertEqual(resumed.queue, catalog.words)
+        XCTAssertFalse(resumed.enrolled.contains(withdrawn.exercise.entry.id))
+    }
+
+    func testRejectingCheckpointWritesStillAllowsPracticeAndDurableAnswers() throws {
+        let original = try session()
+        try original.add(words)
+        let card = try show(original)
+        try SQLiteFile(fileURL: url, schema: "").withDatabase { db in
+            try check(sqlite3_exec(db, """
+                CREATE TRIGGER reject_cache BEFORE INSERT ON study_checkpoint
+                BEGIN SELECT RAISE(ABORT, 'checkpoint unavailable'); END;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        let resumed = try StudySession(catalog: original.catalog, url: url, calendar: original.plan.calendar,
+                                       history: .recent, now: { self.now })
+        XCTAssertEqual(resumed.presentation?.id, card.id)
+        try resumed.reveal(true, for: card.id)
+        try resumed.rate(true, for: card.id)
+        XCTAssertEqual(try session().todayCompleted, 1)
     }
 
     func testChangingAnAlreadyPlannedBudgetUsesTheNewLoadForUnstartedReviews() throws {
@@ -634,6 +674,39 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try self.session().todayExtraCompleted, 1)
     }
 
+    func testFinishedMinuteSurvivesTravelUntilFourInTheNewTimeZone() throws {
+        now = try Date("2026-12-18T12:00:00+08:00", strategy: .iso8601)
+        func open(_ zone: String) throws -> StudySession {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+            return try StudySession(catalog: Catalog(words: words, version: "test"), url: url,
+                                    calendar: calendar, now: { self.now })
+        }
+        let taipei = try open("Asia/Taipei")
+        try taipei.add(words)
+        try taipei.setTodayMinutes(1)
+        try taipei.startActivity()
+        let card = try show(taipei)
+        now.addTimeInterval(60)
+        try taipei.reveal(true, for: card.id)
+        try taipei.rate(true, for: card.id)
+        try taipei.stopActivity()
+        XCTAssertTrue(taipei.todayFinished)
+
+        let tokyo = try open("Asia/Tokyo")
+        try tokyo.prepareNext()
+        XCTAssertEqual(tokyo.todayMinutes, 1)
+        XCTAssertEqual(tokyo.todayTarget, taipei.todayTarget)
+        XCTAssertEqual(tokyo.todayCompleted, 1)
+        XCTAssertEqual(tokyo.spentSeconds, 60)
+        XCTAssertTrue(tokyo.todayFinished)
+        now = try Date("2026-12-19T04:00:00+09:00", strategy: .iso8601)
+        try tokyo.prepareNext()
+        XCTAssertNil(tokyo.todayMinutes)
+        XCTAssertEqual(tokyo.todayCompleted, 0)
+        XCTAssertFalse(tokyo.todayFinished)
+    }
+
     func testTodayOverrideResetsAtFourWithoutReplacingOrGradingTheOpenQuestion() throws {
         now = try Date("2027-01-15T03:59:56Z", strategy: .iso8601)
         let original = try session()
@@ -834,7 +907,7 @@ final class SessionTests: XCTestCase {
             let exercise = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
                                     options: Array(words.prefix(4)))
             let shown = Presentation(id: UUID(), exercise: exercise, version: "test", date: now,
-                                     delaySeconds: 0, day: study.plan.day(containing: now))
+                                     delaySeconds: 0, day: study.plan.savedDay(containing: now))
             try study.record(.shown(shown))
             try study.answer(correct ? word.id : words[3].id, for: shown.id)
             return shown

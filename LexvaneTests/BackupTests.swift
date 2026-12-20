@@ -56,7 +56,7 @@ final class BackupTests: XCTestCase {
             // Put suspension and the new open question in a later SQLite replay batch.
             try reopened.file.withDatabase { db in
                 for _ in 0..<1024 {
-                    try StudySession.insert(.activity(day: .distantPast, seconds: 1), into: db)
+                    try StudySession.insert(.activity(day: StudyDay(start: .distantPast, offset: nil), seconds: 1), into: db)
                 }
             }
             try reopened.present(next)
@@ -114,7 +114,7 @@ final class BackupTests: XCTestCase {
         try result.undoAddition()
         XCTAssertTrue(try target.open().enrolled.isEmpty)
         var invalid = backup
-        invalid.events.append(try JSONEncoder().encode(StudyEvent.planned(day: Date(), order: [removed.id])))
+        invalid.events.append(try JSONEncoder().encode(StudyEvent.planned(day: result.plan.savedDay(containing: Date()), order: [removed.id])))
         XCTAssertThrowsError(try target.prepare(invalid)) { XCTAssertEqual($0 as? BackupFailure, .replay) }
     }
 
@@ -146,14 +146,14 @@ final class BackupTests: XCTestCase {
             let exercise = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
                                     options: Array(words.prefix(4)))
             let item = Presentation(id: UUID(), exercise: exercise, version: study.catalog.version, date: date,
-                                    delaySeconds: 0, day: study.plan.day(containing: date), spacedAtPresentation: true)
+                                    delaySeconds: 0, day: study.plan.savedDay(containing: date), spacedAtPresentation: true)
             try study.record(.shown(item))
             return item.id
         }
         let past = now.addingTimeInterval(-3 * 86400)
         try study.open(word, at: past.addingTimeInterval(-90000))
         let first = try show(at: past)
-        let evidence = ReviewEvidence(version: 2, day: study.plan.day(containing: past), presentedAt: past,
+        let evidence = ReviewEvidence(version: 2, day: study.plan.savedDay(containing: past), presentedAt: past,
                                       scopeCount: 4, eligible: true, lastExposure: past.addingTimeInterval(-90000),
                                       daysLeft: nil, budget: 660, spacedAtPresentation: true)
         try study.record(.recognized(first, optionID: word.id, choice: "原始答案", past, evidence: evidence))
@@ -161,7 +161,7 @@ final class BackupTests: XCTestCase {
         let due = try XCTUnwrap(study.memory.status(word.id, direction: .englishToChinese, at: now).due)
         try study.open(other, at: past)
         try study.record(.insight(.dismissLookup(other.id, past)))
-        try study.record(.planned(day: study.plan.day(containing: now), order: words.map(\.id),
+        try study.record(.planned(day: study.plan.savedDay(containing: now), order: words.map(\.id),
                                   reasons: [other.id: "查詢後診斷"]))
         let current = try show(at: now)
         try study.open(word)

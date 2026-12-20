@@ -161,9 +161,12 @@ struct LearningSimulation {
         (interrupted ? 0.72 : 1.2) * (hard(i) ? 0.45 : 1) * (0.75 + draw(0, i, 1) / 2)
     }
 
-    func run() -> Pair {
+    func run(history: (inout MemoryModel, Date) -> Void = { _, _ in }) -> Pair {
         var fixed = Student(count: catalog.words.count, fixed: true)
         var personalized = Student(count: catalog.words.count, fixed: false)
+        let start = Self.midnight(0).addingTimeInterval(18 * 3600)
+        history(&fixed.memory, start)
+        history(&personalized.memory, start)
         var result = Pair()
         for day in 0..<days {
             let beforeFixed = fixed, beforePersonalized = personalized

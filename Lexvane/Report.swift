@@ -134,12 +134,22 @@ struct ReportPost {
         return .received
     }
 
-    func send() async -> ReportResult {
+    func send(transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
         guard let url = Self.endpoint else { return .failed }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
+        do {
+            let (data, response) = try await transport(request)
+            guard let http = response as? HTTPURLResponse else { return .failed }
+            return result(status: http.statusCode, data: data)
+        } catch {
+            return ReportResult(error: error)
+        }
+    }
+
+    private static func transmit(_ request: URLRequest) async throws -> (Data, URLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForResource = 20
@@ -147,13 +157,7 @@ struct ReportPost {
         configuration.urlCredentialStorage = nil
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        do {
-            let (data, response) = try await session.data(for: request, delegate: NoRedirect())
-            guard let http = response as? HTTPURLResponse else { return .failed }
-            return result(status: http.statusCode, data: data)
-        } catch {
-            return ReportResult(error: error)
-        }
+        return try await session.data(for: request, delegate: NoRedirect())
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {

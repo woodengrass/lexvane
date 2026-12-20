@@ -1,9 +1,9 @@
 import Foundation
 import XCTest
 @testable import ContentModel
+@testable import ContentCLI
 
 /// Deterministic offline pilot search index (M1 Task 17).
-/// Red-first: references SearchIndex before it exists.
 final class SearchIndexTests: XCTestCase {
     private func entryDict(recordId: String, kind: String = "word", lemma: String,
                            aliases: [String] = [], variants: [String] = [],
@@ -60,6 +60,26 @@ final class SearchIndexTests: XCTestCase {
     private func seal(_ dict: [String: Any]) throws -> ContractRecord {
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
         return try ContractJSON.seal(data)
+    }
+
+    func testDuplicateOlderRevisionRejectedEvenAfterNewerRevision() throws {
+        let id = "lx:word:00000000-0000-0000-0000-000000000001"
+        var raw = entryDict(recordId: id, lemma: "lie")
+        let old = try seal(raw)
+        raw["revision"] = 2
+        let newer = try seal(raw)
+        let records = [old, newer, old]
+        XCTAssertThrowsError(try SearchIndex.build(records: records)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "duplicate_record:\(id)")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try CKPaths.ensureDirectory(at: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try records.map { try ContractJSON.line($0) }.reduce(Data(), +)
+            .write(to: root.appendingPathComponent("entries.jsonl"))
+        XCTAssertThrowsError(try IndexBuild.loadRecords(at: root)) {
+            XCTAssertEqual(($0 as? IndexFailure)?.reason, "duplicate_record:\(id)")
+        }
     }
 
     func testAmbiguousAliasReturnsCandidates() throws {
@@ -172,16 +192,16 @@ final class SearchIndexTests: XCTestCase {
 
     func testQueryInternalWhitespaceCollapses() throws {
         let pie = try seal(entryDict(recordId: "lx:word:00000000-0000-0000-0000-000000000052",
-                                     lemma: "apple pie"))
+                                     lemma: "apple  pie", aliases: ["fruit  pie"]))
         let fused = try seal(entryDict(recordId: "lx:word:00000000-0000-0000-0000-000000000053",
                                        lemma: "applepie"))
         let index = try SearchIndex.build(records: [pie, fused])
         let pieId = "lx:word:00000000-0000-0000-0000-000000000052"
         let fusedId = "lx:word:00000000-0000-0000-0000-000000000053"
         XCTAssertEqual(SearchIndex.resolve(query: "apple pie", index: index).entryIds, [pieId])
+        XCTAssertEqual(SearchIndex.resolve(query: "fruit pie", index: index).entryIds, [pieId])
         // Repeated spaces, tabs, newlines, NBSP, and ideographic space collapse to one ASCII space.
-        for query in ["apple  pie", "apple\tpie", "apple\npie", "apple\r\npie",
-                      "apple\u{00A0}pie", "apple\u{3000}pie", "  apple   pie  "] {
+        for query in ["apple  pie", "  apple\t\r\npie  ", "apple\u{00A0}pie"] {
             let got = SearchIndex.resolve(query: query, index: index)
             XCTAssertEqual(got.entryIds, [pieId], "query \(query.debugDescription) must match apple pie")
             XCTAssertEqual(got.matchKind, .exact)
@@ -191,8 +211,6 @@ final class SearchIndexTests: XCTestCase {
         XCTAssertEqual(SearchIndex.resolve(query: "ａｐｐｌｅ\u{3000}ｐｉｅ", index: index).entryIds, [pieId])
         // Phrase is never fused: no-space query stays on the fused term only.
         XCTAssertEqual(SearchIndex.resolve(query: "applepie", index: index).entryIds, [fusedId])
-        XCTAssertNotEqual(SearchIndex.resolve(query: "apple pie", index: index).entryIds,
-                          SearchIndex.resolve(query: "applepie", index: index).entryIds)
     }
 
     func testQueryWhitespaceCleaningPreservesHyphens() throws {

@@ -18,20 +18,16 @@ enum QualityInventory {
     }
 
     static func loadRecords(at roots: [URL]) throws -> [ContractRecord] {
-        var current: [String: ContractRecord] = [:]
+        var overlay = RecordOverlay(allowIdenticalCopies: true)
         for file in try files(at: roots) {
             for line in try CKJSONL.readLines(at: file) {
                 let record = try ContractJSON.decode(Data(line.utf8))
-                let key = "\(record.document.kind.rawValue)|\(record.recordId)"
-                if let old = current[key] {
-                    if old.document.revision == record.document.revision {
-                        guard old.contentSha256 == record.contentSha256 else {
-                            throw QualityFailure(reason: "conflicting_current_revision:\(key)")
-                        }
-                    } else if record.document.revision > old.document.revision { current[key] = record }
-                } else { current[key] = record }
+                guard overlay.insert(record) else {
+                    throw QualityFailure(reason: "conflicting_current_revision:\(record.document.kind.rawValue)|\(record.recordId)")
+                }
             }
         }
+        let current = overlay.latest
         guard !current.isEmpty else { throw QualityFailure(reason: "empty_dataset") }
         return current.keys.sorted().compactMap { current[$0] }
     }
@@ -129,7 +125,8 @@ public enum QuestionQualityAuditCommands {
             }.sorted { $0.recordId < $1.recordId }
             guard !questions.isEmpty else { throw QualityFailure(reason: "empty_question_bank") }
             let reviews = try QualityInventory.loadReviews(at: reviewRoots)
-            let items = questions.map { QuestionEligibility.evaluate($0, policy: policy, reviews: reviews) }
+            let eligibility = QuestionEligibility(policy: policy, reviews: reviews)
+            let items = questions.map(eligibility.evaluate)
             var manifest: [QualityInputFile] = []
             for (role, inputs) in [("dataset", datasets), ("reviews", reviewRoots)] {
                 for (index, root) in inputs.enumerated() {

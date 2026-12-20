@@ -1,0 +1,28 @@
+{
+  "entry": {
+    "version": "demo-2", "kind": "entry", "entryID": "demo-01", "issue": "詞義或詞性"
+  },
+  "missing": {
+    "version": "v1", "kind": "missing", "term": "don't look-back", "issue": "未收錄", "note": "請核對"
+  },
+  "choiceQuestion": {
+    "version": "demo-2", "kind": "question", "mode": "choice", "direction": "englishToChinese",
+    "entryID": "demo-01", "optionIDs": ["demo-02", "demo-01"], "issue": "選項或正解"
+  },
+  "choicePrompt": {
+    "version": "demo-2", "kind": "prompt", "mode": "choice", "direction": "englishToChinese",
+    "prompt": "abandon", "issue": "題意不清"
+  },
+  "delayedQuestion": {
+    "version": "demo-2", "kind": "question", "mode": "delayed", "direction": "chineseToEnglish",
+    "entryID": "demo-01", "optionIDs": ["demo-02", "demo-01"], "issue": "選項或正解"
+  },
+  "delayedPrompt": {
+    "version": "demo-2", "kind": "prompt", "mode": "delayed", "direction": "chineseToEnglish",
+    "prompt": "放棄；棄置", "issue": "題意不清"
+  },
+  "card": {
+    "version": "demo-2", "kind": "prompt", "mode": "card", "direction": "chineseToEnglish",
+    "prompt": "放棄；棄置", "issue": "例句或翻譯"
+  }
+}

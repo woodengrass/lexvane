@@ -230,8 +230,8 @@ final class PersonalizationTests: XCTestCase {
             var planner = LearningPlanner()
             planner.fixedTarget = fixed
             planner.candidateTarget = !fixed
-            return planner.order(words: words, memory: memory, exams: [exam], diagnostics: [],
-                                 seen: seen, at: day, budget: 320, costs: costs)
+            return planner.decisions(words: words, memory: memory, exams: [exam], diagnostics: [],
+                                     seen: seen, at: day, budget: 320, costs: costs).map(\.id)
         }
         let fixed = order(true), candidate = order(false)
         if identical {

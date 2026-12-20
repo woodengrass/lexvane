@@ -170,13 +170,12 @@ struct ExamForecast: Sendable {
                         pending.merge(deferred) { existing, _ in existing }
                         deferred.removeAll()
                         retries.removeAll()
-                        var costs: [String: Double] = [:]
-                        for (position, word) in words.enumerated() {
-                            try Task.checkCancellation()
-                            costs[word.id] = question(word, step: index + position).seconds
+                        try Task.checkCancellation()
+                        let costs = PlanningCosts(words: words, minimum: durations.minimumSeconds) { position, word in
+                            question(word, step: index + position).seconds
                         }
                         let decisions = planner.decisions(words: words, memory: model, exams: exams, diagnostics: diagnostic,
-                                                          seen: last.mapValues { index - $0 }, at: date, budget: budget, costs: costs)
+                                                          seen: last.mapValues { index - $0 }, at: date, budget: budget, estimates: costs)
                         load = decisions.first?.load
                         let skip = number == 0 && !continuing ? queue.submittedOrExtra : nil
                         let scheduled = plan.scheduledOrder(words: words, decisions: decisions, pending: Set(pending.keys),
@@ -247,7 +246,7 @@ struct ExamForecast: Sendable {
                             let daysLeft = deadlines[id]?.first(where: { $0 > presentedAt }).map {
                                 Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
                             }
-                            let eligible = shown == nil || (shown?.day == day && shown?.version == catalog.version
+                            let eligible = shown == nil || (shown?.day.map(plan.localStart) == day && shown?.version == catalog.version
                                 && date >= presentedAt && shown?.reviewGap != .revealed)
                             model.review(id, direction: activity.direction, correct: draw < probability,
                                          at: date, day: day, eligible: eligible, daysLeft: daysLeft,

@@ -40,6 +40,36 @@ final class SimulationTests: XCTestCase {
         }
     }
 
+    func testValidatedFitChangesPracticeAtEqualActualTime() throws {
+        let scenario = LearningSimulation(seed: 123, days: 1, count: 8, minutes: 2)
+        let pair = scenario.run { memory, start in
+            // Independent cohorts with poor next-day recall, including the validation period.
+            for cohort in 0..<6 {
+                for attempt in 0...1 {
+                    let at = start.addingTimeInterval(Double(2 * cohort + attempt - 22) * 86400)
+                    for item in 0..<16 {
+                        memory.review("\(cohort):\(item)", direction: .englishToChinese,
+                                      correct: attempt == 0, at: at, day: at, eligible: true)
+                    }
+                }
+            }
+            // At 7½ days the fitted model puts this direction below 80% recall.
+            memory.expose("1", at: start.addingTimeInterval(-9 * 86400))
+            let forward = start.addingTimeInterval(-7.5 * 86400)
+            let reverse = start.addingTimeInterval(-6.5 * 86400)
+            memory.review("1", direction: .englishToChinese, correct: true, at: forward, day: forward, eligible: true)
+            memory.review("1", direction: .chineseToEnglish, correct: true, at: reverse, day: reverse, eligible: true)
+        }
+        let fixed = try XCTUnwrap(pair.fixed.days.first)
+        let fitted = try XCTUnwrap(pair.personalized.days.first)
+        XCTAssertFalse(fixed.fit)
+        XCTAssertTrue(fitted.fit)
+        XCTAssertEqual(fitted.delayed, fixed.delayed + 1)
+        XCTAssertNotEqual(fitted.naturalSeconds, fixed.naturalSeconds)
+        XCTAssertEqual(fitted.seconds, fixed.seconds)
+        XCTAssertEqual(fitted.seconds, min(fitted.naturalSeconds, fixed.naturalSeconds))
+    }
+
     func testMixedPracticeProducesFreshEvidenceForHardWordsAndBothDirections() throws {
         let pair = LearningSimulation(seed: 734, days: 21, count: 64, minutes: 3).run()
         for arm in [pair.fixed, pair.personalized] {

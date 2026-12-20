@@ -4,8 +4,9 @@ import test from "node:test";
 import { Miniflare } from "miniflare";
 import config from "./cloudflare.config.ts";
 
-const entry = { id: crypto.randomUUID().toUpperCase(), version: "demo-2", kind: "entry", entryID: "lx:word:a", issue: "詞義或詞性" };
-const question = { ...entry, kind: "question", issue: "選項或正解", mode: "choice", direction: "englishToChinese", optionIDs: ["b", entry.entryID] };
+const reports = JSON.parse(readFileSync(new URL("./valid-reports.json", import.meta.url)));
+const entry = { ...reports.entry, id: crypto.randomUUID().toUpperCase() };
+const question = { ...reports.choiceQuestion, id: entry.id };
 
 const beta = "/beta/v1/reports";
 
@@ -25,7 +26,7 @@ async function runtime(t, omit) {
       method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
       body: JSON.stringify(report), ...options,
     });
-    assert.equal(response.status, status);
+    assert.equal(response.status, status, `${report.mode ?? ""} ${report.kind ?? path}: ${response.status} !== ${status}`);
     if (response.ok) assert.deepEqual(await response.json(), { id: report.id });
     else assert.equal(await response.text(), "");
   };
@@ -52,8 +53,8 @@ test("only JSON POST without query, bounded even without Content-Length", async 
 test("accept preview fields only, count graphemes and match issues to mode", async t => {
   const { send, init } = await runtime(t);
   await init();
-  const missing = { id: crypto.randomUUID(), version: "v1", kind: "missing", term: "don't look-back", issue: "未收錄" };
-  const prompt = { ...missing, kind: "prompt", term: undefined, prompt: "字".repeat(512), mode: "card", direction: "chineseToEnglish", issue: "例句或翻譯" };
+  const missing = { ...reports.missing, id: crypto.randomUUID() };
+  const prompt = { ...reports.card, id: crypto.randomUUID(), prompt: "字".repeat(512) };
   const note = "👩‍🏫".repeat(300);
   for (const invalid of [
     { ...entry, note: note + "a" }, { ...entry, note: null }, { ...entry, version: 1 },
@@ -63,12 +64,12 @@ test("accept preview fields only, count graphemes and match issues to mode", asy
     { ...question, optionIDs: [entry.entryID, entry.entryID] }, { ...question, mode: "card" },
     { ...prompt, mode: "choice" }, { ...prompt, prompt: prompt.prompt + "a" },
   ]) await send(invalid, 400);
-  await send({ ...entry, note }, 201);
-  await send(missing, 201);
-  await send({ ...prompt, id: crypto.randomUUID() }, 201);
+  for (const report of Object.values(reports)) await send({ ...report, id: crypto.randomUUID() }, 201);
+  await send({ ...entry, entryID: "lx:word:a", note }, 201);
+  await send(prompt, 201);
 });
 
-test("retry keeps original options and status, counts distinct reports, expires only old rows", async t => {
+test("retry keeps original options and status, counts distinct reports, expires both databases at 90 days", async t => {
   const { mf, db, send, init } = await runtime(t);
   await init();
   const betaDB = await mf.getD1Database("BETA_DB");
@@ -81,14 +82,21 @@ test("retry keeps original options and status, counts distinct reports, expires 
   await db.prepare("UPDATE reports SET status='resolved', received_at=unixepoch()-90*86400").run();
   await send(Object.fromEntries(Object.entries(question).reverse()), 200);
   await send({ ...question, optionIDs: [...question.optionIDs].reverse() }, 409);
-  await send({ ...question, id: crypto.randomUUID(), note: "check" }, 201);
+  const pending = { ...question, id: crypto.randomUUID(), note: "check" };
+  await send(pending, 201);
   assert.deepEqual((await db.prepare("SELECT total FROM report_counts").all()).results, [{ total: 2 }]);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM reports").first("n"), 2);
   const saved = await db.prepare("SELECT payload FROM reports WHERE status='resolved'").first("payload");
   assert.deepEqual(JSON.parse(saved).optionIDs, question.optionIDs);
+  for (const [target, report] of [[db, pending], [betaDB, recent]]) {
+    await target.prepare("UPDATE reports SET received_at=unixepoch()-89*86400 WHERE id=?").bind(report.id).run();
+  }
   await (await mf.getWorker()).scheduled();
-  assert.deepEqual((await db.prepare("SELECT status FROM reports").all()).results, [{ status: "pending" }]);
-  assert.deepEqual((await betaDB.prepare("SELECT id FROM reports").all()).results, [{ id: recent.id }]);
+  const remaining = async target => (await target.prepare("SELECT id, status FROM reports").all()).results;
+  assert.deepEqual({ DB: await remaining(db), BETA_DB: await remaining(betaDB) }, {
+    DB: [{ id: pending.id, status: "pending" }],
+    BETA_DB: [{ id: recent.id, status: "pending" }],
+  });
 });
 
 test("no receipt on missing table, limiter stops request 31 before storage", async t => {

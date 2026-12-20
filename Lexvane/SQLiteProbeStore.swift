@@ -53,7 +53,7 @@ struct SQLiteFile {
     let schema: String
     var retired = false
 
-    func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    private func withConnection<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         guard !retired else { throw CocoaError(.fileNoSuchFile) }
         var handle: OpaquePointer?
         var flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE
@@ -66,10 +66,23 @@ struct SQLiteFile {
         }
         defer { sqlite3_close(database) }
         try check(result, expected: SQLITE_OK, database: database)
+        return try body(database)
+    }
 
-        // Schema and version changes commit together. Failure preserves the old file.
-        try execute(database, sql: "BEGIN IMMEDIATE")
-        do {
+    func read<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        try withConnection { database in
+            // A deferred transaction keeps a consistent snapshot without reserving the writer.
+            try execute(database, sql: "BEGIN")
+            let value = try body(database)
+            try execute(database, sql: "COMMIT")
+            return value
+        }
+    }
+
+    func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        try withConnection { database in
+            // Closing the connection rolls back a failed migration or write.
+            try execute(database, sql: "BEGIN IMMEDIATE")
             let version = try withStatement(database, sql: "PRAGMA user_version") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_ROW, database: database)
                 return sqlite3_column_int64(statement, 0)
@@ -86,10 +99,6 @@ struct SQLiteFile {
             let value = try body(database)
             try execute(database, sql: "COMMIT")
             return value
-        } catch {
-            // Preserve the original failure; closing also rolls back an open transaction.
-            sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
-            throw error
         }
     }
 

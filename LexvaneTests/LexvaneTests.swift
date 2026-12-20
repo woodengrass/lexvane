@@ -45,7 +45,7 @@ final class StudyTests: XCTestCase {
         XCTAssertNil(reopened.current)
         try reopened.add([words[0]])
         try reopened.add(words)
-        try reopened.record(.planned(day: reopened.plan.day(containing: reopened.now()),
+        try reopened.record(.planned(day: reopened.plan.savedDay(containing: reopened.now()),
                                      order: words.reversed().map(\.id), target: 10))
         let first = try XCTUnwrap(reopened.current)
         try reopened.present(first)
@@ -309,7 +309,8 @@ final class StudyTests: XCTestCase {
         try resumed.prepareNext()
         XCTAssertEqual(resumed.todayCompleted, 1)
         XCTAssertEqual(resumed.presentation?.id, choice.id)
-        try resumed.next(choice.id)
+        XCTAssertNil(resumed.correctionTapID(studying: false))
+        try resumed.next(XCTUnwrap(resumed.correctionTapID(studying: true)))
         XCTAssertEqual(resumed.todayCompleted, 2)
         XCTAssertNil(resumed.current)
         try resumed.restart()
@@ -328,6 +329,7 @@ final class StudyTests: XCTestCase {
         try resumed.answer(entry.id, for: delayed.id)
         XCTAssertEqual(resumed.answers.map(\.correct), [false, true])
         XCTAssertEqual(resumed.feedback?.choice, entry.meaning)
+        XCTAssertNil(resumed.correctionTapID(studying: true))
         XCTAssertEqual(resumed.feedback?.reveal.manual, false)
     }
 
@@ -628,6 +630,81 @@ final class StudyTests: XCTestCase {
 }
 
 final class LexvaneTests: XCTestCase {
+    func testCheckpointCannotSkipRecordedProgressOrReplaceTheSavedBudget() throws {
+        try withTemporaryDatabase { url in
+            let catalog = Catalog(words: StudyWord.previewWords, version: "test")
+            var clock = try Date("2026-12-18T12:00:00+08:00", strategy: .iso8601)
+            func reopen() throws -> StudySession {
+                try StudySession(catalog: catalog, url: url, history: .recent, now: { clock })
+            }
+            let initial = try reopen()
+            try initial.add(catalog.words)
+            try initial.setTodayMinutes(1)
+            try initial.prepareNext()
+            try initial.present(XCTUnwrap(initial.current))
+            let practice = try reopen()
+            let id = try XCTUnwrap(practice.presentation?.id)
+            try practice.startActivity()
+            clock.addTimeInterval(60)
+            try practice.reveal(true, for: id)
+            try practice.rate(true, for: id)
+            try rawExecute(url, sql: "UPDATE study_checkpoint SET event = (SELECT max(id) FROM events)")
+            let resumed = try reopen()
+            XCTAssertEqual(resumed.todayCompleted, 1)
+            XCTAssertEqual(resumed.spentSeconds, 60)
+            try rawExecute(url, sql: """
+                UPDATE study_checkpoint SET state = json_set(CAST(state AS TEXT), '$.overrideMinutes', 9)
+                """)
+            XCTAssertEqual(try reopen().todayMinutes, 1)
+            try rawExecute(url, sql: """
+                UPDATE events SET data = json_set(CAST(data AS TEXT), '$.todayBudget.minutes', 2)
+                WHERE json_type(CAST(data AS TEXT), '$.todayBudget') IS NOT NULL
+                """)
+            XCTAssertEqual(try reopen().todayMinutes, 2)
+        }
+    }
+
+    func testLegacyPlanAndAnswerResumeWithOneSharedPresentationSnapshot() throws {
+        try withTemporaryDatabase { url in
+            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
+            let date = try Date("2026-09-01T12:00:00+08:00", strategy: .iso8601)
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+            func reopen() throws -> StudySession {
+                try StudySession(catalog: catalog, url: url, calendar: calendar, history: .recent, now: { date })
+            }
+            let id = UUID()
+            let exercise = Exercise.make(entry: catalog.words[0], words: catalog.words, step: 1)
+            let question = String(decoding: try JSONEncoder().encode(exercise), as: UTF8.self)
+            let snapshot = String(decoding: try JSONEncoder().encode(MemoryModel().snapshot), as: UTF8.self)
+            try rawExecute(url, sql: """
+                CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL);
+                PRAGMA user_version = 1;
+                INSERT INTO events(data) VALUES
+                ('{"added":{"_0":["demo-02","demo-01"]}}'),
+                ('{"todayBudget":{"minutes":1,"day":809899200,"target":4}}'),
+                ('{"planned":{"day":809899200,"order":["demo-01","demo-02"],"reasons":{"demo-02":"舊排程"},"target":4}}'),
+                ('{"shown":{"_0":{"id":"\(id)","exercise":\(question),"version":"demo-2","date":809928000,"delaySeconds":4,"day":809899200,"snapshot":\(snapshot)}}}'),
+                ('{"recognized":{"_0":"\(id)","optionID":"demo-01","choice":"abandon","_3":809928000}}');
+                """)
+            let old = try reopen()
+            XCTAssertEqual(old.feedback?.exercise, exercise)
+            try old.next(id)
+            try old.prepareNext()
+            try old.present(XCTUnwrap(old.current))
+            let upgraded = try reopen()
+            XCTAssertEqual(upgraded.todayMinutes, 1)
+            XCTAssertEqual(upgraded.todayTarget, 4)
+            XCTAssertEqual(upgraded.todayCompleted, 1)
+            XCTAssertEqual(upgraded.answers.map(\.correct), [true])
+            XCTAssertEqual(upgraded.presentation?.reason, "舊排程")
+            XCTAssertEqual(upgraded.presentation?.snapshot, old.presentation?.snapshot)
+            XCTAssertEqual(try rawScalar(url, sql: """
+                SELECT count(*) FROM events WHERE json_type(CAST(data AS TEXT), '$.shown._0.snapshot') IS NOT NULL
+                """), 1)
+        }
+    }
+
     func testLegacyPracticeStaysOnDiskWithoutResuming() throws {
         try withTemporaryDatabase { url in
             let words = StudyWord.previewWords
@@ -890,24 +967,44 @@ final class LexvaneTests: XCTestCase {
 }
 
 final class ReportInputTests: XCTestCase {
-    func testReportIncludesOnlyReviewedFields() throws {
+    func testSendMatchesWorkerReports() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appending(path: "services/reports/valid-reports.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
         let words = StudyWord.previewWords
-        let exercise = Exercise(entry: words[0], mode: .delayed, direction: .chineseToEnglish,
-                                options: [words[1], words[0]])
-        func check(_ target: ReportTarget, _ fields: [String: Any], note: String = " ") throws {
-            let post = try XCTUnwrap(ReportPost(target, version: "v", issue: "其他", note: note))
-            var expected = fields
+        let options = [words[1], words[0]]
+        let choice = Exercise(entry: words[0], mode: .choice, direction: .englishToChinese, options: options)
+        let delayed = Exercise(entry: words[0], mode: .delayed, direction: .chineseToEnglish, options: options)
+        let card = Exercise(entry: words[0], mode: .card, direction: .chineseToEnglish, options: [])
+        let targets: [String: ReportTarget] = [
+            "entry": .entry(words[0]), "missing": .missing(" don't look-back "),
+            "choiceQuestion": .question(choice), "choicePrompt": .prompt(choice),
+            "delayedQuestion": .question(delayed), "delayedPrompt": .prompt(delayed), "card": .prompt(card)
+        ]
+        XCTAssertEqual(Set(targets.keys), Set(cases.keys))
+        for (name, target) in targets {
+            var expected = try XCTUnwrap(cases[name])
+            let version = try XCTUnwrap(expected["version"] as? String)
+            let issue = try XCTUnwrap(expected["issue"] as? String)
+            let post = try XCTUnwrap(ReportPost(target, version: version, issue: issue,
+                                                note: name == "missing" ? " 請核對\n" : " "))
             expected["id"] = post.id
-            expected["version"] = "v"
-            expected["issue"] = "其他"
-            XCTAssertEqual(try JSONSerialization.jsonObject(with: post.body) as? NSDictionary, expected as NSDictionary)
+            if ReportPost.endpoint == nil {
+                XCTAssertEqual(try JSONSerialization.jsonObject(with: post.body) as? NSDictionary, expected as NSDictionary, name)
+                continue
+            }
+            let result = await post.send { request in
+                XCTAssertEqual(request.url, ReportPost.endpoint)
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(request.httpBody, name)
+                XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? NSDictionary, expected as NSDictionary, name)
+                let url = try XCTUnwrap(request.url)
+                return (Data("{\"id\":\"\(post.id)\"}".utf8),
+                        try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)))
+            }
+            XCTAssertEqual(result, .received, name)
         }
-        try check(.missing(" look after "), ["kind": "missing", "term": "look after", "note": "請核對"], note: " 請核對\n")
-        try check(.entry(words[0]), ["kind": "entry", "entryID": "demo-01"])
-        try check(.question(exercise), ["kind": "question", "entryID": "demo-01", "mode": "delayed",
-                                        "direction": "chineseToEnglish", "optionIDs": ["demo-02", "demo-01"]])
-        try check(.prompt(exercise), ["kind": "prompt", "prompt": words[0].meaning,
-                                      "mode": "delayed", "direction": "chineseToEnglish"])
     }
 
     func testRetryUsesSameIDOnlyForSamePayload() throws {

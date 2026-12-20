@@ -167,7 +167,8 @@ enum FamiliesAudit {
         guard profile.perAbilityMinimums.values.allSatisfy({ $0.trainFamilies > 0 }) else {
             throw FamiliesFailure(reason: "zero_train_supply")
         }
-        let usable = questions.filter { QuestionEligibility.evaluate($0, policy: policy, reviews: reviews).eligible }
+        let eligibility = QuestionEligibility(policy: policy, reviews: reviews)
+        let usable = questions.filter { eligibility.evaluate($0).eligible }
         let trains = usable.filter { $0.payload.split == .train }
         var qualified: [Question] = [], missing: [String] = []
         checkLoop: for check in usable.filter({ $0.payload.split == .check }).sorted(by: { $0.recordId < $1.recordId }) {
@@ -246,7 +247,7 @@ enum FamiliesAudit {
     }
 
     private static func overlaidRecords(at directory: URL) throws -> [ContractRecord] {
-        var overlay: [String: ContractRecord] = [:]
+        var overlay = RecordOverlay()
         for file in try files(at: directory) {
             let bytes = try Data(contentsOf: file)
             guard let text = String(data: bytes, encoding: .utf8),
@@ -258,19 +259,13 @@ enum FamiliesAudit {
                 do { record = try ContractJSON.decode(Data(line.utf8)) } catch {
                     throw FamiliesFailure(reason: "invalid_record:\(file.lastPathComponent):\(error)")
                 }
-                let key = "\(record.document.kind.rawValue)|\(record.recordId)"
-                if let prior = overlay[key] {
-                    guard record.document.revision != prior.document.revision else {
-                        throw FamiliesFailure(reason: "duplicate_record:\(record.recordId)")
-                    }
-                    if record.document.revision > prior.document.revision { overlay[key] = record }
-                } else {
-                    overlay[key] = record
+                guard overlay.insert(record) else {
+                    throw FamiliesFailure(reason: "duplicate_record:\(record.recordId)")
                 }
             }
         }
-        guard !overlay.isEmpty else { throw FamiliesFailure(reason: "empty_dataset") }
-        return Array(overlay.values)
+        guard !overlay.latest.isEmpty else { throw FamiliesFailure(reason: "empty_dataset") }
+        return Array(overlay.latest.values)
     }
 }
 

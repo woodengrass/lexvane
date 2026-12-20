@@ -28,6 +28,13 @@ final class HumanRecheckTests: XCTestCase {
         CKCLI.run(["reports", mode, "--dataset", dataset.path, "--reviews", reviews.path, "--profile", profile.path,
                    "--seed", "111", "--out", out.path, "--evidence", out.deletingLastPathComponent().appendingPathComponent("evidence.json").path])
     }
+    func testDuplicateHistoricalRevisionRejectsHumanReport() throws {
+        try fixture { dataset, reviews, profile, out in
+            let old = ["record_id": "q1", "revision": 1] as [String: Any]
+            try writeLines([old, old], dataset.appendingPathComponent("z-history.jsonl"))
+            XCTAssertEqual(run("human-recheck", dataset, reviews, profile, out), 65)
+        }
+    }
     func testHighRiskCannotDisappearAfterFix() throws {
         try fixture { dataset, reviews, profile, out in
             XCTAssertEqual(run("human-recheck", dataset, reviews, profile, out), 0)

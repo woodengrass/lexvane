@@ -36,7 +36,7 @@ struct ScheduleChange: Codable, Equatable, Sendable {
     }
 }
 
-struct MemoryFit: Sendable {
+struct MemoryFit: Codable, Sendable {
     struct Comparison: Codable, Equatable, Sendable {
         var reason = MemoryDecision.insufficientData
         var candidate = 0
@@ -139,18 +139,23 @@ struct RetentionPlan: Codable, Sendable {
 
     static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                      seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> RetentionPlan {
+        make(words: words, memory: memory, exams: exams, diagnostics: diagnostics, seen: seen, at: date,
+             budget: budget, estimates: PlanningCosts(costs, budget: budget, count: words.count))
+    }
+
+    static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
+                     seen: [String: Int], at date: Date, budget: Double, estimates: PlanningCosts) -> RetentionPlan {
         var result = RetentionPlan(at: date, budget: budget)
         guard budget > 0, !words.isEmpty, memory.hasReviews else { return result }
-        let fallback = costs.values.max() ?? budget / Double(words.count)
         func order(fixed: Bool) -> ([String], Double) {
             var planner = LearningPlanner()
             planner.fixedTarget = fixed
             planner.candidateTarget = !fixed
             let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
-                                              seen: seen, at: date, budget: budget, costs: costs)
+                                              seen: seen, at: date, budget: budget, estimates: estimates)
             var remaining = budget
             let prefix = decisions.prefix { decision in
-                remaining -= costs[decision.id] ?? fallback
+                remaining -= estimates.cost(decision.id)
                 return remaining >= 0
             }
             return (prefix.map(\.id), decisions.first?.load ?? 0)
@@ -191,7 +196,7 @@ struct RetentionPlan: Codable, Sendable {
     }
 }
 
-struct DynamicRetention: Sendable {
+struct DynamicRetention: Codable, Sendable {
     // A winning plan must be deployable for every direction. Keep the raw
     // interval changes in the comparison so a rejected policy is auditable.
     private static let maximumIntervalChange = 0.1
@@ -237,18 +242,18 @@ struct DynamicRetention: Sendable {
         var change = ScheduleChange()
     }
 
-    private struct Activity: Sendable {
+    private struct Activity: Codable, Sendable {
         let key: MemoryKey
         let seconds: Double
         let stability: Double
     }
 
-    private struct Prefix: Sendable {
+    private struct Prefix: Codable, Sendable {
         var keys = Set<MemoryKey>()
         var metrics = Metrics()
     }
 
-    private struct Session: Sendable {
+    private struct Session: Codable, Sendable {
         let plan: RetentionPlan
         let day: Date
         var activities: [String: Activity] = [:]
@@ -275,7 +280,7 @@ struct DynamicRetention: Sendable {
         }
     }
 
-    private struct FollowUp: Sendable {
+    private struct FollowUp: Codable, Sendable {
         let day: Date
         let scope: Int
         let load: Double

@@ -1,5 +1,36 @@
 import Foundation
 
+// The live plan and its two comparisons use the same step and cost for each word.
+final class PlanningCosts {
+    private var values: [String: Double]
+    private let estimate: (String) -> Double
+    let minimum: Double
+
+    init(_ costs: [String: Double], budget: Double, count: Int) {
+        values = costs
+        minimum = 0
+        let fallback = costs.values.max() ?? budget / Double(max(count, 1))
+        estimate = { _ in fallback }
+    }
+
+    init(words: [StudyWord], minimum: Double, predict: @escaping (Int, StudyWord) -> Double) {
+        self.minimum = minimum
+        values = [:]
+        let positions = Dictionary(uniqueKeysWithValues: words.indices.map { (words[$0].id, $0) })
+        estimate = { id in
+            let position = positions[id]!
+            return predict(position, words[position])
+        }
+    }
+
+    func cost(_ id: String) -> Double {
+        if let value = values[id] { return value }
+        let value = estimate(id)
+        values[id] = value
+        return value
+    }
+}
+
 struct LearningPlanner: Sendable {
     var fixedTarget = false
     var candidateTarget = false
@@ -72,12 +103,6 @@ struct LearningPlanner: Sendable {
                              paused: paused, mode: mode, direction: direction, cache: options)
     }
 
-    func order(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
-               seen: [String: Int], at: Date, budget: Double, costs: [String: Double]) -> [String] {
-        decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
-                  seen: seen, at: at, budget: budget, costs: costs).map(\.id)
-    }
-
     private enum Goal: Int, CaseIterable {
         case examReview, examNew, review, new, diagnostic, later
 
@@ -103,13 +128,18 @@ struct LearningPlanner: Sendable {
     /// The tail stays available for a changed budget or voluntary extra practice.
     func decisions(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                    seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> [Decision] {
+        decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics, seen: seen, at: date,
+                  budget: budget, estimates: PlanningCosts(costs, budget: budget, count: words.count))
+    }
+
+    func decisions(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
+                   seen: [String: Int], at date: Date, budget: Double, estimates: PlanningCosts) -> [Decision] {
         let active = exams.filter { $0.deadline > date }
         var recall: [String: Recall] = [:]
         var load = Array(repeating: 0.0, count: 15)
         var ids: [String] = []
         var unique = Set<String>()
-        let fallback = costs.values.max() ?? budget / Double(max(words.count, 1))
-        func cost(_ id: String) -> Double { costs[id] ?? fallback }
+        func cost(_ id: String) -> Double { estimates.cost(id) }
         for word in words where unique.insert(word.id).inserted {
             let id = word.id
             ids.append(id)
@@ -128,7 +158,7 @@ struct LearningPlanner: Sendable {
         if active.isEmpty && recall.isEmpty {
             var remaining = budget
             return ids.map { id in
-                remaining -= cost(id)
+                if remaining >= 0 { remaining -= cost(id) }
                 return Decision(id: id, reason: remaining >= 0 ? "依加入順序學新字" : "時間不足，延後新字", load: 0)
             }
         }
@@ -152,8 +182,9 @@ struct LearningPlanner: Sendable {
         var queues: [Goal: [Candidate]] = [:]
         var examPace = 0.0
         for id in ids {
-            let seconds = cost(id)
             let days = deadlines[id]
+            // Ordinary new words have no cost-based ordering, load or exam pressure.
+            let seconds = days == nil && recall[id] == nil ? 0 : cost(id)
             let urgency = pressure[id] ?? 0
             var goal: Goal
             var reason: String
@@ -246,15 +277,20 @@ struct LearningPlanner: Sendable {
                 }
             }
             guard var goal = next else { break }
-            if reserve > 0, spent[Goal.diagnostic.rawValue] == 0,
-               remaining - queues[goal]![positions[goal.rawValue]].cost < reserve {
-                goal = .diagnostic
+            var item = queues[goal]![positions[goal.rawValue]]
+            var seconds = item.cost
+            if goal == .new {
+                seconds = remaining < estimates.minimum ? .infinity : cost(item.id)
             }
-            let item = queues[goal]![positions[goal.rawValue]]
+            if reserve > 0, spent[Goal.diagnostic.rawValue] == 0, remaining - seconds < reserve {
+                goal = .diagnostic
+                item = queues[goal]![positions[goal.rawValue]]
+                seconds = item.cost
+            }
             positions[goal.rawValue] += 1
-            if item.cost <= remaining {
-                remaining -= item.cost
-                spent[goal.rawValue] += item.cost
+            if seconds <= remaining {
+                remaining -= seconds
+                spent[goal.rawValue] += seconds
                 result.append(Decision(id: item.id, reason: item.reason, load: reviewLoad))
             } else {
                 omitted.insert(goal)

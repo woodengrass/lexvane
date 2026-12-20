@@ -4,8 +4,8 @@ import Foundation
 ///
 /// Lookup-key rule (fixed, versioned in ``SearchIndexDocument/normalization``):
 /// NFKC compatibility mapping, then English case-insensitive lowercasing.
-/// Hyphens, spaces, and whole-phrase surfaces are preserved byte-for-byte
-/// after normalization: `re-sign` and `resign` are distinct keys, `form`
+/// Whitespace runs collapse to one space; display text stays intact.
+/// Hyphens remain significant: `re-sign` and `resign` are distinct keys, `form`
 /// and `from` never merge, and phrases stay whole (never split on spaces).
 /// Only spellings explicitly listed on entry records (lemma, aliases,
 /// variants) become terms. No stemming, no fuzzy matching, no invented
@@ -26,34 +26,28 @@ public enum SearchIndex {
     /// Fixed normalization identifier recorded in every index document.
     public static let normalization = "NFKC+en-lowercase"
 
-    /// Fixed lookup-key derivation: NFKC, then English lowercase.
-    /// Hyphens/spaces/case-folding aside, the surface is otherwise untouched.
+    /// Derive the same key for stored spellings and queries.
     public static func normalizeKey(_ text: String) -> String {
         text.precomposedStringWithCompatibilityMapping
             .lowercased(with: Locale(identifier: "en"))
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     public static func sanitizedQueryKey(_ text: String) -> String {
-        normalizeKey(text).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        normalizeKey(text)
     }
 
     /// Builds a deterministic index from decoded records. Non-entry records
     /// (questions, teaching, provenance, reviews, manifests, ...) are
     /// ignored by construction. Quarantined entries are excluded and listed.
     public static func build(records: [ContractRecord]) throws -> SearchIndexDocument {
-        var seen: [String: ContractRecord] = [:]
+        var overlay = RecordOverlay()
         for record in records {
-            let key = "\(record.document.kind.rawValue)|\(record.recordId)"
-            if let prior = seen[key] {
-                guard record.document.revision != prior.document.revision else {
-                    throw ContractFailure("duplicate_record:\(record.recordId)")
-                }
-                if record.document.revision > prior.document.revision { seen[key] = record }
-            } else {
-                seen[key] = record
+            guard overlay.insert(record) else {
+                throw ContractFailure("duplicate_record:\(record.recordId)")
             }
         }
-        let entries = seen.values.compactMap { record -> Entry? in
+        let entries = overlay.latest.values.compactMap { record -> Entry? in
             if case .entry(let entry) = record { return entry }
             return nil
         }.sorted { $0.recordId < $1.recordId }
