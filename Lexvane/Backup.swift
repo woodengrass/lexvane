@@ -10,7 +10,7 @@ enum BackupFailure: Error {
 private extension StudyEvent {
     var enrollmentIDs: [String] {
         switch self {
-        case .added(let ids, _, _, _): ids
+        case .added(let ids, _, _, _, _): ids
         case .exam(let exam): exam.items.compactMap(\.wordID)
         default: []
         }
@@ -27,8 +27,8 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    // Version 1 readers ignore reviewGap and can grant credit after lookup deletion.
-    private static let version: UInt8 = 2
+    // Older readers don't know the removal event or how to replay personal enrollment independently.
+    private static let version: UInt8 = 3
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
@@ -136,12 +136,17 @@ private struct BackupReplay {
         func enrolled(_ id: String) -> Bool { session.enrolled.contains(id) || historical.contains(id) }
         let current = session.presentation
         switch event {
-        case .added(_, _, let count, _):
+        case .added(_, _, let count, _, _):
             try checkTarget(count)
         case .undidAddition(let ids):
             try require(!ids.isEmpty && Set(ids).isSubset(of: session.lastAdditionIDs))
             historical.subtract(ids)
             unverified.subtract(ids)
+        case .removedAdditions(let ids, _):
+            try require(!ids.isEmpty && Set(ids).count == ids.count && ids.allSatisfy(session.isPersonallyAdded))
+            let removed = Set(ids).subtracting(session.examEnrollmentIDs)
+            historical.subtract(removed)
+            unverified.subtract(removed)
         case .budget(let minutes, _, let count):
             try require((1...1440).contains(minutes))
             try checkTarget(count)

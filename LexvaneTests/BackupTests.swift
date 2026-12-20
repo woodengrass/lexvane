@@ -16,6 +16,73 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testRemovingAWordKeepsItsReviewAndResumesItAfterBackupRestore() throws {
+        let source = store("source")
+        let session = try source.open()
+        try session.add(words)
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let card = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: card.id)
+        try session.rate(true, for: card.id)
+        try session.present(XCTUnwrap(session.current))
+        let question = try XCTUnwrap(session.presentation)
+        let word = question.exercise.entry
+        try session.answer(word.id, for: question.id)
+        let review = try XCTUnwrap(session.feedback?.date)
+        try session.removeAdditions([word.id])
+        try session.prepareNext()
+        XCTAssertFalse(session.queue.contains(word))
+        XCTAssertNotEqual(session.current, word)
+        XCTAssertEqual(session.answers.map(\.presentationID), [question.id])
+
+        let target = store("target")
+        try target.install(target.prepare(StudyBackup(data: source.export())), replacing: nil)
+        let reopened = try target.open(history: .recent)
+        let restored = try target.open(history: .recent)
+        XCTAssertEqual(restored.queue, reopened.queue)
+        XCTAssertFalse(restored.enrolled.contains(word.id))
+        XCTAssertFalse(restored.additionBatches.flatMap(\.words).contains(word))
+        let direction = question.exercise.direction
+        let date = session.now()
+        let status = restored.memory.status(word.id, direction: direction, at: date)
+        XCTAssertEqual(status.lastReview, review)
+        XCTAssertNotNil(status.probability)
+        try restored.addFromDictionary(word)
+        let resumed = restored.memory.status(word.id, direction: direction, at: date)
+        XCTAssertEqual(resumed.lastReview, review)
+        XCTAssertEqual(resumed.probability, status.probability)
+        XCTAssertTrue(restored.queue.contains(word))
+    }
+
+    func testDictionaryDayAndSubmissionsStaySeparateAndBatchRemovalKeepsExamEnrollment() throws {
+        let source = store("source")
+        let session = try source.open()
+        try session.addFromDictionary(words[0])
+        try session.add(Array(words[1...2]))
+        try session.addFromDictionary(words[3])
+        try session.add([words[4]])
+        let exam = StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
+                             items: [words[1], words[5]].map { ExamItem(term: $0.word, wordID: $0.id) })
+        try session.saveExam(exam)
+        try session.prepareToday()
+        let batches = session.additionBatches
+        XCTAssertEqual(batches.map(\.words), [[words[4]], [words[0], words[3]], Array(words[1...2])])
+        try session.removeAdditions(batch: try XCTUnwrap(batches.last).id)
+        try session.prepareToday()
+        XCTAssertFalse(session.queue.contains(words[2]))
+        XCTAssertTrue(session.queue.contains(words[1]))
+        XCTAssertTrue(session.queue.contains(words[5]))
+        XCTAssertEqual(session.exams, [exam])
+
+        let target = store("target")
+        let restored = try target.prepare(StudyBackup(data: source.export()))
+        XCTAssertEqual(restored.additionBatches.map(\.words), [[words[4]], [words[0], words[3]]])
+        XCTAssertEqual(restored.exams, [exam])
+        XCTAssertEqual(restored.enrolled, session.enrolled)
+        XCTAssertEqual(restored.queue, session.queue)
+    }
+
     func testRemovedDictionaryAnswerAndPreviousSuspensionSurviveBatchedRestore() throws {
         try roundTripRemovedAnswer(fromExam: false)
     }
@@ -321,7 +388,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(retired.answers.map(\.exercise), [question.exercise])
     }
 
-    func testRestoreVersionOneBackupAndReexportAsVersionTwo() throws {
+    func testRestoreVersionOneBackupAndReexportInCurrentFormat() throws {
         // Exported by f644eee after adding demo-02.
         let legacy = try XCTUnwrap(Data(base64Encoded:
             "TGV4dmFuZSBCYWNrdXAKAUJglj95x2pM3D/c1HrDS3TH2LCKrAqVByylFwMrT+8feyJjYXRhbG9nVmVyc2lvbiI6ImRlbW8t" +
@@ -330,7 +397,7 @@ final class BackupTests: XCTestCase {
         let target = store("legacy")
         try target.install(target.prepare(StudyBackup(data: legacy)), replacing: nil)
         XCTAssertEqual(try target.open().enrolled, ["demo-02"])
-        XCTAssertEqual(try target.export()[StudyBackup.signature.count], 2)
+        XCTAssertEqual(try target.export()[StudyBackup.signature.count], 3)
     }
 
     func testInvalidFilesAndUnreplayableEventsLeaveInstallationUntouched() throws {
@@ -341,7 +408,7 @@ final class BackupTests: XCTestCase {
         let source = store("other")
         try source.open().add([words[1]])
         let valid = try source.export()
-        XCTAssertEqual(valid[StudyBackup.signature.count], 2)
+        XCTAssertEqual(valid[StudyBackup.signature.count], 3)
         func reject(_ data: Data, _ reason: BackupFailure) throws {
             XCTAssertThrowsError(try target.prepare(StudyBackup(data: data))) {
                 XCTAssertEqual($0 as? BackupFailure, reason)
@@ -352,7 +419,7 @@ final class BackupTests: XCTestCase {
         try reject(Data(contentsOf: active.file.fileURL), .wrongFormat)
         try reject(valid.dropLast(), .damaged)
         var future = valid
-        future[StudyBackup.signature.count] = 3
+        future[StudyBackup.signature.count] = 4
         try reject(future, .newer)
         var obsolete = valid
         obsolete[StudyBackup.signature.count] = 0

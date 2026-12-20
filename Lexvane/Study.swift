@@ -386,11 +386,31 @@ extension StudyEvent {
     }
 }
 
+enum AdditionBatchID: Codable, Hashable {
+    // Dates are calendar-day labels stored as midnight UTC, independent of the study day's 4 a.m. boundary.
+    case dictionary(Date)
+    case submission(UUID, day: Date)
+    case legacy(Int, day: Date?)
+
+    var day: Date? {
+        switch self {
+        case .dictionary(let day), .submission(_, let day): day
+        case .legacy(_, let day): day
+        }
+    }
+}
+
+struct AdditionBatch: Identifiable {
+    let id: AdditionBatchID
+    let words: [StudyWord]
+}
+
 enum StudyEvent: Codable {
     case opened(String, Date, displaying: [String]? = nil)
     case exposed([String], Date)
-    case added([String], day: StudyDay? = nil, target: Int? = nil, undoable: Bool? = nil)
+    case added([String], day: StudyDay? = nil, target: Int? = nil, undoable: Bool? = nil, batch: AdditionBatchID? = nil)
     case undidAddition([String])
+    case removedAdditions([String], Date)
     // Decode the demo-1 case names without reading the retired sentence payloads.
     case presented, selected, answered, paused, next, restart
     case shown(Presentation)
@@ -424,6 +444,13 @@ enum StudyEvent: Codable {
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
     private(set) var enrolledWords: [StudyWord] = []
+    private struct AdditionMembership: Codable {
+        let batch: AdditionBatchID
+        let sequence: Int
+    }
+    private var additions: [String: AdditionMembership] = [:]
+    private var additionSequence = 0
+    private(set) var examEnrollmentIDs: Set<String> = []
     private struct Retry: Codable {
         let direction: Exercise.Direction
         let gap: Int
@@ -771,6 +798,9 @@ enum StudyEvent: Codable {
         let queue: [String]
         let index: Int
         let activeEnrollment: [String]
+        let additions: [String: AdditionMembership]
+        let additionSequence: Int
+        let examEnrollmentIDs: Set<String>
         let undoableIDs: Set<String>
         let corrections: [CatalogCorrection]
         let excludedAnswers: Set<UUID>
@@ -831,10 +861,11 @@ enum StudyEvent: Codable {
     }
 
     private func makeCheckpoint(calendar: Calendar) -> Checkpoint {
-        Checkpoint(revision: 1, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+        Checkpoint(revision: 2, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
-                   activeEnrollment: enrolledWords.map(\.id), undoableIDs: lastAdditionIDs, corrections: catalog.corrections,
+                   activeEnrollment: enrolledWords.map(\.id), additions: additions, additionSequence: additionSequence,
+                   examEnrollmentIDs: examEnrollmentIDs, undoableIDs: lastAdditionIDs, corrections: catalog.corrections,
                    excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
                    retries: retries, priority: priority, nextPriority: nextPriority,
@@ -862,12 +893,15 @@ enum StudyEvent: Codable {
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
             guard checkpointDigest(event: event, state: data) == Data(bytes: digest, count: Int(sqlite3_column_bytes(statement, 2))),
                   let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
-                  saved.revision == 1, saved.zone == calendar.timeZone.identifier,
+                  saved.revision == 2, saved.zone == calendar.timeZone.identifier,
                   saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
             enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
             enroll(saved.activeEnrollment)
+            additions = saved.additions
+            additionSequence = saved.additionSequence
+            examEnrollmentIDs = saved.examEnrollmentIDs
             lastAdditionIDs = saved.undoableIDs
             excludedAnswers = saved.excludedAnswers
             seenCorrections = saved.seenCorrections
@@ -1347,12 +1381,79 @@ enum StudyEvent: Codable {
         try record(.opened(entry.id, date, displaying: otherSenses.isEmpty ? nil : otherSenses))
     }
 
+    var additionIDs: Set<String> { Set(additions.keys) }
+
+    func isPersonallyAdded(_ id: String) -> Bool { additions[id] != nil }
+
+    var additionBatches: [AdditionBatch] {
+        let members = additions.compactMap { id, membership in
+            entries[id].map { (word: $0, membership: membership) }
+        }
+        let groups = Dictionary(grouping: members) { $0.membership.batch }
+        return groups.map { batch, members in
+            let ordered = members.sorted { $0.membership.sequence < $1.membership.sequence }
+            return (AdditionBatch(id: batch, words: ordered.map(\.word)), ordered.last?.membership.sequence ?? 0)
+        }
+        .sorted { $0.1 > $1.1 }
+        .map(\.0)
+    }
+
+    private func calendarDayLabel(_ date: Date) -> Date {
+        let midnight = plan.calendar.startOfDay(for: date)
+        return midnight.addingTimeInterval(Double(plan.calendar.timeZone.secondsFromGMT(for: midnight)))
+    }
+
+    func addFromDictionary(_ word: StudyWord) throws {
+        refreshTimeZone()
+        try add([word], batch: .dictionary(calendarDayLabel(now())))
+    }
+
     func add(_ words: [StudyWord]) throws {
-        var seen = enrolled
-        let ids = words.map(\.id).filter { seen.insert($0).inserted }
+        refreshTimeZone()
+        try add(words, batch: .submission(UUID(), day: calendarDayLabel(now())))
+    }
+
+    private func add(_ words: [StudyWord], batch: AdditionBatchID) throws {
+        var seen = Set<String>()
+        let ids = words.map(\.id).filter { !isPersonallyAdded($0) && seen.insert($0).inserted }
         guard !ids.isEmpty else { return }
         let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
-        try record(.added(ids, day: plan.savedDay(today), target: count, undoable: true))
+        try record(.added(ids, day: plan.savedDay(today), target: count, undoable: true, batch: batch))
+    }
+
+    func removeAdditions(batch: AdditionBatchID) throws {
+        try removeAdditions(additions.compactMap { $0.value.batch == batch ? $0.key : nil })
+    }
+
+    func removeAdditions(_ ids: [String]) throws {
+        let selected = Set(ids).intersection(additions.keys)
+        guard !selected.isEmpty else { return }
+        try record(.removedAdditions(selected.sorted(), now()))
+    }
+
+    private func removePersonalEnrollment(_ ids: Set<String>, at date: Date? = nil) {
+        for id in ids { additions.removeValue(forKey: id) }
+        let removed = ids.subtracting(examEnrollmentIDs)
+        guard !removed.isEmpty else { return }
+        if let date, let shown = presentation, removed.contains(shown.exercise.entry.id) {
+            if feedback == nil { clearPresentation() }
+            else { advance(shown, at: date, day: plan.day(containing: date)) }
+        }
+        enrolled.subtract(removed)
+        enrolledWords.removeAll { removed.contains($0.id) }
+        index -= queue.prefix(index).filter { removed.contains($0.id) }.count
+        queue.removeAll { removed.contains($0.id) }
+        for id in removed {
+            retries.removeValue(forKey: id)
+            priority.removeValue(forKey: id)
+            nextPriority.removeValue(forKey: id)
+        }
+        respacePendingRetries()
+        activeExams = nil
+        if enrolledWords.isEmpty {
+            target = nil
+            insights.undoPlans()
+        }
     }
 
     // Keep historical IDs for replay and backup validation even when the catalog cannot show them.
@@ -1507,7 +1608,7 @@ enum StudyEvent: Codable {
 
     private func invalidatesComparison(_ event: StudyEvent) -> Bool {
         switch event {
-        case .added, .undidAddition, .exam, .removeExam: return true
+        case .added, .undidAddition, .removedAdditions, .exam, .removeExam: return true
         case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
         case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
         default: return false
@@ -1809,6 +1910,8 @@ enum StudyEvent: Codable {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
             lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
+            // Exam additions have always remained enrolled even after the exam ends or is deleted.
+            examEnrollmentIDs.formUnion(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
             needsPlan = true
@@ -1904,23 +2007,25 @@ enum StudyEvent: Codable {
         case .exposed(let ids, let date):
             hasLookupHistory = true
             for id in ids { remember(.exposure(id, date)) }
-        case .added(let ids, let day, let count, let undoable):
+        case .added(let ids, let day, let count, let undoable, let batch):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
             lastAdditionIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
+            let group = batch ?? .legacy(additionSequence, day: day.map { calendarDayLabel(plan.localStart($0)) })
+            for id in ids where additions[id] == nil {
+                additionSequence += 1
+                additions[id] = AdditionMembership(batch: group, sequence: additionSequence)
+            }
             enroll(ids)
             if let day { setTarget(count, on: plan.localStart(day)) }
         case .undidAddition(let ids):
             let removed = lastAdditionIDs.intersection(ids)
             lastAdditionIDs.removeAll()
-            enrolled.subtract(removed)
-            enrolledWords.removeAll { removed.contains($0.id) }
-            index -= queue.prefix(index).filter { removed.contains($0.id) }.count
-            queue.removeAll { removed.contains($0.id) }
-            respacePendingRetries()
-            if enrolledWords.isEmpty {
-                target = nil
-                insights.undoPlans()
-            }
+            removePersonalEnrollment(removed)
+        case .removedAdditions(let ids, let date):
+            let removed = Set(ids).intersection(additions.keys)
+            lastAdditionIDs.subtract(removed)
+            removePersonalEnrollment(removed, at: date)
+            needsPlan = true
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(var shown):
