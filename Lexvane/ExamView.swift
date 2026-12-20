@@ -59,6 +59,7 @@ private struct ExamEditor: View {
     private let scope: ExamScope
     private let zone: TimeZone
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .body) private var scopeEditorHeight = 84.0
     @State private var name: String
     @State private var date: Date
     @State private var kept: [ExamItem]
@@ -97,21 +98,29 @@ private struct ExamEditor: View {
             Form {
                 Section {
                     TextField("考試名稱", text: $name)
-                    DatePicker("考試日期", selection: $date, displayedComponents: .date)
-                        .environment(\.timeZone, zone)
+                    VStack(alignment: .leading, spacing: 6) {
+                        DatePicker("考試日期", selection: $date, displayedComponents: .date)
+                            .environment(\.timeZone, zone)
+                        if !exam.isActive(at: session.now()) {
+                            Label("考期已過", systemImage: "exclamationmark.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 Section {
                     NavigationLink("從字典選取") { search }
                     TextEditor(text: $text)
                         .focused($editingScope)
-                        .frame(height: 84)
+                        .frame(minHeight: scopeEditorHeight)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityLabel("英文單字或片語，每行一項")
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
                                 Text("英文單字或片語，每行一項")
                                     .foregroundStyle(Color(uiColor: .placeholderText))
-                                    .padding(.top, 8).padding(.leading, 5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 8).padding(.horizontal, 5)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
                             }
@@ -198,7 +207,9 @@ private struct ExamEditor: View {
         if let choices = scope.candidates[key], let first = choices.first {
             Picker(term, selection: Binding(get: { selections[key] ?? first.id },
                                             set: { selections[key] = $0 })) {
-                ForEach(choices) { Text("\($0.word) · \($0.meaning)").tag($0.id) }
+                ForEach(choices) { word in
+                    Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(word.id)
+                }
             }
         }
     }

@@ -460,6 +460,7 @@ struct UnderuseSection: View {
 struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .body) private var editorHeight = 110.0
     @State private var input = ""
     @State private var importing = false
     @State private var importFailed = false
@@ -474,7 +475,7 @@ struct BatchView: View {
                 Section("英文單字或片語 · 每行一項") {
                     TextEditor(text: $input)
                         .focused($editing)
-                        .frame(minHeight: 110)
+                        .frame(minHeight: editorHeight)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityLabel("英文單字或片語，每行一項")
