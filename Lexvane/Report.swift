@@ -230,7 +230,7 @@ struct ReportView: View {
     let target: ReportTarget
     let version: String
     var localAnswer: (session: StudySession, id: UUID)?
-    static let pauseExplanation = "只在本機暫停這組題目，保留作答紀錄，只排除這次評分。再遇到相同方向和選項時會改用單字卡。即使未送出回報，暫停仍會生效。"
+    static let pauseExplanation = "這次作答不計分。"
     @State private var confirmingPause = false
     @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
