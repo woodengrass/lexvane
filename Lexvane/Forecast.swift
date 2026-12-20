@@ -56,8 +56,8 @@ struct ExamForecast: Sendable {
         recent = session.recentDailySeconds
     }
 
-    func run() async throws -> [Scenario] {
-        let worker = Task.detached(priority: .utility) { try simulate() }
+    func run() async throws -> Scenario? {
+        let worker = Task.detached(priority: .utility) { try simulate(usualPaceOnly: true).first }
         return try await withTaskCancellationHandler {
             try await worker.value
         } onCancel: {
@@ -94,7 +94,7 @@ struct ExamForecast: Sendable {
         return (ids, decisions.first?.load)
     }
 
-    func simulate() throws -> [Scenario] {
+    func simulate(usualPaceOnly: Bool = false) throws -> [Scenario] {
         try Task.checkCancellation()
         let entries = Dictionary(uniqueKeysWithValues: words.map { ($0.id, $0) })
         // StudySession stores exams in deadline order. A later exam can take over mid-session.
@@ -111,7 +111,7 @@ struct ExamForecast: Sendable {
         let scenarios = [("平常設定", normal, 1.0),
                          (recent == nil ? "假設只用一半時間" : "近期投入（以設定為限）", pace, 1.0),
                          ("保守估計", pace * 0.5, 1.25)]
-        return try scenarios.map { title, seconds, slowdown in
+        return try scenarios.prefix(usualPaceOnly ? 1 : scenarios.count).map { title, seconds, slowdown in
             var model = memory
             model.simulation = true
             var last = lastStep

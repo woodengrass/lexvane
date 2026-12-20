@@ -383,9 +383,9 @@ private struct AdditionHistoryView: View {
                 .accessibilityLabel(source.name)
             VStack(alignment: .leading, spacing: 2) {
                 if let day = batch.id.day {
-                    Text(day, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+                    Text(ChineseDate.label(day, timeZone: .gmt))
                 } else if let dates = batch.id.legacyCalendarDates {
-                    Text(dates, format: Date.IntervalFormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+                    Text(ChineseDate.label(dates.lowerBound...dates.upperBound, timeZone: .gmt))
                 } else {
                     Text("日期不詳")
                 }

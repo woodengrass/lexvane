@@ -110,6 +110,26 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(progress.missing.map(\.term), ["unknown"])
     }
 
+    func testAverageRecallIncludesUnstudiedWordsAsZeroAndExcludesUnlistedWords() throws {
+        let scope = exam([
+            .init(term: word.word, wordID: word.id),
+            .init(term: "zebra", wordID: "zebra"),
+            .init(term: "unknown", wordID: nil)
+        ])
+        var memory = MemoryModel()
+        let afterReview = date.addingTimeInterval(86400)
+        memory.review(word.id, direction: .englishToChinese, correct: true, at: date, day: date, eligible: true)
+        let recall = try XCTUnwrap(memory.status(word.id, direction: .englishToChinese, at: afterReview).probability)
+        XCTAssertGreaterThan(recall, 0)
+
+        let progress = scope.progress(memory: memory, at: afterReview)
+        XCTAssertEqual(try XCTUnwrap(progress.averageRecall), recall / 4, accuracy: 1e-12)
+        XCTAssertEqual(exam([.init(term: "zebra", wordID: "zebra")])
+            .progress(memory: memory, at: afterReview).averageRecall, 0)
+        XCTAssertNil(exam([.init(term: "unknown", wordID: nil)])
+            .progress(memory: memory, at: afterReview).averageRecall)
+    }
+
     private func forecastSession(url: URL, now: @escaping () -> Date) throws -> StudySession {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt

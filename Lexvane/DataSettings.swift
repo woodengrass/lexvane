@@ -138,8 +138,7 @@ struct DataSettings: View {
     }
 
     private var filename: String {
-        let localDate = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
-        return "Lexvane-\(Date.now.formatted(localDate)).lexvane"
+        "Lexvane-\(ChineseDate.label(.now, includingYear: true)).lexvane"
     }
 
     private var deletionSection: some View {

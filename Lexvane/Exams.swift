@@ -21,9 +21,8 @@ struct StudyExam: Codable, Identifiable, Hashable {
     }
 
     static func selectableDates(at now: Date, timeZone: TimeZone) -> PartialRangeFrom<Date> {
-        let calendar = calendar(in: timeZone)
-        let today = calendar.startOfDay(for: now)
-        return today...
+        let tomorrow = calendar(in: timeZone).dateInterval(of: .day, for: now)!.end
+        return tomorrow...
     }
 
     func isActive(at date: Date) -> Bool { date < deadline }
@@ -54,8 +53,10 @@ struct ExamProgress {
         var checked = 0
         var correct = 0
         var unchecked: [ExamItem] = []
+        var recallTotal = 0.0
 
         mutating func include(_ item: ExamItem, status: MemoryStatus) {
+            recallTotal += status.probability ?? 0
             if let success = status.lastDelayedCorrect {
                 checked += 1
                 if success { correct += 1 }
@@ -74,6 +75,10 @@ struct ExamProgress {
     var both = 0
     var available: Int { total - missing.count }
     var reached: Int { available - unseen.count }
+    var averageRecall: Double? {
+        guard available > 0 else { return nil }
+        return (english.recallTotal + chinese.recallTotal) / (2 * Double(available))
+    }
 }
 
 struct ExamScope {
