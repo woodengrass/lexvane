@@ -2,6 +2,7 @@
 
 Usage (from the repo root):
     python3 tools/ContentKit/review_batch.py BATCH
+    python3 tools/ContentKit/review_batch.py BATCH --backend openrouter --model google/gemini-4-hydrogen --effort high
     python3 tools/ContentKit/review_batch.py BATCH --dry-run
     python3 tools/ContentKit/review_batch.py --batch-dir PATH
 
@@ -9,7 +10,7 @@ Reads <batch>/input.json and <batch>/draft.json, builds inline prompt(s)
 from content/prompts/vocabulary/reviewer.md plus the policy, per-lemma
 forms+evidence and, for revisions, the published article (CEEC list metadata such as raw POS, level and locators
 excluded; only relevant phrase evidence included) and the draft,
-runs the local Antigravity CLI, and writes review.json and receipt.json
+runs Antigravity (default) or OpenRouter, and writes review.json and receipt.json
 into the batch directory. Exits non-zero if the CLI status is not
 SUCCESS, the response is not valid JSON, or its draft_hash does not
 match the draft file.
@@ -33,15 +34,20 @@ even alone, or a merged review missing any draft sense, fails loudly.
 import argparse
 import collections
 import hashlib
+import http.client
 import json
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_CLI = REPO / ".agent" / "tools" / "antigravity"
 DEFAULT_MODEL = "gemini-4-neon-medium"
+OPENROUTER_KEY = REPO / ".agent" / "openrouter.key"
 DEFAULT_MAX_PROMPT_BYTES = 180_000
 
 
@@ -111,6 +117,49 @@ def review_evidence(entry, article):
     return selected
 
 
+def openrouter_call(prompt, model, effort):
+    try:
+        key = OPENROUTER_KEY.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise RuntimeError(f"cannot read {OPENROUTER_KEY}") from None
+    if not key or not key.isascii() or not key.isprintable():
+        raise RuntimeError(f"invalid key in {OPENROUTER_KEY}")
+    request = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        data=json.dumps({
+            "model": model, "reasoning": {"effort": effort},
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"}, "max_tokens": 32768,
+        }, ensure_ascii=False).encode("utf-8"))
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                result = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            if attempt < 2 and (exc.code == 429 or 500 <= exc.code < 600):
+                time.sleep(2 ** (attempt + 1))
+                continue
+            reason = "insufficient credit" if exc.code == 402 else http.client.responses.get(exc.code, "request failed")
+            raise RuntimeError(f"HTTP {exc.code}: {reason}") from None
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise RuntimeError(f"request or JSON decoding failed ({type(exc).__name__})") from None
+    try:
+        if "error" in result:
+            code = result["error"]["code"]
+            reason = "insufficient credit" if str(code) == "402" else "API error"
+            raise RuntimeError(f"{reason} ({int(code)})")
+        choice = result["choices"][0]
+        finish = choice["finish_reason"]
+        return {"conversation_id": result["id"], "provider_model": result["model"],
+                "effort": effort, "usage": result["usage"],
+                "status": "SUCCESS" if finish == "stop" else f"finish_reason={finish}",
+                "response": choice["message"]["content"]}
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise RuntimeError("malformed chat completion") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("batch", nargs="?", help="batch name under content/jobs/vocabulary/")
@@ -118,11 +167,19 @@ def main():
     parser.add_argument("--cli", default=str(DEFAULT_CLI))
     parser.add_argument("--dry-run", action="store_true",
                         help="report planned prompt sizes as JSON without running the CLI or writing files")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--backend", choices=("antigravity", "openrouter"), default="antigravity")
+    parser.add_argument("--model")
+    parser.add_argument("--effort", choices=("low", "medium", "high"), help="OpenRouter only (default high)")
     parser.add_argument("--work-id", help="session id to cite if the reviewer session is unknown")
     parser.add_argument("--max-prompt-bytes", type=int, default=DEFAULT_MAX_PROMPT_BYTES,
                         help="per-call prompt cap in bytes (default %(default)s)")
     args = parser.parse_args()
+    router = args.backend == "openrouter"
+    if not router and args.effort:
+        parser.error("--effort requires --backend openrouter")
+    args.model = args.model or ("google/gemini-4-hydrogen" if router else DEFAULT_MODEL)
+    effort = args.effort or "high"
+    reviewer_model = f"openrouter/{args.model}-{effort}" if router else args.model
 
     if args.batch_dir:
         batch_dir = Path(args.batch_dir)
@@ -134,7 +191,7 @@ def main():
         parser.error("a batch name or --batch-dir is required")
 
     cli = Path(args.cli)
-    if not args.dry_run and not cli.is_file():
+    if not router and not args.dry_run and not cli.is_file():
         fail(f"CLI not found: {cli} (install it into .agent/tools/ first; see AGENTS.md)")
     input_path = batch_dir / "input.json"
     draft_path = batch_dir / "draft.json"
@@ -144,7 +201,8 @@ def main():
             fail(f"missing file: {path}")
 
     batch_name = args.batch or batch_dir.name
-    work_id = args.work_id or f"agy-{batch_name}-{uuid.uuid4().hex[:8]}"
+    prefix = "openrouter" if router else "agy"
+    work_id = args.work_id or f"{prefix}-{batch_name}-{uuid.uuid4().hex[:8]}"
     draft_bytes = draft_path.read_bytes()
     draft_hash = hashlib.sha256(draft_bytes).hexdigest()
     data = json.loads(input_path.read_text(encoding="utf-8"))
@@ -193,7 +251,7 @@ def main():
             [evidence_by_lemma[l] for l in chunk_lemmas],
             json.dumps({**draft, "entries": [draft_by_lemma[l] for l in chunk_lemmas]},
                        ensure_ascii=False, separators=(",", ":")),
-            draft_hash, args.model, work_id,
+            draft_hash, reviewer_model, work_id,
             overview=overview if len(chunk_lemmas) < len(lemmas) else None,
             chunk_lemmas=chunk_lemmas)
 
@@ -232,29 +290,36 @@ def main():
         _nbytes = len(prompt.encode("utf-8"))
         if _nbytes > args.max_prompt_bytes:  # defensive; checked during planning
             fail_with_receipt(f"chunk {index} prompt is {_nbytes} bytes, over cap")
-        result = subprocess.run(
-            [str(cli), "--no-server", "--model", args.model,
-             "--output-format", "json", "-p", prompt],
-            cwd=REPO, capture_output=True, text=True,
-        )
-        if result.returncode != 0:
-            fail_with_receipt(
-                f"chunk {index}/{len(prompts)}: CLI exited {result.returncode}: "
-                f"{(result.stderr or result.stdout).strip()[:500]}")
-        try:
-            wrapper = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
-            fail_with_receipt(f"chunk {index}/{len(prompts)}: CLI stdout is not the "
-                              f"JSON receipt: {exc}; head: {result.stdout[:200]!r}")
-        call = {k: wrapper.get(k) for k in
-                ("conversation_id", "status", "duration_seconds", "num_turns", "usage", "response")}
+        if router:
+            try:
+                call = openrouter_call(prompt, args.model, effort)
+            except RuntimeError as exc:
+                fail_with_receipt(f"chunk {index}/{len(prompts)}: OpenRouter: {exc}")
+            call["model"] = reviewer_model
+        else:
+            result = subprocess.run(
+                [str(cli), "--no-server", "--model", args.model,
+                 "--output-format", "json", "-p", prompt],
+                cwd=REPO, capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                fail_with_receipt(
+                    f"chunk {index}/{len(prompts)}: CLI exited {result.returncode}: "
+                    f"{(result.stderr or result.stdout).strip()[:500]}")
+            try:
+                wrapper = json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                fail_with_receipt(f"chunk {index}/{len(prompts)}: CLI stdout is not the "
+                                  f"JSON receipt: {exc}; head: {result.stdout[:200]!r}")
+            call = {k: wrapper.get(k) for k in
+                    ("conversation_id", "status", "duration_seconds", "num_turns", "usage", "response")}
         call.update({"prompt_bytes": _nbytes, "lemmas": chunk_lemmas})
         calls.append(call)
         write_receipt("IN_PROGRESS")
         where = f"chunk {index}/{len(prompts)} (conversation_id={call['conversation_id']})"
-        if wrapper.get("status") != "SUCCESS":
-            fail_with_receipt(f"{where}: CLI status {wrapper.get('status')!r} != SUCCESS")
-        response = wrapper.get("response") or ""
+        if call["status"] != "SUCCESS":
+            fail_with_receipt(f"{where}: {args.backend} status {call['status']!r} != SUCCESS")
+        response = call["response"] or ""
         if "<truncated" in response:
             fail_with_receipt(f"{where}: response reports truncation: {response[:200]!r}")
         try:
@@ -268,7 +333,8 @@ def main():
                               f"{review.get('draft_hash')!r}, expected {draft_hash}; "
                               f"review.json not written")
         call["session"] = review.get("session")
-        call["model"] = review.get("model")
+        if not router:
+            call["model"] = review.get("model")
         entries = review.get("entries")
         if not isinstance(entries, list) or [e.get("lemma") for e in entries] != chunk_lemmas:
             fail_with_receipt(f"{where}: entries lemmas "
@@ -296,7 +362,7 @@ def main():
     merged = {
         "draft_hash": draft_hash,
         "session": partials[0].get("session") or work_id,
-        "model": partials[0].get("model") or args.model,
+        "model": calls[0]["model"] or reviewer_model,
         "entries": merged_entries,
     }
     review_path = batch_dir / "review.json"
