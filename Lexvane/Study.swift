@@ -446,6 +446,8 @@ enum StudyEvent: Codable {
     case slice(TimeSlice)
     case exam(StudyExam)
     case removeExam(UUID)
+    case reconcileExamEnrollment(Date? = nil)
+    case extraRound(StudyDay, remaining: [String], elapsed: TimeInterval)
     case insight(InsightEvent)
 }
 
@@ -463,6 +465,7 @@ enum StudyEvent: Codable {
     private var additions: [String: AdditionMembership] = [:]
     private var additionSequence = 0
     private(set) var examEnrollmentIDs: Set<String> = []
+    private var needsExamEnrollmentMigration = false
     private struct Retry: Codable {
         let direction: Exercise.Direction
         let gap: Int
@@ -525,6 +528,13 @@ enum StudyEvent: Codable {
     private(set) var completed: [Date: Int] = [:]
     private var extraCompleted: [Date: Int] = [:]
     private var extraDay: Date?
+    private struct ExtraRound: Codable {
+        let day: StudyDay
+        var remaining: [String]
+        let elapsed: TimeInterval
+    }
+    private static let extraRoundSeconds: TimeInterval = 5 * 60
+    private var extraRound: ExtraRound?
     private var nextExtra = false
     private var recentWords: [String] = []
     private var stoppedForToday = false
@@ -611,9 +621,14 @@ enum StudyEvent: Codable {
 
     private var cardHistory: CardHistory { CardHistory(familiarSince: familiarSince, mistakes: mistakes) }
     var current: StudyWord? {
-        presentation?.exercise.entry ?? (!stoppedForToday && queue.indices.contains(index) ? queue[index] : nil)
+        if let presentation { return presentation.exercise.entry }
+        if nextExtra, let extraRound { return extraCandidate(in: extraRound) }
+        return !stoppedForToday && queue.indices.contains(index) ? queue[index] : nil
     }
-    var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
+    var isRetry: Bool {
+        guard !usesSeparateExtraQueue(presentation) else { return false }
+        return current.map { retries[$0.id] != nil } ?? false
+    }
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
     enum AnswerHistory { case full, recent }
@@ -733,6 +748,7 @@ enum StudyEvent: Codable {
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
+        needsExamEnrollmentMigration = reconcileExamEnrollment()
         // Replay the full snapshot first so a submitted answer survives withdrawal.
         if let presentation, entries[presentation.exercise.entry.id] == nil ||
             presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
@@ -844,6 +860,7 @@ enum StudyEvent: Codable {
         let elapsed, extraElapsed: [Date: Double]
         let completed, extraCompleted: [Date: Int]
         let extraDay: Date?
+        let extraRound: ExtraRound?
         let recentWords: [String]
         let normalMinutes: Int
         let overrideDay: Date?
@@ -890,7 +907,8 @@ enum StudyEvent: Codable {
                    memory: memory, durations: durations, exams: exams, insights: insights,
                    plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
                    reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
-                   completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, recentWords: recentWords,
+                   completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, extraRound: extraRound,
+                   recentWords: recentWords,
                    normalMinutes: normalMinutes, overrideDay: override?.day, overrideMinutes: override?.minutes,
                    targetDay: target?.day, targetCount: target?.count, phase: phase, lastInteraction: lastInteraction,
                    slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: presentation,
@@ -949,6 +967,7 @@ enum StudyEvent: Codable {
             completed = saved.completed
             extraCompleted = saved.extraCompleted
             extraDay = saved.extraDay
+            extraRound = saved.extraRound
             recentWords = saved.recentWords
             normalMinutes = saved.normalMinutes
             if let day = saved.overrideDay, let minutes = saved.overrideMinutes { override = (day, minutes) }
@@ -1013,6 +1032,7 @@ enum StudyEvent: Codable {
         copy.step = step
         copy.lastRegularStep = lastRegularStep
         copy.presentation = presentation
+        copy.extraRound = extraRound
         copy.feedback = feedback
         copy.familiarSince = familiarSince
         copy.mistakes = mistakes
@@ -1100,16 +1120,18 @@ enum StudyEvent: Codable {
         let submitted = submissionDay == day && presentation?.extra != true
         let count = extraDay == day ? 0 : todayTarget - completed[day, default: 0] - (submitted ? 1 : 0)
         let currentPlan = plannedDay == day || (plannedDay == nil && !needsPlan && (index > 0 || presentation != nil))
-        let elapsed = slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
+        let separateExtra = usesSeparateExtraQueue(presentation)
+        let elapsed = separateExtra ? 0 : slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
         var shown = skip ? nil : presentation
         if let pending = shown, pending.exercise.mode != .card {
             shown?.reviewGap = reviewGap(for: pending)
         }
-        return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip ? 1 : 0)) : nil,
+        return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip && !separateExtra ? 1 : 0)) : nil,
                              needsReorder: needsPlan && plannedDay == day,
                              load: reviewLoad, remainingCount: count, shown: shown,
-                             submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
-                             unrevealedExtraCard: presentation?.extra == true && presentation?.exercise.mode == .card && !revealed,
+                             submittedOrExtra: skip && !separateExtra ? presentation?.exercise.entry.id : nil,
+                             unrevealedExtraCard: !separateExtra && presentation?.extra == true &&
+                                 presentation?.exercise.mode == .card && !revealed,
                              elapsed: elapsed, revealed: revealed, retries: retries.mapValues(\.direction), priority: priority,
                              nextPriority: nextPriority, cardHistory: cardHistory, recentWords: recentWords)
     }
@@ -1128,7 +1150,9 @@ enum StudyEvent: Codable {
     private func plannedCount(minutes: Int, words: [StudyWord], starting start: Int = 0, at date: Date) -> Int {
         guard !words.isEmpty else { return 0 }
         let diagnostics = diagnosticIDs
-        let skipCurrent = presentation?.extra == true || submissionDay.map { $0 != plan.day(containing: date) } == true
+        let regularPresentation = usesSeparateExtraQueue(presentation) ? nil : presentation
+        let skipCurrent = regularPresentation?.extra == true ||
+            (regularPresentation != nil && submissionDay.map { $0 != plan.day(containing: date) } == true)
         var remaining = Double(minutes) * 60
         var count = 0
         var seen = Set<String>()
@@ -1137,10 +1161,10 @@ enum StudyEvent: Codable {
             let word = words[(start + offset) % words.count]
             let unique = seen.insert(word.id).inserted
             let cost: Double
-            if offset == 0, let shown = presentation, let duration = shown.duration {
+            if offset == 0, let shown = regularPresentation, let duration = shown.duration {
                 cost = duration.seconds
             } else {
-                let position = step + offset - (presentation == nil ? 0 : 1)
+                let position = step + offset - (regularPresentation == nil ? 0 : 1)
                 let question = exercise(word, step: position, at: date, diagnostics: diagnostics, pending: unique)
                 cost = estimate(question, first: unique && lastRegularStep[word.id] == nil).seconds
             }
@@ -1208,13 +1232,51 @@ enum StudyEvent: Codable {
     }
 
     func prepareNext(extraPractice: Bool = false) throws {
-        try prepareToday(extraPractice: extraPractice)
+        try prepareToday(extraPractice: extraPractice && extraRound == nil)
         guard presentation == nil else { return }
         nextExtra = extraPractice
+        if extraPractice, extraRound != nil { return }
         if !queue.indices.contains(index), !enrolledWords.isEmpty, extraPractice || !todayFinished {
             try record(nil, revision: schedule(at: now(), continuing: true))
         }
         stoppedForToday = !extraPractice && todayFinished
+    }
+
+    var canStartExtraPractice: Bool { enrolledWords.contains { lastRegularStep[$0.id] != nil } }
+
+    @discardableResult
+    func startExtraPractice() throws -> Bool {
+        try prepareToday()
+        guard todayFinished, presentation == nil else { return false }
+        let words = enrolledWords.filter { lastRegularStep[$0.id] != nil }
+        guard !words.isEmpty else { return false }
+        let date = now()
+        let day = plan.day(containing: date)
+        let diagnostics = diagnosticIDs
+        let costs = PlanningCosts(words: words, minimum: durations.minimumSeconds) { [self] offset, word in
+            estimate(exercise(word, step: step + offset, at: date, diagnostics: diagnostics), first: false).seconds
+        }
+        let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
+                                          seen: lastRegularStep.mapValues { step - $0 }, at: date,
+                                          budget: Self.extraRoundSeconds, estimates: costs)
+        try record(.extraRound(plan.savedDay(day), remaining: decisions.map(\.id), elapsed: extraElapsed[day, default: 0]))
+        return true
+    }
+
+    private func usesSeparateExtraQueue(_ shown: Presentation?) -> Bool {
+        guard let shown, shown.extra == true, let saved = shown.day, let extraRound else { return false }
+        return saved == extraRound.day
+    }
+
+    private func extraCandidate(in round: ExtraRound) -> StudyWord? {
+        let date = now()
+        let day = plan.day(containing: date)
+        guard day == plan.localStart(round.day),
+              let id = round.remaining.first(where: enrolled.contains), let word = entries[id] else { return nil }
+        let question = exercise(word, step: step, at: date, diagnostics: diagnosticIDs)
+        let spent = extraElapsed[day, default: 0] - round.elapsed + activeSeconds(on: day, until: date)
+        return plan.canBegin(remainingSeconds: Self.extraRoundSeconds - spent,
+                             estimatedSeconds: estimate(question, first: false).seconds) ? word : nil
     }
 
     private struct Schedule {
@@ -1252,7 +1314,10 @@ enum StudyEvent: Codable {
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
             order = plan.scheduledOrder(words: enrolledWords, decisions: decisions, pending: pending,
-                                        presented: presentation.flatMap { enrolled.contains($0.exercise.entry.id) ? $0.exercise.entry.id : nil },
+                                        presented: presentation.flatMap {
+                                            enrolled.contains($0.exercise.entry.id) && !usesSeparateExtraQueue($0)
+                                                ? $0.exercise.entry.id : nil
+                                        },
                                         continuing: continuing,
                                         recentWords: recentWords)
         }
@@ -1449,7 +1514,23 @@ enum StudyEvent: Codable {
 
     private func removePersonalEnrollment(_ ids: Set<String>, at date: Date? = nil) {
         for id in ids { additions.removeValue(forKey: id) }
-        let removed = ids.subtracting(examEnrollmentIDs)
+        unenroll(ids.subtracting(examEnrollmentIDs), at: date)
+    }
+
+    @discardableResult
+    private func reconcileExamEnrollment(at date: Date? = nil) -> Bool {
+        let current = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
+        let retired = examEnrollmentIDs.subtracting(current)
+        examEnrollmentIDs = current
+        guard !retired.isEmpty else { return false }
+        let removed = retired.subtracting(additions.keys)
+        let transition = date ?? lastInteraction ?? presentation?.date
+        unenroll(removed, at: transition)
+        needsPlan = true
+        return true
+    }
+
+    private func unenroll(_ removed: Set<String>, at date: Date?) {
         guard !removed.isEmpty else { return }
         if let date, let shown = presentation, removed.contains(shown.exercise.entry.id) {
             if feedback == nil { clearPresentation() }
@@ -1525,7 +1606,7 @@ enum StudyEvent: Codable {
         let duration = estimate(exercise, first: lastRegularStep[entry.id] == nil)
         let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
         let scope = scope(for: entry.id, at: date)
-        var reason = reasons[entry.id] ?? "加入學習"
+        var reason = nextExtra && extraRound != nil ? "額外複習" : reasons[entry.id] ?? "加入學習"
         if pendingCorrections.contains(entry.id) {
             reason = "詞庫更正後重新確認"
         } else if retries[entry.id] != nil || priority[entry.id] != nil {
@@ -1561,7 +1642,7 @@ enum StudyEvent: Codable {
         guard let presentation, presentation.id == id, revealed, presentation.exercise.mode == .card else { return }
         let date = now()
         let gap = policy.retryGapWords
-        let fits = !familiar && !isRetry && retryPosition(gap: gap) != nil
+        let fits = !usesSeparateExtraQueue(presentation) && !familiar && !isRetry && retryPosition(gap: gap) != nil
             && (extraPractice || presentation.extra == true || canRetry(presentation.exercise, gap: gap, at: date))
         try record(.rated(id, familiar: familiar, gap: fits ? gap : nil, date, day: plan.savedDay(containing: date)))
     }
@@ -1660,10 +1741,16 @@ enum StudyEvent: Codable {
                 events.append(.cancelComparison(comparisonDay.start))
             }
             events.append(event)
+            switch event {
+            case .exam, .removeExam: events.append(.reconcileExamEnrollment(end))
+            default: break
+            }
         }
         if let revision { events.append(revision.event) }
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
+            // Replay old exams under their original rules until the first write after upgrade.
+            if needsExamEnrollmentMigration { try Self.insert(.reconcileExamEnrollment(), into: db) }
             for event in events {
                 if case .suspended = event { try invalidateCheckpoint(db) }
                 try Self.insert(event, into: db)
@@ -1680,6 +1767,7 @@ enum StudyEvent: Codable {
                 }
             }
         }
+        needsExamEnrollmentMigration = false
         events.forEach(apply)
         generation += 1
         if let revision {
@@ -1732,7 +1820,7 @@ enum StudyEvent: Codable {
         let id = shown.exercise.entry.id
         policy.recordRecent(id, in: &recentWords)
         // A retired entry can still have recorded feedback, but has no slot in the current catalog.
-        if enrolled.contains(id) { index += 1 }
+        if enrolled.contains(id) && !usesSeparateExtraQueue(shown) { index += 1 }
         clearPresentation()
     }
 
@@ -1758,6 +1846,12 @@ enum StudyEvent: Codable {
     private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
         guard let word = entries[exercise.entry.id] else { return }
         familiarSince[word.id] = familiar ? answerCount : nil
+        if usesSeparateExtraQueue(presentation) {
+            if !familiar && enrolled.contains(word.id) && retries[word.id] == nil && priority[word.id] == nil {
+                nextPriority[word.id] = exercise.direction
+            }
+            return
+        }
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar, enrolled.contains(word.id) else { return }
@@ -1769,7 +1863,8 @@ enum StudyEvent: Codable {
     }
 
     private var pendingStart: Int {
-        guard let presentation, entries[presentation.exercise.entry.id] != nil else { return index }
+        guard let presentation, !usesSeparateExtraQueue(presentation),
+              entries[presentation.exercise.entry.id] != nil else { return index }
         return index + 1
     }
 
@@ -1926,7 +2021,7 @@ enum StudyEvent: Codable {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
             lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
-            // Exam additions have always remained enrolled even after the exam ends or is deleted.
+            // Legacy logs contain reviews of removed scope. New edits reconcile in the same transaction.
             examEnrollmentIDs.formUnion(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
@@ -1935,6 +2030,10 @@ enum StudyEvent: Codable {
             applyExamRemoval(id)
             activeExams = nil
             needsPlan = true
+        case .reconcileExamEnrollment(let date):
+            reconcileExamEnrollment(at: date)
+        case .extraRound(let day, let remaining, let elapsed):
+            extraRound = ExtraRound(day: day, remaining: remaining, elapsed: elapsed)
         case .insight(let insight):
             if case .dismissLookup = insight { hasLookupHistory = true }
             applyInsight(insight)
@@ -2050,7 +2149,8 @@ enum StudyEvent: Codable {
             lastSnapshot = shown.snapshot
             step += 1
             let id = shown.exercise.entry.id
-            alignShownWord(id)
+            if usesSeparateExtraQueue(shown) { extraRound?.remaining.removeAll { $0 == id } }
+            else { alignShownWord(id) }
             lastAdditionIDs.remove(id)
             firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }

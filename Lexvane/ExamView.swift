@@ -1,12 +1,50 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ExamRoute: Codable, Hashable {
+    case detail(UUID)
+    case progress(UUID)
+    case items(UUID, ScopeList)
+
+    enum ScopeList: String, Codable {
+        case all, missing, unseen, atRisk, english, chinese
+
+        var title: String {
+            switch self {
+            case .all: "完整範圍"
+            case .missing: "未收錄"
+            case .unseen: "還沒學過"
+            case .atRisk: "待加強"
+            case .english, .chinese: "還需複習"
+            }
+        }
+
+        func items(in exam: StudyExam, progress: ExamProgress) -> [ExamItem] {
+            switch self {
+            case .all: exam.items
+            case .missing: progress.missing
+            case .unseen: progress.unseen
+            case .atRisk: progress.atRisk
+            case .english: progress.english.unchecked
+            case .chinese: progress.chinese.unchecked
+            }
+        }
+    }
+
+    var examID: UUID {
+        switch self {
+        case .detail(let id), .progress(let id), .items(let id, _): id
+        }
+    }
+}
+
 struct ExamListView: View {
     let session: StudySession
+    @Binding var path: [ExamRoute]
     @State private var creating = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 let now = session.now()
                 rows("準備中", session.exams.filter { $0.isActive(at: now) }, at: now)
@@ -22,6 +60,9 @@ struct ExamListView: View {
                 Button("新增考試", systemImage: "plus") { creating = true }
             }
             .sheet(isPresented: $creating) { ExamEditor(session: session, original: nil) }
+            .navigationDestination(for: ExamRoute.self) { route in
+                ExamDetail(session: session, route: route)
+            }
         }
     }
 
@@ -30,9 +71,7 @@ struct ExamListView: View {
             Section(title) {
                 ForEach(exams) { exam in
                     let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
-                    NavigationLink {
-                        ExamDetail(session: session, id: exam.id)
-                    } label: {
+                    NavigationLink(value: ExamRoute.detail(exam.id)) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(exam.name).font(.headline)
                             Text(exam.dateLabel)
@@ -308,102 +347,120 @@ private struct ExamEditor: View {
 
 private struct ExamDetail: View {
     let session: StudySession
-    let id: UUID
+    let route: ExamRoute
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
     @State private var removing = false
     @State private var failed = false
 
     var body: some View {
-        if let exam = session.exams.first(where: { $0.id == id }) {
+        if let exam = session.exams.first(where: { $0.id == route.examID }) {
             let now = session.now()
             let active = exam.isActive(at: now)
             let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
-            List {
-                Section {
-                    VStack(spacing: 12) {
-                        ExamProgressRing(rate: progress.averageRecall)
-                        Text(exam.dateLabel)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                        Text(active ? "剩 \(exam.daysRemaining(at: now)) 天" : "已結束")
-                            .font(.subheadline)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .multilineTextAlignment(.center)
+            switch route {
+            case .detail:
+                detail(exam, progress, at: now, active: active)
+            case .progress:
+                breakdown(exam, progress, active: active)
+            case .items(_, let list):
+                scopeList(list, exam: exam, progress: progress)
+            }
+        }
+    }
+
+    private func detail(_ exam: StudyExam, _ progress: ExamProgress, at now: Date, active: Bool) -> some View {
+        List {
+            Section {
+                VStack(spacing: 12) {
+                    ExamProgressRing(rate: progress.averageRecall)
+                    Text(exam.dateLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text(active ? "剩 \(exam.daysRemaining(at: now)) 天" : "已結束")
+                        .font(.subheadline)
                 }
-                Section {
-                    if active && !progress.atRisk.isEmpty {
-                        itemLink("待加強", progress.atRisk, icon: "exclamationmark.circle")
-                    }
-                    if active && progress.available > 0 {
-                        ForecastRow(session: session, exam: exam)
-                            .id(ForecastKey(session: session))
-                    }
-                    NavigationLink {
-                        breakdown(exam, progress, active: active)
-                    } label: {
-                        Label("範圍與進度", systemImage: "list.bullet")
-                    }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .multilineTextAlignment(.center)
+            }
+            Section {
+                if active && !progress.atRisk.isEmpty {
+                    itemLink(.atRisk, exam: exam, progress: progress, icon: "exclamationmark.circle")
                 }
-                Section {
-                    Button("刪除考試", role: .destructive) { removing = true }
+                if active && progress.available > 0 {
+                    ForecastRow(session: session, exam: exam)
+                        .id(ForecastKey(session: session))
+                }
+                NavigationLink(value: ExamRoute.progress(exam.id)) {
+                    Label("範圍與進度", systemImage: "list.bullet")
                 }
             }
-            .navigationTitle(exam.name)
-            .toolbar { Button("編輯") { editing = true } }
-            .sheet(isPresented: $editing) { ExamEditor(session: session, original: exam) }
-            .confirmationDialog("刪除考試？", isPresented: $removing) {
-                Button("刪除考試", role: .destructive) {
-                    do { try session.removeExam(id); dismiss() } catch { failed = true }
-                }
-            } message: { Text("會移除這場考試與範圍，已加入的詞與學習紀錄仍會保留。") }
-            .modifier(SaveFailure(showing: $failed))
+            Section {
+                Button("刪除考試", role: .destructive) { removing = true }
+            }
         }
+        .navigationTitle(exam.name)
+        .toolbar { Button("編輯") { editing = true } }
+        .sheet(isPresented: $editing) { ExamEditor(session: session, original: exam) }
+        .confirmationDialog("刪除考試？", isPresented: $removing) {
+            Button("刪除考試", role: .destructive) {
+                do { try session.removeExam(exam.id); dismiss() } catch { failed = true }
+            }
+        } message: { Text("只屬於這場考試的單字將停止出題，學習紀錄會保留。") }
+        .modifier(SaveFailure(showing: $failed))
     }
 
     private func breakdown(_ exam: StudyExam, _ progress: ExamProgress, active: Bool) -> some View {
         List {
             Section("範圍") {
-                itemLink("完整範圍", exam.items)
+                itemLink(.all, exam: exam, progress: progress)
                 LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
-                itemLink("未收錄", progress.missing)
-                itemLink("還沒學過", progress.unseen)
-                if !active { itemLink("待加強", progress.atRisk) }
+                itemLink(.missing, exam: exam, progress: progress)
+                itemLink(.unseen, exam: exam, progress: progress)
+                if !active { itemLink(.atRisk, exam: exam, progress: progress) }
             }
-            direction("看英文選中文", progress.english, total: progress.available)
-            direction("看中文選英文", progress.chinese, total: progress.available)
+            direction("看英文選中文", progress.english, list: .english, exam: exam, progress: progress)
+            direction("看中文選英文", progress.chinese, list: .chinese, exam: exam, progress: progress)
         }
         .navigationTitle("範圍與進度")
     }
 
-    @ViewBuilder private func itemLink(_ title: String, _ list: [ExamItem], icon: String? = nil) -> some View {
-        if list.isEmpty {
-            LabeledContent(title, value: "0")
+    @ViewBuilder private func itemLink(_ list: ExamRoute.ScopeList, exam: StudyExam,
+                                       progress: ExamProgress, icon: String? = nil) -> some View {
+        let count = list.items(in: exam, progress: progress).count
+        if count == 0 {
+            LabeledContent(list.title, value: "0")
         } else {
-            NavigationLink {
-                let entries = Dictionary(uniqueKeysWithValues: session.catalog.words.map { ($0.id, $0) })
-                List(list, id: \.self) { item in
-                    if let id = item.wordID, session.enrolled.contains(id), let word = entries[id] { WordLabel(entry: word) }
-                    else { LabeledContent(item.term, value: "未收錄") }
-                }.navigationTitle(title)
-            } label: {
+            NavigationLink(value: ExamRoute.items(exam.id, list)) {
                 if let icon {
-                    Label(title, systemImage: icon)
+                    Label(list.title, systemImage: icon)
                 } else {
-                    LabeledContent(title, value: "\(list.count)")
+                    LabeledContent(list.title, value: "\(count)")
                 }
             }
         }
     }
 
-    private func direction(_ title: String, _ direction: ExamProgress.Direction, total: Int) -> some View {
+    private func scopeList(_ list: ExamRoute.ScopeList, exam: StudyExam, progress: ExamProgress) -> some View {
+        List(list.items(in: exam, progress: progress), id: \.self) { item in
+            if let id = item.wordID, let word = session.catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
+                WordLabel(entry: word)
+            } else {
+                LabeledContent(item.term, value: "未收錄")
+            }
+        }
+        .navigationTitle(list.title)
+    }
+
+    private func direction(_ title: String, _ direction: ExamProgress.Direction, list: ExamRoute.ScopeList,
+                           exam: StudyExam, progress: ExamProgress) -> some View {
         Section(title) {
+            let total = progress.available
             LabeledContent("平均記憶率", value: memoryRateLabel(total > 0 ? direction.recallTotal / Double(total) : nil))
-            itemLink("還需複習", direction.unchecked)
+            itemLink(list, exam: exam, progress: progress)
         }
     }
 }

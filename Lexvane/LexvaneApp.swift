@@ -52,12 +52,24 @@ private struct StudyRoot: View {
     let wordlist: VocabularyPack.Wordlist?
     var storeFolder = URL.applicationSupportDirectory
     private enum Page: String { case dictionary, study, exams }
+    private struct Routes: Codable {
+        var dictionary: [String]
+        var query: String
+        var exams: [ExamRoute]
+        var practice: [PracticeMode]
+        var additions: Bool
+    }
     private static let returnToStudyInterval: TimeInterval = 10 * 60
     @AppStorage("study.inactiveSince") private var inactiveSince: Double = 0
     @AppStorage("study.lastPage") private var lastPage: Page?
     @AppStorage("study.lastPageWasQuiz") private var lastPageWasQuiz = false
+    @AppStorage("study.routes") private var savedRoutes = Data()
     @State private var page = Page.dictionary
+    @State private var dictionaryPath: [String] = []
+    @State private var dictionaryQuery = ""
+    @State private var examPath: [ExamRoute] = []
     @State private var practicePath: [PracticeMode] = []
+    @State private var showingAdditions = false
     @State private var session: StudySession?
     @State private var store: StudyStore?
     @State private var settings = false
@@ -78,7 +90,7 @@ private struct StudyRoot: View {
         content.sheet(isPresented: $settings) {
             if let store {
                 DataSettings(store: store, session: session, version: catalog.version, sources: sources, wordlist: wordlist) { replacement in
-                    practicePath = []
+                    clearRoutes()
                     page = .dictionary
                     failed = false
                     loadError = nil
@@ -98,6 +110,10 @@ private struct StudyRoot: View {
         }
         .onChange(of: page) { rememberLocation() }
         .onChange(of: practicePath) { rememberLocation() }
+        .onChange(of: dictionaryPath) { rememberLocation() }
+        .onChange(of: dictionaryQuery) { rememberLocation() }
+        .onChange(of: examPath) { rememberLocation() }
+        .onChange(of: showingAdditions) { rememberLocation() }
     }
 
     private var bugReportScreen: BugReportScreen {
@@ -129,10 +145,13 @@ private struct StudyRoot: View {
             TabView(selection: $page) {
                 Tab("字典", systemImage: "book", value: Page.dictionary) {
                     DictionaryView(catalog: catalog, session: session, interacting: $interacting,
-                                   pendingLookups: $pendingLookups) { settings = true }
+                                   pendingLookups: $pendingLookups, query: $dictionaryQuery,
+                                   path: $dictionaryPath) { settings = true }
                 }
                 Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
-                    if let session { PracticeView(session: session, path: $practicePath) }
+                    if let session {
+                        PracticeView(session: session, path: $practicePath, showingAdditions: $showingAdditions)
+                    }
                     else {
                         NavigationStack {
                             ProgressView()
@@ -142,7 +161,7 @@ private struct StudyRoot: View {
                     }
                 }
                 Tab("考試", systemImage: "calendar", value: Page.exams) {
-                    if let session { ExamListView(session: session) }
+                    if let session { ExamListView(session: session, path: $examPath) }
                     else { ProgressView() }
                 }
             }
@@ -180,6 +199,17 @@ private struct StudyRoot: View {
         guard restoredNavigation else { return }
         lastPage = page
         lastPageWasQuiz = page == .study && !practicePath.isEmpty
+        let routes = Routes(dictionary: dictionaryPath, query: dictionaryQuery, exams: examPath,
+                            practice: practicePath, additions: showingAdditions)
+        if let data = try? JSONEncoder().encode(routes) { savedRoutes = data }
+    }
+
+    private func clearRoutes() {
+        dictionaryPath = []
+        dictionaryQuery = ""
+        examPath = []
+        practicePath = []
+        showingAdditions = false
     }
 
     private func resume(_ session: StudySession) {
@@ -198,11 +228,11 @@ private struct StudyRoot: View {
                 return
             }
             settings = false
+            clearRoutes()
             // A long absence starts fresh navigation, including any presented sheets.
             navigationID = UUID()
             if session.todayFinished {
                 page = .dictionary
-                practicePath = []
             } else {
                 page = .study
                 practicePath = session.current == nil ? [] : [restoredMode(in: session)]
@@ -210,7 +240,18 @@ private struct StudyRoot: View {
         } else if !restoredNavigation && !interacting {
             if let lastPage {
                 page = lastPage
-                if lastPage == .study && lastPageWasQuiz { practicePath = [restoredMode(in: session)] }
+                if let routes = try? JSONDecoder().decode(Routes.self, from: savedRoutes) {
+                    dictionaryPath = Array(routes.dictionary.prefix { catalog.dictionary[$0] != nil })
+                    dictionaryQuery = routes.query
+                    let examIDs = Set(session.exams.map(\.id))
+                    examPath = Array(routes.exams.prefix { examIDs.contains($0.examID) })
+                    if lastPage == .study {
+                        practicePath = routes.practice
+                        showingAdditions = routes.additions
+                    }
+                } else if lastPage == .study && lastPageWasQuiz {
+                    practicePath = [restoredMode(in: session)]
+                }
             } else if resumeOnFirstLaunch {
                 page = .study
                 practicePath = [.today]

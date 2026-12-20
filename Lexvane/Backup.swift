@@ -27,8 +27,8 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    // Older readers don't know the removal event or how to replay personal enrollment independently.
-    private static let version: UInt8 = 3
+    // Older readers don't know the new exam enrollment and extra round events.
+    private static let version: UInt8 = 4
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
@@ -149,6 +149,9 @@ private struct BackupReplay {
             let removed = Set(ids).subtracting(session.examEnrollmentIDs)
             historical.subtract(removed)
             unverified.subtract(removed)
+        case .reconcileExamEnrollment:
+            let scope = Set(session.exams.flatMap { $0.items.compactMap(\.wordID) })
+            historical = historical.filter { scope.contains($0) || session.isPersonallyAdded($0) }
         case .budget(let minutes, _, let count):
             try require((1...1440).contains(minutes))
             try checkTarget(count)

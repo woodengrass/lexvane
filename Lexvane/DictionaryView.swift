@@ -7,16 +7,16 @@ struct DictionaryView: View {
     let session: StudySession?
     @Binding var interacting: Bool
     @Binding var pendingLookups: [(StudyWord, Date)]
-    @State private var searching = false
+    @Binding var query: String
+    @Binding var path: [String]
     let showSettings: () -> Void
-    @State private var query = ""
-    @State private var path: [StudyWord] = []
+    @State private var searching = false
     @State private var failed = false
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let recent = term.isEmpty ? catalog.dictionaryMatches(session?.recent ?? [], limit: 20) : []
-        NavigationStack(path: $path) {
+        NavigationStack(path: Binding(get: { path }, set: navigate)) {
             List {
                 if term.isEmpty {
                     if !recent.isEmpty {
@@ -75,19 +75,22 @@ struct DictionaryView: View {
                         .disabled(session == nil)
                 }
             }
-            .navigationDestination(for: StudyWord.self) { word in
-                if let entry = catalog.dictionary[word.id] {
+            .navigationDestination(for: String.self) { id in
+                if let entry = catalog.dictionary[id], let word = entry.senses.first(where: { $0.id == id })?.study {
                     EntryView(session: session, version: catalog.version, entry: entry, initial: word)
                 }
             }
         }
-        .onChange(of: path) { old, new in
-            if new.count > old.count, let word = new.last {
-                interacting = true
-                do { try open(word) } catch { failed = true }
-            }
-        }
         .modifier(SaveFailure(showing: $failed))
+    }
+
+    private func navigate(_ destination: [String]) {
+        if destination.count > path.count, let id = destination.last,
+           let word = catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
+            interacting = true
+            do { try open(word) } catch { failed = true }
+        }
+        path = destination
     }
 
     private func open(_ word: StudyWord) throws {
@@ -99,7 +102,7 @@ struct DictionaryView: View {
         let key = Catalog.key(query)
         return ForEach(words) { word in
             let alias = key.isEmpty ? nil : word.aliases.first { Catalog.key($0) == key }
-            NavigationLink(value: word) {
+            NavigationLink(value: word.id) {
                 HStack {
                     if let group = catalog.dictionary[word.id], group.senses.count > 1 {
                         VStack(alignment: .leading, spacing: 4) {
@@ -339,16 +342,26 @@ private struct EntryView: View {
         .font(.footnote)
     }
 
-    private func enrollment(_ session: StudySession, word: StudyWord) -> some View {
+    @ViewBuilder private func enrollment(_ session: StudySession, word: StudyWord) -> some View {
         let added = session.isPersonallyAdded(word.id)
-        return Button {
-            changeEnrollment(session, word: word, removing: added)
-        } label: {
-            actionIcon(added ? "checkmark" : "plus.circle")
+        if session.enrolled.contains(word.id) && !added {
+            Menu {
+                Button("加入個人紀錄", systemImage: "plus") { changeEnrollment(session, word: word) }
+            } label: {
+                actionIcon("checkmark")
+            }
+            .accessibilityLabel("已加入考試範圍")
+            .accessibilityHint(word.meaning)
+        } else {
+            Button {
+                changeEnrollment(session, word: word, removing: added)
+            } label: {
+                actionIcon(added ? "checkmark" : "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(added ? "從加入紀錄移除" : "加入學習")
+            .accessibilityHint(word.meaning)
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(added ? "移除學習單字" : "加入學習")
-        .accessibilityHint(word.meaning)
     }
 
     private func changeEnrollment(_ session: StudySession, word: StudyWord, removing: Bool = false) {

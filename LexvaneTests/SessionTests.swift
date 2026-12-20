@@ -502,6 +502,47 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.spentSeconds, 8)
     }
 
+    func testOptionalRoundReviewsPractisedWordsWithoutSpendingRegularQuota() throws {
+        let study = try session()
+        try study.add(words)
+        try study.setDailyMinutes(1)
+        try study.startActivity()
+        let card = try show(study)
+        now.addTimeInterval(60)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        XCTAssertTrue(study.todayFinished)
+        let target = study.todayTarget
+        let queue = study.queue
+        let index = study.index
+
+        XCTAssertTrue(try study.startExtraPractice())
+        let extra = try show(study, extra: true)
+        XCTAssertEqual(extra.exercise.entry, card.exercise.entry)
+        XCTAssertEqual(extra.extra, true)
+        try study.reveal(true, for: extra.id)
+        if extra.exercise.mode == .card {
+            try study.rate(true, for: extra.id)
+        } else {
+            try study.answer(extra.exercise.entry.id, for: extra.id)
+            XCTAssertEqual(study.feedback?.correct, true)
+            try study.next(extra.id)
+        }
+        try study.prepareNext(extraPractice: true)
+        XCTAssertNil(study.current)
+        XCTAssertEqual(study.queue, queue)
+        XCTAssertEqual(study.index, index)
+        XCTAssertEqual(study.todayTarget, target)
+        XCTAssertEqual(study.todayExtraCompleted, 1)
+        XCTAssertEqual(study.completed[study.plan.day(containing: now)], 1)
+        XCTAssertEqual(study.spentSeconds, 60)
+        let replay = try session()
+        XCTAssertEqual(replay.queue, queue)
+        XCTAssertEqual(replay.index, index)
+        XCTAssertEqual(replay.todayExtraCompleted, 1)
+        XCTAssertTrue(try replay.startExtraPractice())
+    }
+
     func testYesterdayExtraActivityCannotSpendTodaysRegularMinute() throws {
         let original = try session()
         try original.add(words)

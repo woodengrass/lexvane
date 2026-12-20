@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum PracticeMode: Hashable {
+enum PracticeMode: Hashable, Codable {
     case today, extra(Date)
 
     func questionNumber(in session: StudySession) -> Int {
@@ -19,10 +19,10 @@ struct PracticeView: View {
     let session: StudySession
     @Environment(\.scenePhase) private var phase
     @Binding var path: [PracticeMode]
+    @Binding var showingAdditions: Bool
     @State private var failed = false
     @State private var pendingEdits: [StudySession.BudgetEdit] = []
     @State private var showingDailyTime = false
-    @State private var showingAdditions = false
     @State private var dailyTimeHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .largeTitle) private var ringSize = 264.0
 
@@ -85,11 +85,14 @@ struct PracticeView: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !session.enrolledWords.isEmpty && !finished {
-                    startButton
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 12)
-                        .background(Color(.systemGroupedBackground))
+                if !session.enrolledWords.isEmpty {
+                    Group {
+                        if !finished { startButton }
+                        else if session.canStartExtraPractice { extraButton }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .background(Color(.systemGroupedBackground))
                 }
             }
             .onChange(of: phase) {
@@ -238,6 +241,20 @@ struct PracticeView: View {
     }
 
     private var studyDay: Date { session.plan.day(containing: session.now()) }
+
+    private var extraButton: some View {
+        Button {
+            do {
+                if try session.startExtraPractice() { path = [.extra(studyDay)] }
+            } catch { failed = true }
+        } label: {
+            Label("再練一下", systemImage: "plus.circle")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(!pendingEdits.isEmpty)
+    }
+
     private var pendingExtraDay: Date? {
         guard let shown = session.presentation, shown.extra == true else { return nil }
         return shown.day.map(session.plan.localStart) ?? session.plan.day(containing: shown.date)
@@ -537,13 +554,12 @@ private struct QuizView: View {
     @State private var pauseID: UUID?
     @State private var report: Report?
     @State private var failed = false
-    @State private var optedInDay: Date?
     @State private var needsRetry = false
 
     private var studyDay: Date { session.plan.day(containing: session.now()) }
     private var extraDay: Date? {
         if case .extra(let day) = mode { return day }
-        return optedInDay
+        return nil
     }
     private var isExtra: Bool { extraDay != nil }
     private var number: Int { mode.questionNumber(in: session) }
@@ -612,12 +628,6 @@ private struct QuizView: View {
                 } actions: {
                     Button("完成") { dismiss() }
                     .buttonStyle(.borderedProminent)
-                    Button("繼續加練") {
-                        save {
-                            optedInDay = studyDay
-                            try prepareQuestion()
-                        }
-                    }
                 }
             } else if needsRetry {
                 Button("再試一次") { save { try prepareQuestion() } }
@@ -772,8 +782,9 @@ private struct QuizView: View {
             return
         }
         guard let entry = session.current else {
-            needsRetry = true
             try session.stopActivity()
+            if isExtra { dismiss() }
+            else { needsRetry = true }
             return
         }
         try session.startActivity()
