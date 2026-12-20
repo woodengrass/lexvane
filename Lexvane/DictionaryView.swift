@@ -16,7 +16,7 @@ struct DictionaryView: View {
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = catalog.dictionaryMatches(catalog.search(term))
+        let recent = term.isEmpty ? catalog.dictionaryMatches(session?.recent ?? [], limit: 20) : []
         NavigationStack(path: $path) {
             List {
                 if let session, term.isEmpty, !session.undoableIDs.isEmpty {
@@ -28,49 +28,52 @@ struct DictionaryView: View {
                         Text("保留考試用字與已出題的單字。")
                     }
                 }
-                if let session, term.isEmpty && !session.recent.isEmpty {
-                    Section("最近查詢") { rows(catalog.dictionaryMatches(session.recent, limit: 3)) }
-                }
-                if matches.isEmpty {
-                    let suggestions = catalog.suggestions(term)
-                    if !suggestions.isEmpty {
-                        Section("拼字建議") { rows(suggestions) }
+                if term.isEmpty {
+                    if !recent.isEmpty {
+                        Section("最近查詢") { rows(recent) }
                     }
-                }
-                Section {
+                } else {
+                    let matches = catalog.dictionaryMatches(catalog.search(term))
                     if matches.isEmpty {
-                        let target = ReportTarget.missing(query)
-                        ContentUnavailableView {
-                            Label("尚未收錄「\(term)」", systemImage: "magnifyingglass").lineLimit(2)
-                        } description: {
-                            Text("請確認拼字，或試試原形。")
-                        } actions: {
-                            VStack(spacing: 16) {
-                                ReportButton(target: target, version: catalog.version, title: "回報缺詞")
-                                    .buttonStyle(.bordered)
-                                if let url = target.cambridgeURL {
-                                    Link("到 Cambridge 查詢", destination: url)
-                                        .buttonStyle(.borderless)
-                                }
-                            }
-                            .labelStyle(.titleAndIcon)
+                        let suggestions = catalog.suggestions(term)
+                        if !suggestions.isEmpty {
+                            Section("拼字建議") { rows(suggestions) }
                         }
-                    } else {
-                        rows(matches)
                     }
-                } header: {
-                    if term.isEmpty {
-                        #if DEBUG
-                        Text(catalog.version == Catalog.preview.version ? "範例詞庫 · 未審核" : "離線詞庫")
-                        #else
-                        Text("離線詞庫")
-                        #endif
-                    } else {
-                        Text("搜尋結果")
+                    Section("搜尋結果") {
+                        if matches.isEmpty {
+                            let target = ReportTarget.missing(query)
+                            ContentUnavailableView {
+                                Label("尚未收錄「\(term)」", systemImage: "magnifyingglass").lineLimit(2)
+                            } description: {
+                                Text("請確認拼字，或試試原形。")
+                            } actions: {
+                                VStack(spacing: 16) {
+                                    ReportButton(target: target, version: catalog.version, title: "回報缺詞")
+                                        .buttonStyle(.bordered)
+                                    if let url = target.cambridgeURL {
+                                        Link("到 Cambridge 查詢", destination: url)
+                                            .buttonStyle(.borderless)
+                                    }
+                                }
+                                .labelStyle(.titleAndIcon)
+                            }
+                        } else {
+                            rows(matches)
+                        }
                     }
                 }
             }
             .listStyle(.plain)
+            .overlay {
+                if term.isEmpty && recent.isEmpty {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 96, weight: .light))
+                        .foregroundStyle(.secondary.opacity(0.24))
+                        .accessibilityLabel("沒有最近查詢")
+                        .allowsHitTesting(false)
+                }
+            }
             .navigationTitle("字典")
             .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋英文單字或詞形")
             .onChange(of: searching) { if searching { interacting = true } }
