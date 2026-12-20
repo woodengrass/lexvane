@@ -3,19 +3,19 @@ import UniformTypeIdentifiers
 
 struct ExamListView: View {
     let session: StudySession
+    @Environment(\.locale) private var locale
     @State private var creating = false
 
     var body: some View {
         NavigationStack {
             List {
                 let now = session.now()
-                rows("準備中", session.exams.filter { $0.isActive(at: now) })
-                rows("已結束", session.exams.filter { !$0.isActive(at: now) }.reversed())
+                rows("準備中", session.exams.filter { $0.isActive(at: now) }, at: now)
+                rows("已結束", session.exams.filter { !$0.isActive(at: now) }.reversed(), at: now)
             }
             .overlay {
                 if session.exams.isEmpty {
-                    ContentUnavailableView("尚未加入考試", systemImage: "calendar",
-                                           description: Text("按右上角的「＋」設定考期與範圍。所有考試與平常學習共用每日時間。"))
+                    ContentUnavailableView("尚未加入考試", systemImage: "calendar")
                 }
             }
             .navigationTitle("考試")
@@ -26,20 +26,26 @@ struct ExamListView: View {
         }
     }
 
-    @ViewBuilder private func rows(_ title: String, _ exams: [StudyExam]) -> some View {
+    @ViewBuilder private func rows(_ title: String, _ exams: [StudyExam], at now: Date) -> some View {
         if !exams.isEmpty {
-            let available = session.enrolled
             Section(title) {
                 ForEach(exams) { exam in
+                    let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
                     NavigationLink {
                         ExamDetail(session: session, id: exam.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(exam.name).font(.headline)
-                            let missing = exam.items.filter { $0.wordID.map(available.contains) != true }.count
-                            Text("\(exam.dateLabel) · 共 \(exam.items.count) 項 · 缺詞 \(missing)")
+                            Text(exam.dateLabel(locale: locale))
                                 .font(.subheadline).foregroundStyle(.secondary)
+                            ProgressView(value: progress.checkedFraction)
+                                .accessibilityLabel("雙向已測")
+                                .accessibilityValue(progress.checkedCount)
+                            if progress.available == 0 {
+                                Text("無可學詞").font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
+                        .padding(.vertical, 4)
                     }
                 }
             }
@@ -48,8 +54,51 @@ struct ExamListView: View {
 }
 
 private extension StudyExam {
-    var dateLabel: String {
-        deadline.formatted(Date.FormatStyle(date: .numeric, time: .omitted, timeZone: timeZone))
+    func dateLabel(locale: Locale) -> String {
+        deadline.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: locale, timeZone: timeZone))
+    }
+
+    func daysRemaining(at now: Date) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: deadline).day ?? 0
+    }
+}
+
+private extension ExamProgress {
+    var checkedFraction: Double { available == 0 ? 0 : Double(both) / Double(available) }
+    var checkedCount: String { available == 0 ? "無可學詞" : "\(both)/\(available)" }
+}
+
+private struct ExamProgressRing: View {
+    let progress: ExamProgress
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle().strokeBorder(.tint.opacity(0.16), lineWidth: 12)
+                if progress.both > 0 {
+                    Circle().inset(by: 6)
+                        .trim(from: 0, to: progress.checkedFraction)
+                        .stroke(.tint, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .frame(width: 148, height: 148)
+            .overlay {
+                Text(progress.available == 0 ? "—" : progress.checkedCount)
+                    .font(.title.monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .padding(.horizontal, 18)
+            }
+            Text(progress.available == 0 ? "無可學詞" : "雙向已測")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("雙向已測")
+        .accessibilityValue(progress.checkedCount)
     }
 }
 
@@ -242,6 +291,7 @@ private struct ExamDetail: View {
     let session: StudySession
     let id: UUID
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var editing = false
     @State private var removing = false
     @State private var failed = false
@@ -249,37 +299,42 @@ private struct ExamDetail: View {
     var body: some View {
         if let exam = session.exams.first(where: { $0.id == id }) {
             let now = session.now()
+            let active = exam.isActive(at: now)
             let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
             List {
                 Section {
-                    LabeledContent("考試日期", value: exam.dateLabel)
-                    items("完整範圍", exam.items)
-                    LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
-                    items("未收錄", progress.missing)
-                    items("可學但未接觸", progress.unseen)
-                    items("高風險", progress.atRisk)
-                } footer: {
-                    Text("以 \(exam.timeZoneID) 考試當日零時為期限。高風險包含已到期或上次間隔檢查答錯的項目。")
+                    VStack(spacing: 12) {
+                        ExamProgressRing(progress: progress)
+                        Text(exam.dateLabel(locale: locale))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                        Text(active ? "剩 \(exam.daysRemaining(at: now)) 天" : "已結束")
+                            .font(.subheadline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .multilineTextAlignment(.center)
                 }
                 Section {
-                    evidence("英選中", progress.english, progress.total)
-                    items("英選中未驗證（可學）", progress.english.unchecked)
-                    evidence("中選英", progress.chinese, progress.total)
-                    items("中選英未驗證（可學）", progress.chinese.unchecked)
-                    LabeledContent("雙向皆已驗證", value: "\(progress.both) / \(progress.total)")
-                } header: {
-                    Text("目前進度 · 最近一次獨立間隔檢查")
-                } footer: {
-                    Text("答錯也算有驗證。翻卡與等待選項不算間隔檢查。未收錄項目保留在總數中。")
+                    if active && !progress.atRisk.isEmpty {
+                        itemLink("待補強", progress.atRisk, icon: "exclamationmark.circle")
+                    }
+                    if active && progress.available > 0 {
+                        ForecastRow(session: session, exam: exam)
+                            .id(ForecastKey(exams: session.exams, step: session.step, minutes: session.dailyMinutes,
+                                            normal: session.normalMinutes, completed: session.todayCompleted))
+                    }
+                    NavigationLink {
+                        breakdown(exam, progress, active: active)
+                    } label: {
+                        Label("範圍與進度", systemImage: "list.bullet")
+                    }
                 }
-                if exam.isActive(at: now) {
-                    ForecastSection(session: session, exam: exam)
-                        .id(ForecastKey(exams: session.exams, step: session.step, minutes: session.dailyMinutes,
-                                        normal: session.normalMinutes, completed: session.todayCompleted))
-                } else {
-                    Text("考試已結束。保留考試範圍與學習紀錄，進度會隨平常複習更新。")
+                Section {
+                    Button("刪除考試", role: .destructive) { removing = true }
                 }
-                Button("刪除考試", role: .destructive) { removing = true }
             }
             .navigationTitle(exam.name)
             .toolbar { Button("編輯") { editing = true } }
@@ -293,30 +348,51 @@ private struct ExamDetail: View {
         }
     }
 
-    @ViewBuilder private func items(_ title: String, _ list: [ExamItem]) -> some View {
+    private func breakdown(_ exam: StudyExam, _ progress: ExamProgress, active: Bool) -> some View {
+        List {
+            Section("範圍") {
+                itemLink("完整範圍", exam.items)
+                LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
+                itemLink("未收錄", progress.missing)
+                itemLink("未接觸", progress.unseen)
+                if !active { itemLink("待補強", progress.atRisk) }
+            }
+            direction("英選中", progress.english, total: progress.available)
+            direction("中選英", progress.chinese, total: progress.available)
+        }
+        .navigationTitle("範圍與進度")
+    }
+
+    @ViewBuilder private func itemLink(_ title: String, _ list: [ExamItem], icon: String? = nil) -> some View {
         if list.isEmpty {
             LabeledContent(title, value: "0")
         } else {
             NavigationLink {
                 let entries = Dictionary(uniqueKeysWithValues: session.catalog.words.map { ($0.id, $0) })
                 List(list, id: \.self) { item in
-                    if let id = item.wordID, let word = entries[id] { WordLabel(entry: word) }
+                    if let id = item.wordID, session.enrolled.contains(id), let word = entries[id] { WordLabel(entry: word) }
                     else { LabeledContent(item.term, value: "未收錄") }
                 }.navigationTitle(title)
-            } label: { LabeledContent(title, value: "\(list.count)") }
+            } label: {
+                if let icon {
+                    Label("\(title) \(list.count)", systemImage: icon)
+                } else {
+                    LabeledContent(title, value: "\(list.count)")
+                }
+            }
         }
     }
 
-    private func evidence(_ title: String, _ direction: ExamProgress.Direction, _ total: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.headline)
-            Text("答對 \(direction.correct) / \(total) · 已驗證 \(direction.checked) / \(total)")
+    private func direction(_ title: String, _ direction: ExamProgress.Direction, total: Int) -> some View {
+        Section(title) {
+            LabeledContent("已測", value: "\(direction.checked) / \(total)")
             if direction.checked > 0 {
-                Text("已驗證正確率 \(Double(direction.correct) / Double(direction.checked), format: .percent.precision(.fractionLength(0)))")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                LabeledContent("最近答對", value: "\(direction.correct) / \(direction.checked)")
+                LabeledContent("正確率", value: (Double(direction.correct) / Double(direction.checked))
+                    .formatted(.percent.precision(.fractionLength(0))))
             }
+            itemLink("\(title)未測", direction.unchecked)
         }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -328,7 +404,7 @@ private struct ForecastKey: Hashable {
     let completed: Int
 }
 
-private struct ForecastSection: View {
+private struct ForecastRow: View {
     let session: StudySession
     let exam: StudyExam
     @State private var scenarios: [ExamForecast.Scenario] = []
@@ -336,7 +412,7 @@ private struct ForecastSection: View {
     @State private var failed = false
 
     var body: some View {
-        Section {
+        Group {
             if running {
                 HStack {
                     ProgressView("預估中")
@@ -357,30 +433,46 @@ private struct ForecastSection: View {
                         running = false
                     }
                 }
+            } else if let usual = scenarios.first {
+                DisclosureGroup {
+                    ForEach(scenarios, id: \.title) { scenario in scenarioRow(scenario) }
+                    Button("重新預估") { running = true }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("考前預估").font(.headline)
+                            Text(summary(usual)).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "chart.line.uptrend.xyaxis")
+                    }
+                }
             } else {
                 if failed { Text("無法完成預估") }
-                ForEach(scenarios, id: \.title) { scenario in
-                    let p = scenario.progress
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("\(scenario.title) · 每日約 \(scenario.dailyTime)").font(.headline)
-                        Text("已接觸 \(p.reached) / \(p.total) · 可學但未接觸 \(p.unseen.count)")
-                        Text("雙向已驗證 \(p.both) / \(p.total)")
-                        Text("英選中已驗證 \(p.english.checked) · 中選英已驗證 \(p.chinese.checked)")
-                        Text("尚缺雙向驗證 \(p.total - p.both) 項，含未收錄 \(p.missing.count) 項")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.subheadline).accessibilityElement(children: .combine)
-                }
                 Button("重新預估") { failed = false; running = true }
             }
-        } header: {
-            Text(scenarios.first?.truncated == true ? "近期粗估 · 僅模擬前 90 個學習日" : "考前預估")
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                if session.recentDailySeconds == nil { Text("近期紀錄不足，以假設時間比較。") }
-                Text("所有考試共用時間。今天以 \(session.dailyMinutes) 分鐘按情境比例估算，再扣除已用時間。保守情境假設投入再減半，每題多花四分之一時間。")
-                Text("依通用高中重要義項與用法安排。實際投入與作答會有波動，情境僅供參考，不代表考試分數。時間不足時會延後部分複習，可增加時間或調整期限。")
-            }
         }
+    }
+
+    private func summary(_ scenario: ExamForecast.Scenario) -> String {
+        let remaining = scenario.progress.available - scenario.progress.both
+        if remaining == 0 { return "按設定可測完可學詞" }
+        if scenario.truncated { return "前 90 個學習日後，還差 \(remaining) 項" }
+        return "按設定還差 \(remaining) 項"
+    }
+
+    private func scenarioRow(_ scenario: ExamForecast.Scenario) -> some View {
+        let p = scenario.progress
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(scenario.title).font(.headline)
+            Text("每日約 \(scenario.dailyTime)").foregroundStyle(.secondary)
+            if scenario.truncated { Text("前 90 個學習日").foregroundStyle(.secondary) }
+            Text("雙向已測 \(p.checkedCount)")
+            Text("英選中 \(p.english.checked) · 中選英 \(p.chinese.checked)")
+            Text("已接觸 \(p.reached) · 未接觸 \(p.unseen.count)")
+            if !p.missing.isEmpty { Text("未收錄 \(p.missing.count) 項").foregroundStyle(.secondary) }
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
     }
 }
