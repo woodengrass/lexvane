@@ -16,6 +16,34 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    @MainActor
+    func testNinetyMinuteSettingSurvivesBackupAndIncreasesThePlan() async throws {
+        let source = store("source")
+        let study = try source.open()
+        let longer = try XCTUnwrap(DailyPlan.selectableMinutes.first { $0 == 90 })
+        try study.add(words)
+        try study.prepareToday()
+
+        try await study.updateBudget(.normal(60))
+        let shortPlan = study.todayTarget
+        try await study.updateBudget(.normal(longer))
+        XCTAssertGreaterThan(study.todayTarget, shortPlan)
+
+        try await study.updateBudget(.today(60))
+        let shortOverride = study.todayTarget
+        try await study.updateBudget(.today(longer))
+        XCTAssertGreaterThan(study.todayTarget, shortOverride)
+        let longPlan = study.todayTarget
+
+        let reopened = try source.open()
+        let restored = try store("target").prepare(StudyBackup(data: source.export()))
+        for session in [reopened, restored] {
+            XCTAssertEqual(session.normalMinutes, 90)
+            XCTAssertEqual(session.todayMinutes, 90)
+            XCTAssertEqual(session.todayTarget, longPlan)
+        }
+    }
+
     func testRemovingAWordKeepsItsReviewAndResumesItAfterBackupRestore() throws {
         let source = store("source")
         let session = try source.open()

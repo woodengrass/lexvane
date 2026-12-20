@@ -22,6 +22,8 @@ struct StudyDay: Codable, Equatable {
 }
 
 struct DailyPlan {
+    static let selectableMinutes = 1...120
+
     let calendar: Calendar
     private let dayStartHour: Int
 

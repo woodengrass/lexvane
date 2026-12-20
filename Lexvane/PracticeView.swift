@@ -420,7 +420,6 @@ private struct AdditionHistoryView: View {
 
 private struct DailyTimeSheet: View {
     private enum Scope { case today, daily }
-    private static let allowedMinutes = 1...60
 
     let initialNormal: Int
     let initialToday: Int?
@@ -458,11 +457,11 @@ private struct DailyTimeSheet: View {
                         .accessibilityHidden(true)
                 }
                 Picker(scope == .today ? "今天的分鐘數" : "每天的分鐘數", selection: selection) {
-                    ForEach(Self.allowedMinutes, id: \.self) { value in
+                    ForEach(DailyPlan.selectableMinutes, id: \.self) { value in
                         Text("\(value) 分鐘").tag(value)
                     }
                     // Older backups can contain values above the picker’s range.
-                    if !Self.allowedMinutes.contains(initial) {
+                    if !DailyPlan.selectableMinutes.contains(initial) {
                         Text("\(initial) 分鐘").tag(initial)
                     }
                 }
