@@ -9,8 +9,8 @@ TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate
 XCTEST := awk '{ print } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
 	END { if (!ran) { print "Missing nonzero XCTest summary" > "/dev/stderr"; exit 1 } }'
 
-.PHONY: check check-reports
-check: check-reports
+.PHONY: check check-reports check-site
+check: check-reports check-site
 	set -eo pipefail; \
 	if [[ -z "$$UDID" ]]; then \
 		UDID=$$(xcrun simctl list devices available | awk '\
@@ -31,6 +31,9 @@ check: check-reports
 check-reports:
 	set -o pipefail; npm --prefix services/reports test | awk '{ print } /^# pass [1-9][0-9]*$$/ { ran=1 } \
 		END { if (!ran) { print "No passing Worker tests" > "/dev/stderr"; exit 1 } }'
+
+check-site:
+	node services/site/build.js --preview
 
 RELEASE_BUILD := xcodebuild -quiet -scheme Lexvane -configuration Release -destination 'generic/platform=iOS' \
 	'OTHER_SWIFT_FLAGS=$$(inherited) -D LEXVANE_PRODUCTION_REPORTS' \

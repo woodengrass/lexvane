@@ -45,5 +45,10 @@
 - 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
 - 模擬器搖晃：`xcrun simctl spawn "$UDID" notifyutil -p com.apple.UIKit.SimulatorShake`
 - 問題回報在非 Debug 直送正式區；合併後的 `node services/reports/deploy.js` 先以 `schema.sql` 遷移兩個 D1，再部署 Worker，`reports-production` 的 Cloudflare 權杖須含帳戶的 D1 Write 權限。
+- 安裝官網工具（Node 24.22+）：`npm --prefix services/site ci --no-audit --no-fund`
+- 官網檢查：`make check-site`（也包含在 `make check`；建置頁面並檢查站內連結，缺發布資料時使用示範值）
+- 建置官網：`npm --prefix services/site run build`（`services/site/release.json` 的蒐集者、聯絡信箱及生效日必填）
+- 本機預覽官網：`npm --prefix services/site run preview`（`http://127.0.0.1:8788/privacy` 顯示隱私權政策即可，Ctrl-C 停止）
+- 正式官網部署僅限合併到 `main`、檢查通過並確認發布資料後：`npm --prefix services/site run deploy`；CI 的 `site-production` 環境需 `CLOUDFLARE_ACCOUNT_ID` 變數與 `CLOUDFLARE_API_TOKEN` 密鑰（帳戶 Workers Scripts Write；用 Workers 角色時首次建立需帳戶級 Workers Admin。`lexvane.app` zone 需 Zone Read 與 Workers Routes Write）；Cloudflare Custom Domains 自動為 `lexvane.app` 與 `www.lexvane.app` 建立 DNS 與 TLS。
 - 以 OpenRouter 複核詞批（金鑰放 `.agent/openrouter.key`，已 gitignore）：`python3 tools/ContentKit/review_batch.py "$BATCH" --backend openrouter --model google/gemini-4-hydrogen --effort high`（每次呼叫的 token 與 USD 記入 `receipt.json`）
 - 修改 `content/vocabulary/phrase-only-pos.jsonl` 前先取得匯入鎖（`until mkdir .agent/import.lock; do sleep 3; done` … `rmdir .agent/import.lock`），否則並行的匯入會以舊版覆寫

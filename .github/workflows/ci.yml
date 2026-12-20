@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       reports: ${{ steps.changes.outputs.reports }}
+      site: ${{ steps.changes.outputs.site }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -36,12 +37,17 @@ jobs:
         run: |
           changes=$(git diff --name-only "$BEFORE" HEAD -- services/reports/)
           if [[ -n "$changes" ]]; then echo "reports=true" >> "$GITHUB_OUTPUT"; fi
+          changes=$(git diff --name-only "$BEFORE" HEAD -- services/site/ docs/privacy.md)
+          if [[ -n "$changes" ]]; then echo "site=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '^24.22.0'
           cache: npm
-          cache-dependency-path: services/reports/package-lock.json
+          cache-dependency-path: |
+            services/reports/package-lock.json
+            services/site/package-lock.json
       - run: npm --prefix services/reports ci --no-audit --no-fund
+      - run: npm --prefix services/site ci --no-audit --no-fund
       - run: make check
 
   deploy:
@@ -80,3 +86,48 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node services/reports/deploy.js
+
+  deploy-site:
+    name: Deploy Lexvane site
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.site == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: site-production
+    concurrency:
+      group: site-production
+      queue: max
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a merged PR and the current site revision
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changes=$(git diff --name-only HEAD origin/main -- services/site/ docs/privacy.md)
+          if [[ -n "$changes" ]]; then exit 0; fi
+          merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq 'any(.[]; .base.ref == "main" and .merged_at != null)')
+          if [[ "$merged" == true ]]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v7.2.0
+        if: steps.current.outputs.deploy == 'true'
+        with:
+          node-version: '^24.22.0'
+          cache: npm
+          cache-dependency-path: services/site/package-lock.json
+      - if: steps.current.outputs.deploy == 'true'
+        run: npm --prefix services/site ci --no-audit --no-fund
+      - name: Update lexvane-site
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_SEND_TELEMETRY: 'false'
+        run: npm --prefix services/site run deploy
