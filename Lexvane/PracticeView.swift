@@ -14,6 +14,7 @@ struct PracticeView: View {
     @State private var pendingEdits: [StudySession.BudgetEdit] = []
     @State private var showingDailyTime = false
     @State private var showingAdditions = false
+    @State private var dailyTimeHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .largeTitle) private var ringSize = 264.0
 
     private var minutes: (normal: Int, today: Int?) {
@@ -30,9 +31,12 @@ struct PracticeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             GeometryReader { space in
-                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.55)
+                let gap: CGFloat = 24
+                let verticalPadding = min(24, space.size.height * 0.045)
+                let availableForRing = space.size.height - dailyTimeHeight - gap - 2 * verticalPadding
+                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.55, max(120, availableForRing))
                 ScrollView {
-                    VStack(spacing: 24) {
+                    VStack(spacing: 0) {
                         let notices = session.correctionNotices
                         if !notices.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -45,6 +49,7 @@ struct PracticeView: View {
                             }
                             .font(.footnote)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, gap)
                         }
                         Spacer(minLength: 0)
                         Group {
@@ -59,9 +64,12 @@ struct PracticeView: View {
                         }
                         .frame(width: max(0, diameter), height: max(0, diameter))
                         dailyTime
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dailyTimeHeight = $0 }
+                            .padding(.top, gap)
                         Spacer(minLength: 0)
                     }
-                    .padding(24)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, verticalPadding)
                     .frame(minHeight: space.size.height)
                     .frame(maxWidth: .infinity)
                 }
