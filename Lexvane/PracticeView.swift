@@ -14,7 +14,7 @@ struct PracticeView: View {
     @State private var pendingEdits: [StudySession.BudgetEdit] = []
     @State private var showingDailyTime = false
     @State private var showingAdditions = false
-    @ScaledMetric(relativeTo: .largeTitle) private var ringSize = 228.0
+    @ScaledMetric(relativeTo: .largeTitle) private var ringSize = 264.0
 
     private var minutes: (normal: Int, today: Int?) {
         var value = (normal: session.normalMinutes, today: session.todayMinutes)
@@ -30,7 +30,7 @@ struct PracticeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             GeometryReader { space in
-                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.52)
+                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.55)
                 ScrollView {
                     VStack(spacing: 24) {
                         let notices = session.correctionNotices
@@ -102,18 +102,19 @@ struct PracticeView: View {
     private var dailyTime: some View {
         let today = minutes.today ?? minutes.normal
         let usual = minutes.normal
-        let todayLabel = Text("\(today) 分鐘").font(.subheadline.monospacedDigit())
+        let todayLabel = Text("\(today) 分鐘").font(.title3.weight(.semibold).monospacedDigit())
         let usualLabel = HStack(spacing: 4) {
             Image(systemName: "repeat")
             Text("\(usual)")
         }
-        .font(.caption2.monospacedDigit())
+        .font(.footnote.monospacedDigit())
         .foregroundStyle(.secondary)
         return Button {
             showingDailyTime = true
         } label: {
-            HStack {
+            HStack(spacing: 10) {
                 Image(systemName: "clock")
+                    .font(.title3)
                     .foregroundStyle(.secondary)
                 if today == usual {
                     todayLabel
@@ -132,8 +133,9 @@ struct PracticeView: View {
                 }
             }
             .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 44)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .frame(minHeight: 56)
             .background(.thinMaterial, in: Capsule())
             .contentShape(Rectangle())
         }
@@ -237,28 +239,55 @@ struct PracticeView: View {
 private struct AdditionHistoryView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
-    @State private var removing: AdditionBatch?
+    @State private var expanded = Set<AdditionBatchID>()
+    @State private var selectingBatch: AdditionBatchID?
+    @State private var selectedWords = Set<String>()
+    @State private var removal: Removal?
     @State private var failed = false
+
+    private enum Removal {
+        case batch(AdditionBatchID)
+        case words(Set<String>)
+
+        var title: String {
+            switch self {
+            case .batch: "移除整批單字？"
+            case .words(let ids): "移除選取的 \(ids.count) 個單字？"
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             let batches = session.additionBatches
-            List {
-                ForEach(batches) { batch in
+            List(selection: selectingBatch == nil ? nil : $selectedWords) {
+                if let batch = batches.first(where: { $0.id == selectingBatch }) {
                     Section {
                         ForEach(batch.words) { word in
-                            WordLabel(entry: word)
-                                .swipeActions {
-                                    Button("移除", systemImage: "minus.circle", role: .destructive) {
-                                        do { try session.removeAdditions([word.id]) } catch { failed = true }
-                                    }
-                                }
+                            WordLabel(entry: word).tag(word.id)
                         }
                     } header: {
-                        header(batch)
+                        batchSummary(batch)
+                    }
+                } else {
+                    ForEach(batches) { batch in
+                        Section {
+                            header(batch)
+                            if expanded.contains(batch.id) {
+                                ForEach(batch.words) { word in
+                                    WordLabel(entry: word)
+                                        .swipeActions {
+                                            Button("移除", systemImage: "minus.circle", role: .destructive) {
+                                                remove(.words([word.id]))
+                                            }
+                                        }
+                                }
+                            }
+                        }
                     }
                 }
             }
+            .environment(\.editMode, .constant(selectingBatch == nil ? .inactive : .active))
             .overlay {
                 if batches.isEmpty {
                     Image(systemName: "list.bullet")
@@ -269,13 +298,26 @@ private struct AdditionHistoryView: View {
             }
             .navigationTitle("加入紀錄")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .confirmationDialog("移除整批單字？", isPresented: Binding(
-                get: { removing != nil }, set: { if !$0 { removing = nil } }
-            ), titleVisibility: .visible, presenting: removing) { batch in
-                Button("移除整批", role: .destructive) {
-                    do { try session.removeAdditions(batch: batch.id) } catch { failed = true }
+            .toolbar {
+                if selectingBatch != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消", action: leaveSelection)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("移除 \(selectedWords.count) 個", systemImage: "trash", role: .destructive) {
+                            removal = .words(selectedWords)
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .disabled(selectedWords.isEmpty)
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
                 }
+            }
+            .alert(removal?.title ?? "", isPresented: Binding(
+                get: { removal != nil }, set: { if !$0 { removal = nil } }
+            ), presenting: removal) { request in
+                Button("移除", role: .destructive) { remove(request) }
                 Button("取消", role: .cancel) {}
             }
             .modifier(SaveFailure(showing: $failed))
@@ -283,6 +325,44 @@ private struct AdditionHistoryView: View {
     }
 
     private func header(_ batch: AdditionBatch) -> some View {
+        let isExpanded = expanded.contains(batch.id)
+        return HStack(spacing: 4) {
+            Button {
+                withAnimation {
+                    if isExpanded { expanded.remove(batch.id) }
+                    else { expanded.insert(batch.id) }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    batchSummary(batch)
+                    Spacer(minLength: 0)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "已展開" : "已收合")
+            Menu {
+                Button("選取", systemImage: "checkmark.circle") {
+                    expanded.insert(batch.id)
+                    selectingBatch = batch.id
+                }
+                Button("移除整批", systemImage: "trash", role: .destructive) { removal = .batch(batch.id) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("這批單字的操作")
+        }
+    }
+
+    private func batchSummary(_ batch: AdditionBatch) -> some View {
         let source: (name: String, icon: String)
         switch batch.id {
         case .dictionary: source = ("字典加入", "book")
@@ -291,23 +371,41 @@ private struct AdditionHistoryView: View {
         }
         return HStack {
             Image(systemName: source.icon)
+                .foregroundStyle(.secondary)
                 .accessibilityLabel(source.name)
-            if let day = batch.id.day {
-                Text(day, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
-            } else if let dates = batch.id.legacyCalendarDates {
-                Text(dates, format: Date.IntervalFormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
-            } else {
-                Text("日期不詳")
+            VStack(alignment: .leading, spacing: 2) {
+                if let day = batch.id.day {
+                    Text(day, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+                } else if let dates = batch.id.legacyCalendarDates {
+                    Text(dates, format: Date.IntervalFormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+                } else {
+                    Text("日期不詳")
+                }
+                Text("\(batch.words.count) 個")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 4)
-            Menu {
-                Button("移除整批", systemImage: "trash", role: .destructive) { removing = batch }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func leaveSelection() {
+        selectingBatch = nil
+        selectedWords.removeAll()
+    }
+
+    private func remove(_ request: Removal) {
+        do {
+            switch request {
+            case .batch(let id):
+                try session.removeAdditions(batch: id)
+                expanded.remove(id)
+            case .words(let ids):
+                try session.removeAdditions(Array(ids))
+                if selectingBatch != nil { leaveSelection() }
             }
-            .accessibilityLabel("這批單字的操作")
+        } catch {
+            failed = true
         }
     }
 }
