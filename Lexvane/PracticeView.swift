@@ -500,7 +500,7 @@ private struct DailyTimeSheet: View {
             }
             .accessibilityAction(.escape) { dismiss() }
         }
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(315)])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(360)])
         .presentationDragIndicator(.visible)
     }
 }
