@@ -204,7 +204,7 @@ struct ReportButton: View {
 
     var body: some View {
         if case .missing = target, target.missingTerm == nil {
-            Text("一次只能回報一個英文單字或短片語（最多 4 個詞、60 字元）。清單請用「批次加入」，每行一個。")
+            Text("一次回報一個英文單字或短片語（最多 4 個詞、60 字元）。")
                 .font(.footnote)
         } else {
             Group {

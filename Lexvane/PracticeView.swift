@@ -61,9 +61,11 @@ struct PracticeView: View {
                     if !session.enrolledWords.isEmpty { progress }
                 }
                 if session.enrolledWords.isEmpty {
-                    ContentUnavailableView("還沒有學習單字",
-                                           systemImage: "rectangle.stack",
-                                           description: Text("到「字典」開啟詞條，點「加入學習」，或使用批次加入。"))
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 72, weight: .light))
+                        .foregroundStyle(.secondary.opacity(0.24))
+                        .frame(maxWidth: .infinity, minHeight: 156)
+                        .accessibilityLabel("還沒有學習單字")
                         .listRowBackground(Color.clear)
                 } else {
                     Section {
