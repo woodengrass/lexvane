@@ -104,13 +104,7 @@ struct PracticeView: View {
                 QuizView(session: session, mode: mode)
             }
             .sheet(isPresented: $showingDailyTime) {
-                DailyTimeSheet(initialMinutes: minutes.today ?? minutes.normal) { value, everyDay in
-                    if everyDay {
-                        enqueue([.normal(value), .today(nil)])
-                    } else {
-                        enqueue([.today(value == minutes.normal ? nil : value)])
-                    }
-                }
+                DailyTimeSheet(normal: minutes.normal, today: minutes.today, save: saveDailyTime)
             }
             .modifier(SaveFailure(showing: $failed))
         }
@@ -119,12 +113,16 @@ struct PracticeView: View {
     private var dailyTime: some View {
         let today = minutes.today ?? minutes.normal
         let usual = minutes.normal
-        let todayLabel = Text("今天 \(today) 分鐘").font(.headline.monospacedDigit())
-        let usualLabel = Text("平常 \(usual)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        let todayLabel = Text("\(today) 分鐘").font(.body.monospacedDigit())
+        let usualLabel = Label("\(usual)", systemImage: "repeat")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
         return Button {
             showingDailyTime = true
         } label: {
             HStack {
+                Image(systemName: "clock")
+                    .foregroundStyle(.secondary)
                 if today == usual {
                     todayLabel
                 } else {
@@ -144,17 +142,31 @@ struct PracticeView: View {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
             }
             .foregroundStyle(.primary)
             .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(today == usual ? "今天 \(today) 分鐘" : "今天 \(today) 分鐘，平常 \(usual) 分鐘")
+        .accessibilityLabel(today == usual ? "今天 \(today) 分鐘" : "今天 \(today) 分鐘、每天 \(usual) 分鐘")
+    }
+
+    private func saveDailyTime(normal: Int, editedToday: Int?) {
+        let normalEdits: [StudySession.BudgetEdit] = normal == minutes.normal ? [] : [.normal(normal)]
+        guard let editedToday else {
+            enqueue(normalEdits)
+            return
+        }
+        // Apply the override before changing the default, or clear it after the new default is set.
+        if editedToday == normal {
+            enqueue(normalEdits + [.today(nil)])
+        } else {
+            enqueue([.today(editedToday)] + normalEdits)
+        }
     }
 
     private func enqueue(_ edits: [StudySession.BudgetEdit]) {
+        guard !edits.isEmpty else { return }
         let wasIdle = pendingEdits.isEmpty
         pendingEdits.append(contentsOf: edits)
         guard wasIdle else { return }
@@ -243,60 +255,80 @@ struct PracticeView: View {
 }
 
 private struct DailyTimeSheet: View {
+    private enum Scope { case today, daily }
     private static let allowedMinutes = 1...60
 
-    let initialMinutes: Int
-    let save: (Int, Bool) -> Void
+    let initialNormal: Int
+    let initialToday: Int?
+    let save: (Int, Int?) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var textSize
-    @State private var minutes: Int
-    @State private var everyDay = false
+    @State private var scope = Scope.today
+    @State private var normal: Int
+    @State private var editedToday: Int?
 
-    init(initialMinutes: Int, save: @escaping (Int, Bool) -> Void) {
-        self.initialMinutes = initialMinutes
+    init(normal: Int, today: Int?, save: @escaping (Int, Int?) -> Void) {
+        initialNormal = normal
+        initialToday = today
         self.save = save
-        _minutes = State(initialValue: initialMinutes)
+        _normal = State(initialValue: normal)
+    }
+
+    private var todayMinutes: Int { editedToday ?? initialToday ?? normal }
+
+    private var todaySelection: Binding<Int> {
+        Binding(get: { todayMinutes }, set: { value in
+            guard value != todayMinutes else { return }
+            editedToday = value
+        })
     }
 
     var body: some View {
+        let selection = scope == .today ? todaySelection : $normal
+        let initial = scope == .today ? initialToday ?? initialNormal : initialNormal
         NavigationStack {
             ScrollView {
                 if textSize.isAccessibilitySize {
-                    Text("\(minutes) 分鐘")
+                    Text("\(selection.wrappedValue) 分鐘")
                         .font(.title2.monospacedDigit())
                         .accessibilityHidden(true)
                 }
-                Picker("分鐘", selection: $minutes) {
+                Picker(scope == .today ? "今天的分鐘數" : "每天的分鐘數", selection: selection) {
                     ForEach(Self.allowedMinutes, id: \.self) { value in
                         Text("\(value) 分鐘").tag(value)
                     }
                     // Older backups can contain values above the picker’s range.
-                    if !Self.allowedMinutes.contains(initialMinutes) {
-                        Text("\(initialMinutes) 分鐘").tag(initialMinutes)
+                    if !Self.allowedMinutes.contains(initial) {
+                        Text("\(initial) 分鐘").tag(initial)
                     }
                 }
                 .pickerStyle(.wheel)
+                .id(scope)
 
-                Toggle("之後每天都這樣", isOn: $everyDay)
-                    .padding(.horizontal)
+                Picker("時間範圍", selection: $scope) {
+                    Text("今天").tag(Scope.today)
+                    Text("每天").tag(Scope.daily)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
             }
             .navigationTitle("每日時間")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", systemImage: "xmark") { dismiss() }
-                        .labelStyle(.iconOnly)
+                    Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
-                        save(minutes, everyDay)
+                        save(normal, editedToday)
                         dismiss()
                     }
+                    .buttonStyle(.borderedProminent)
                 }
             }
             .accessibilityAction(.escape) { dismiss() }
         }
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(315)])
         .presentationDragIndicator(.visible)
     }
 }
