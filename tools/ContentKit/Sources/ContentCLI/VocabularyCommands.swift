@@ -20,18 +20,18 @@ enum VocabularyCommands {
         --revise includes current_article for each imported word. Submit complete replacements
         in the usual draft format. Import preserves sense IDs for matching POS and meaning;
         omitted senses are withdrawn. An intervening edit of the same entry invalidates the draft.
-        Build and verify require distribution rights and complete coverage. Only build-private
-        accepts local-* versions with privateMappings and private_pack rights for local development.
+        Build and verify require distribution rights for included content. S01 is attribution only.
+        Only build-private checks the local CEEC mapping and private_pack rights.
         Inputs under CONTENT_DIR:
-          sources/registry.jsonl, its evidence and sources/originals/<source_id> (S01 is a PDF)
-          ids/ledger.jsonl, \(CoverageMap.localPath) and coverage/ceec-rule.json
+          sources/registry.jsonl, its evidence, sources/originals/<included source_id>, ids/ledger.jsonl
+          build-private only: sources/originals/S01, \(CoverageMap.localPath) and coverage/ceec-rule.json
           vocabulary/records.jsonl (approved entry and sense documents)
           vocabulary/lessons.jsonl (one provenance and usage record per sense; usage.examples and
             usage.collocations are arrays of {english,translation}; at least one example required.
             Optional usage.card selects the first "example" or "collocation".)
           vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
           vocabulary/audit.json (kind: agent, inputsSHA256 covering all independently reviewed senses)
-          vocabulary/release.json (version, denominator, coverageSHA256, ruleSHA256, corrections)
+          vocabulary/release.json (version, corrections; local audit: denominator, coverageSHA256, ruleSHA256)
         Lessons and release use sorted compact JSON without escaped slashes. See VocabularyFixture.swift
         for the input hash calculation. Build never overwrites a pack. Verify rebuilds and compares bytes.
         Validation checks records only. It cannot authenticate a reviewer or establish legal authorization.
@@ -73,7 +73,7 @@ enum VocabularyCommands {
                 }
             }
             let scope = local ? "private" : (pack.version.hasPrefix("local-") ? "simulation" : "records-only")
-            print("valid=true command=vocabulary-\(operation) version=\(pack.version) mapped=\(pack.coverage.count)/\(pack.denominator) senses=\(pack.words.count) scope=\(scope) sha256=\(CKHash.sha256Hex(of: expected))")
+            print("valid=true command=vocabulary-\(operation) version=\(pack.version) entries=\(Set(pack.words.map(\.entryID)).count) senses=\(pack.words.count) scope=\(scope) sha256=\(CKHash.sha256Hex(of: expected))")
             return 0
         } catch let error as SourceGateFailure {
             if case let .permission(operation, status) = error.reason {
@@ -95,10 +95,17 @@ enum VocabularyBuilder {
     struct Release: Codable {
         let version: String
         let corrections: [VocabularyPack.Correction]
-        let denominator: Int
-        let coverageSHA256: String
-        let ruleSHA256: String
+        let denominator: Int?
+        let coverageSHA256: String?
+        let ruleSHA256: String?
         let privateMappings: [String: String]?
+
+        // Imported versions embed a local map count. Keep only the draft
+        // fingerprint in public IDs, including references to older editions.
+        func publicVersion(_ value: String) -> String {
+            value.replacingOccurrences(of: "^local-[0-9]+-([a-f0-9]{12})$", with: "release-$1",
+                                       options: .regularExpression)
+        }
     }
 
     /// One provenance attachment per sense. The entry lists all its attachments.
@@ -157,6 +164,9 @@ enum VocabularyBuilder {
         let releaseData = try Data(contentsOf: root.appendingPathComponent("vocabulary/release.json"))
         let release = try canonical(Release.self, releaseData)
         let rows = try rights.mapping(release: release, ledger: ledger)
+        let publishing = rights.purpose == .distribution && !rights.simulation
+        let version = publishing ? release.publicVersion(release.version) : release.version
+        guard version.hasPrefix("local-") != publishing else { throw ContractFailure("wrong_vocabulary_scope") }
         for change in release.corrections {
             guard try change.referencedSenseIDs().allSatisfy({ ledger.records[$0]?.kind == .sense }) else {
                 throw ContractFailure("unknown_historical_sense:\(change.fromVersion)")
@@ -214,7 +224,7 @@ enum VocabularyBuilder {
                     aliases: (e.aliases + e.variants).map(\.text), partOfSpeech: s.pos.label,
                     meaning: s.coreMeaningZhHant, usage: value.usage,
                     priority: priority, priorityReason: s.priorityReason,
-                    excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.sorted(),
+                    excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.filter { $0 != "S01" }.sorted(),
                     reviewSHA256: reviewHash))
             }
             guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
@@ -222,7 +232,6 @@ enum VocabularyBuilder {
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
         try reviews.validateAudit(words: words)
         words.sort { ($0.priority.rank, $0.word, $0.id) < ($1.priority.rank, $1.word, $1.id) }
-        let grouped = Dictionary(grouping: words, by: \.entryID)
         var index: [String: [String]] = [:]
         // Pack postings follow sense order, even when several entries share a form.
         for word in words {
@@ -230,8 +239,21 @@ enum VocabularyBuilder {
                 index[SearchIndex.normalizeKey(form), default: []].append(word.id)
             }
         }
-        let phraseOnly = try PhraseOnlyPOS.labels(root: root)
-        var coverage: [VocabularyPack.Mapping] = []
+        if !rows.isEmpty {
+            try auditCoverage(rows, words: words, index: index, phraseOnly: PhraseOnlyPOS.labels(root: root))
+        }
+        let corrections = release.corrections.map { change in
+            VocabularyPack.Correction(fromVersion: publishing ? release.publicVersion(change.fromVersion) : change.fromVersion,
+                withdrawnQuestionIDs: change.withdrawnQuestionIDs, affectedSenseIDs: change.affectedSenseIDs,
+                explanation: change.explanation)
+        }
+        return try VocabularyPack.encode(version: version, sources: rights.sources, wordlist: rights.wordlist,
+            words: words, index: index, corrections: corrections)
+    }
+
+    private static func auditCoverage(_ rows: [CoverageRow], words: [VocabularyPack.Word],
+                                      index: [String: [String]], phraseOnly: [String: Set<String>]) throws {
+        let grouped = Dictionary(grouping: words, by: \.entryID)
         for row in rows {
             guard let item = row.item, let id = row.entryId, let matches = grouped[id],
                   let candidates = index[SearchIndex.normalizeKey(item.headword)],
@@ -245,14 +267,10 @@ enum VocabularyBuilder {
             guard labels.count == parts.count, missing.isSubset(of: phraseOnly[item.headword] ?? []) else {
                 throw ContractFailure("missing_core_pos:\(item.originalId)")
             }
-            if row.recordType == .originalItem {
-                // A separate CEEC row may contain only the phrase-bound POS.
-                let targets = core.isEmpty ? matches.filter { $0.priority == .foundational } : core
-                coverage.append(.init(originalID: item.originalId, term: item.headword, senseIDs: targets.map(\.id)))
+            if row.recordType == .originalItem && !matches.contains(where: { $0.priority == .foundational }) {
+                throw ContractFailure("missing_core_pos:\(item.originalId)")
             }
         }
-        return try VocabularyPack.encode(version: release.version, sources: rights.sources, denominator: release.denominator,
-            coverage: coverage, words: words, index: index, corrections: release.corrections)
     }
 
     private struct Reviews {

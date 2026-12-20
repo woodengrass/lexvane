@@ -61,7 +61,7 @@ struct DictionaryView: View {
                 } header: {
                     if term.isEmpty {
                         #if DEBUG
-                        Text("範例詞庫 · 未審核")
+                        Text(catalog.version == Catalog.preview.version ? "範例詞庫 · 未審核" : "離線詞庫")
                         #else
                         Text("離線詞庫")
                         #endif
@@ -220,7 +220,9 @@ private struct EntryView: View {
                 usage(sense)
             }
             #if DEBUG
-            Section {} footer: { Text("範例詞庫 · 未審核") }
+            if version == Catalog.preview.version {
+                Section {} footer: { Text("範例詞庫 · 未審核") }
+            }
             #endif
         }
         .navigationTitle(initial.word)

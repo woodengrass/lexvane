@@ -7,8 +7,9 @@ final class VocabularySources {
     private let root: URL
     private let registry: [SourceRecord]
     let versions: [String: String]
-    private let purpose: SourcePurpose
+    let purpose: SourcePurpose
     let simulation: Bool
+    private(set) var wordlist: VocabularyPack.Wordlist?
     private var used: [String: VocabularyPack.Source] = [:]
     var sources: [VocabularyPack.Source] { used.values.sorted { $0.id < $1.id } }
 
@@ -20,11 +21,10 @@ final class VocabularySources {
         versions = try SourceRegistry.validate(registry, at: url).sourceVersions
         let locator = registry.first { $0.sourceID == "S01" }?.locator
         simulation = locator.flatMap { URL(string: $0)?.host?.lowercased() }?.hasSuffix(".invalid") == true
-        // Fail on the legal decision first, before opening any originals or
-        // requiring a release directory that cannot yet lawfully be populated.
-        _ = try SourcePermissionGate.authorize(sourceID: "S01", purpose: purpose, registry: registry)
-        try SourcePermissionGate.authorizePack(sourceID: "S01", purpose: purpose,
-                                               operations: [.retain, .extract, .localAnalysis], registry: registry)
+        if purpose == .privatePreview {
+            try SourcePermissionGate.authorizePack(sourceID: "S01", purpose: purpose,
+                                                   operations: [.retain, .extract, .localAnalysis], registry: registry)
+        }
     }
 
     private func original(_ id: String) throws -> URL {
@@ -33,8 +33,8 @@ final class VocabularySources {
     }
 
     func mapping(release: VocabularyBuilder.Release, ledger: IdentitySnapshot) throws -> [CoverageRow] {
-        guard (simulation || purpose == .privatePreview) == release.version.hasPrefix("local-"),
-              purpose == .privatePreview || release.privateMappings == nil else {
+        guard purpose == .privatePreview else { return [] }
+        guard release.version.hasPrefix("local-") else {
             throw ContractFailure("wrong_vocabulary_scope")
         }
         let map = root.appendingPathComponent(CoverageMap.localPath)
@@ -100,12 +100,11 @@ final class VocabularySources {
 
     func check(_ refs: [ContractSourceRef], method: DerivationMethod, versions pinned: [String: String]) throws -> String {
         let lexical = refs.filter { $0.sourceId != "S01" }
-        guard refs.contains(where: { $0.sourceId == "S01" && $0.operations.contains(.extract) }),
-              Set(refs.map(\.sourceId)).count == refs.count, !lexical.isEmpty,
+        guard Set(refs.map(\.sourceId)).count == refs.count, !lexical.isEmpty,
               lexical.contains(where: { !SourcePermissionGate.isReferenceOnly($0.operations) }),
               method != .reference, method != .extract || lexical.contains(where: { $0.operations.contains(.extract) }),
               method != .adapt || lexical.contains(where: { $0.operations.contains(.adapt) })
-        else { throw ContractFailure("missing_wordlist_or_lexical_origin") }
+        else { throw ContractFailure("missing_lexical_origin") }
         var dependencies: [String: [SourceAncestor]] = [:]
         var packed = Set<String>()
         func include(_ id: String, packing: Bool) throws {
@@ -119,7 +118,11 @@ final class VocabularySources {
             }
             dependencies[id] = row.ancestors
             guard VocabularyPack.isReleaseLabel(row.kind) else { throw ContractFailure("non_release_source:\(id)") }
-            if !packing {
+            if id == "S01" {
+                guard !packing, row.kind == "ceec_wordlist", row.effectiveFrom == 111,
+                      row.publicationDate == "2020-07-31" else { throw ContractFailure("invalid_wordlist_reference") }
+                wordlist = .init(locator: row.locator)
+            } else if !packing {
                 if used[id] == nil {
                     used[id] = .init(id: id, version: row.version, sourceVersion: version, contentSHA256: "",
                                      attribution: row.attribution, license: VocabularyPack.Source.referenceNotice)
@@ -136,7 +139,10 @@ final class VocabularySources {
             for ancestor in row.ancestors { try include(ancestor.sourceID, packing: packing) }
         }
         for ref in refs {
-            let citation = ref.sourceId != "S01" && SourcePermissionGate.isReferenceOnly(ref.operations)
+            // Historical lessons record the local headword extraction. The
+            // exported dictionary cites the list once and carries no rows.
+            let citation = SourcePermissionGate.isReferenceOnly(ref.operations)
+                || (ref.sourceId == "S01" && ref.operations == [.extract])
             if citation {
                 _ = try SourcePermissionGate.authorizeReference(sourceID: ref.sourceId, purpose: purpose, registry: registry)
             } else {

@@ -120,7 +120,7 @@ final class VocabularyRevisionTests: XCTestCase {
         try VocabularyBatch.run(["import", "--root", root.path, "--batch", "initial"])
         let result = try pack()
         XCTAssertEqual(result.words.map(\.partOfSpeech), ["名詞"])
-        XCTAssertEqual(result.coverage.first?.senseIDs, result.words.map(\.id))
+        XCTAssertEqual(result.index["glim"], result.words.map(\.id))
     }
 
     func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
@@ -173,7 +173,6 @@ final class VocabularyRevisionTests: XCTestCase {
         let updated = try pack()
         let now = Dictionary(uniqueKeysWithValues: updated.words.map { ($0.meaning, $0.id) })
         XCTAssertEqual(updated.words.count, replacement.count)
-        XCTAssertEqual(updated.denominator, 1)
         XCTAssertEqual(now["微光"], old["微光"])
         XCTAssertEqual(now["訊號"], old["訊號"])
         XCTAssertFalse(old.values.contains(try XCTUnwrap(now["暗示"])))

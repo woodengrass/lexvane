@@ -2,24 +2,27 @@ import SwiftUI
 
 @main
 struct LexvaneApp: App {
-    #if !DEBUG
-    private let vocabulary = Result { try BundledVocabulary.load() }
-    #endif
+    private let vocabulary = Result<BundledVocabulary?, Error> {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return nil }
+        #endif
+        return try BundledVocabulary.load()
+    }
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            StudyRoot(catalog: .preview, sources: [])
-            #else
             switch vocabulary {
             case .success(let pack?):
-                StudyRoot(catalog: pack.catalog, sources: pack.sources)
+                StudyRoot(catalog: pack.catalog, sources: pack.sources, wordlist: pack.wordlist)
             case .success(nil):
+                #if DEBUG
+                StudyRoot(catalog: .preview, sources: [], wordlist: nil)
+                #else
                 NoCatalog(damaged: false)
+                #endif
             case .failure:
                 NoCatalog(damaged: true)
             }
-            #endif
         }
     }
 }
@@ -27,6 +30,7 @@ struct LexvaneApp: App {
 private struct StudyRoot: View {
     let catalog: Catalog
     let sources: [VocabularyPack.Source]
+    let wordlist: VocabularyPack.Wordlist?
     private enum Page: Hashable { case dictionary, study, exams }
     @State private var page = Page.dictionary
     @State private var practicePath: [PracticeMode] = []
@@ -43,7 +47,7 @@ private struct StudyRoot: View {
     var body: some View {
         content.sheet(isPresented: $settings) {
             if let store {
-                DataSettings(store: store, session: session, version: catalog.version, sources: sources) { replacement in
+                DataSettings(store: store, session: session, version: catalog.version, sources: sources, wordlist: wordlist) { replacement in
                     practicePath = []
                     page = .dictionary
                     failed = false

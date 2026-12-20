@@ -6,6 +6,7 @@ struct DataSettings: View {
     let session: StudySession?
     let version: String
     let sources: [VocabularyPack.Source]
+    let wordlist: VocabularyPack.Wordlist?
     let replaced: (StudySession) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var document: BackupDocument?
@@ -50,19 +51,27 @@ struct DataSettings: View {
                         LabeledContent("App 版本", value: appVersion)
                     }
                     LabeledContent("詞庫版本", value: version)
-                    #if DEBUG
-                    Text("範例詞庫 · 未審核").foregroundStyle(.secondary)
-                    #else
-                    NavigationLink("詞庫來源與授權") {
-                        List(sources, id: \.id) { source in
-                            Section("\(source.id) · \(source.version)") {
-                                Text(source.attribution)
-                                Text(source.license)
+                    if sources.isEmpty {
+                        Text("範例詞庫 · 未審核").foregroundStyle(.secondary)
+                    } else {
+                        NavigationLink("詞庫來源與授權") {
+                            List {
+                                if let wordlist {
+                                    Section("\(wordlist.id) · \(wordlist.publisher)") {
+                                        Text(wordlist.title)
+                                        Text(wordlist.locator)
+                                    }
+                                }
+                                ForEach(sources, id: \.id) { source in
+                                    Section("\(source.id) · \(source.version)") {
+                                        Text(source.attribution)
+                                        Text(source.license)
+                                    }
+                                }
                             }
+                            .navigationTitle("詞庫來源與授權")
                         }
-                        .navigationTitle("詞庫來源與授權")
                     }
-                    #endif
                     NavigationLink("FSRS 授權") {
                         ScrollView {
                             if let url = Bundle.main.url(forResource: "FSRS-LICENSE", withExtension: "txt"),

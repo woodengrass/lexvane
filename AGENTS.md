@@ -30,6 +30,7 @@
 - 建置本機私人詞庫：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build-private --root content --out ".agent/vocabulary-$BATCH"`（限本機，輸出目錄不可重用）
 - 檢查本機詞庫：`make check-vocabulary VOCABULARY=".agent/vocabulary-$BATCH/LexvaneVocabulary.json"`
 - 依已核准來源建立詞彙包：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（不覆寫舊包；輸入說明：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary --help`）
+- Xcode Command‑R（Debug）完整詞庫：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（建置時若無 `.agent/vocabulary-release/LexvaneVocabulary.json` 則使用範例詞庫）
 - 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）
 - 發行前檢查：`make check-release`（通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不安裝、不上傳，不能取代真機及授權驗收）
 - 正式封存：僅限本人明確批准簽名後執行 `make archive-release`（先通過 `check-release`，沿用既有簽名設定，檢查 `.agent/Lexvane.xcarchive` 內的正式回報通道及詞庫；不覆寫、不上傳）。

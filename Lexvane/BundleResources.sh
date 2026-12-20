@@ -19,6 +19,9 @@ if [ "$CONFIGURATION" = Debug ] || { [ ! -e "$pack" ] && [ ! -L "$pack" ]; }; th
         echo "error: Archive / Install 須使用非 Debug 設定及已核准的 ${pack}。" >&2
         exit 1
     fi
+    if [ "$CONFIGURATION" = Debug ] && [ -f "$pack" ]; then
+        cp "$pack" "$destination"
+    fi
     exit 0
 fi
 

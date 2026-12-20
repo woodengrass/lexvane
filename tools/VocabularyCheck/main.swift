@@ -31,7 +31,7 @@ private struct Summary: Encodable {
     let version: String
     let policyVersion: String
     let choiceCount: Int
-    let denominator: Int
+    let entries: Int
     let senses: Int
     let searchable: Int
     let sensesWithExclusions: Int
@@ -110,7 +110,7 @@ private func check(_ path: String) throws {
         }
     }
     try emit(Summary(version: catalog.version, policyVersion: policy.policyVersion, choiceCount: count,
-                     denominator: pack.denominator, senses: catalog.words.count, searchable: searchable,
+                     entries: Set(catalog.dictionary.values.map(\.id)).count, senses: catalog.words.count, searchable: searchable,
                      sensesWithExclusions: withExclusions, withdrawnQuestions: paused.count, directions: totals))
 }
 

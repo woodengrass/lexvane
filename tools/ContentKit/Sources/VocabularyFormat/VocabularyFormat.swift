@@ -92,14 +92,22 @@ public struct VocabularyPack: Sendable {
         }
     }
 
-    public struct Mapping: Codable, Sendable {
-        public let originalID: String
-        public let term: String
-        public let senseIDs: [String]
+    public struct Wordlist: Codable, Sendable, Equatable {
+        public let id, title, publisher, locator: String
 
-        public init(originalID: String, term: String, senseIDs: [String]) {
-            self.originalID = originalID; self.term = term; self.senseIDs = senseIDs
+        public init(locator: String) {
+            id = "S01"
+            title = "高中英文參考詞彙表（111 學年度起適用）"
+            publisher = "大考中心"
+            self.locator = locator
         }
+    }
+
+    // Only v1/v2 decoding needs these fields to verify the original bytes.
+    private struct LegacyMapping: Codable, Sendable {
+        let originalID: String
+        let term: String
+        let senseIDs: [String]
     }
 
     public struct Correction: Codable, Sendable {
@@ -153,8 +161,9 @@ public struct VocabularyPack: Sendable {
         let schema: String
         let version: String
         let sources: [Source]
-        let denominator: Int
-        let coverage: [Mapping]
+        let wordlist: Wordlist?
+        let denominator: Int?
+        let coverage: [LegacyMapping]?
         let words: [Word]
         let index: [String: [String]]
         let corrections: [Correction]
@@ -168,8 +177,7 @@ public struct VocabularyPack: Sendable {
     private let payload: Payload
     public var version: String { payload.version }
     public var sources: [Source] { payload.sources }
-    public var denominator: Int { payload.denominator }
-    public var coverage: [Mapping] { payload.coverage }
+    public var wordlist: Wordlist? { payload.wordlist }
     public var words: [Word] { payload.words }
     public var index: [String: [String]] { payload.index }
     public var corrections: [Correction] { payload.corrections }
@@ -183,10 +191,10 @@ public struct VocabularyPack: Sendable {
     }
 
     #if SWIFT_PACKAGE
-    package static func encode(version: String, sources: [Source], denominator: Int, coverage: [Mapping],
+    package static func encode(version: String, sources: [Source], wordlist: Wordlist?,
                                words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
-        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v2", version: version, sources: sources,
-                                        denominator: denominator, coverage: coverage, words: words,
+        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v3", version: version, sources: sources,
+                                        wordlist: wordlist, denominator: nil, coverage: nil, words: words,
                                         index: index, corrections: corrections))
         try pack.validate()
         return try pack.bytes()
@@ -223,12 +231,23 @@ public struct VocabularyPack: Sendable {
             Self.isReleaseLabel(s) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
         }
         let legacy = payload.schema == "lexvane.vocabulary.v1"
-        guard legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
+        let current = payload.schema == "lexvane.vocabulary.v3"
+        guard current || legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
             throw Invalid.manifest
         }
         let sourceIDs = Set(sources.map(\.id))
         let citations = Set(sources.filter { $0.license == Source.referenceNotice }.map(\.id))
-        guard sourceIDs.count == sources.count, sourceIDs.contains("S01"), sources.allSatisfy({
+        if current {
+            guard payload.denominator == nil, payload.coverage == nil, !sourceIDs.contains("S01") else {
+                throw Invalid.manifest
+            }
+            if let wordlist {
+                guard wordlist == Wordlist(locator: wordlist.locator),
+                      let url = URL(string: wordlist.locator), url.scheme == "https", url.host != nil
+                else { throw Invalid.sources }
+            }
+        } else if wordlist != nil || !sourceIDs.contains("S01") { throw Invalid.sources }
+        guard sourceIDs.count == sources.count, sources.allSatisfy({
             identifier($0.id) && Self.isReleaseLabel($0.version) && present($0.attribution) && present($0.license)
                 && digest($0.sourceVersion) && (citations.contains($0.id)
                     ? $0.id != "S01" && $0.contentSHA256.isEmpty : digest($0.contentSHA256))
@@ -246,7 +265,7 @@ public struct VocabularyPack: Sendable {
                   forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
                   ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"].contains(word.partOfSpeech),
                   word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
-                  word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
+                  current || word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
                   entries[word.entryID, default: word.word] == word.word
             else { throw Invalid.word(word.id) }
@@ -285,11 +304,23 @@ public struct VocabularyPack: Sendable {
                   word.excludedSenseIDs.allSatisfy({ $0 != word.id && byID[$0]?.excludedSenseIDs.contains(word.id) == true })
             else { throw Invalid.exclusion(word.id) }
         }
-        guard denominator > 0, coverage.count == denominator,
+        if !current { try validateLegacyCoverage(byID: byID, entries: entries) }
+        for correction in corrections {
+            guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
+                  Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,
+                  Set(correction.affectedSenseIDs).count == correction.affectedSenseIDs.count else { throw Invalid.correction }
+            _ = try correction.referencedSenseIDs()
+        }
+    }
+
+    private func validateLegacyCoverage(byID: [String: Word], entries: [String: String]) throws {
+        guard let denominator = payload.denominator, let coverage = payload.coverage,
+              denominator > 0, coverage.count == denominator,
               Set(coverage.map(\.originalID)).count == denominator else { throw Invalid.coverage }
         var covered = Set<String>()
         for row in coverage {
-            guard present(row.originalID), let candidates = index[Self.key(row.term)],
+            guard !row.originalID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let candidates = index[Self.key(row.term)],
                   !row.senseIDs.isEmpty, Set(row.senseIDs).count == row.senseIDs.count,
                   let entry = row.senseIDs.first.flatMap({ byID[$0]?.entryID }),
                   row.senseIDs.allSatisfy({ candidates.contains($0) && byID[$0]?.entryID == entry
@@ -297,11 +328,5 @@ public struct VocabularyPack: Sendable {
             covered.insert(entry)
         }
         guard covered == Set(entries.keys) else { throw Invalid.coverage }
-        for correction in corrections {
-            guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
-                  Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,
-                  Set(correction.affectedSenseIDs).count == correction.affectedSenseIDs.count else { throw Invalid.correction }
-            _ = try correction.referencedSenseIDs()
-        }
     }
 }

@@ -3,12 +3,12 @@ import Foundation
 struct BundledVocabulary {
     let catalog: Catalog
     let sources: [VocabularyPack.Source]
-    let denominator: Int
+    let wordlist: VocabularyPack.Wordlist?
 
     init(data: Data) throws {
         let pack = try VocabularyPack.decode(data)
         sources = pack.sources
-        denominator = pack.denominator
+        wordlist = pack.wordlist
         func pair(_ value: VocabularyPack.Usage.Pair) -> DictionarySense.Pair {
             .init(english: value.english, translation: value.translation)
         }

@@ -49,7 +49,6 @@ final class BundledVocabularyTests: XCTestCase {
             return try BundledVocabulary(data: Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8))
         }
         let pack = try load(payload)
-        XCTAssertEqual(pack.denominator, 1)
         XCTAssertEqual(pack.sources.map(\.id), ["S01", "Z1"])
         XCTAssertEqual(pack.catalog.version, "2")
         let matches = pack.catalog.search("GLIMS")
