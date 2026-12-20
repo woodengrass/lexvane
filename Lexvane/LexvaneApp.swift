@@ -8,21 +8,38 @@ struct LexvaneApp: App {
         #endif
         return try BundledVocabulary.load()
     }
+    #if DEBUG && targetEnvironment(simulator)
+    private let qaStudyID = ProcessInfo.processInfo.environment["LEXVANE_QA_STUDY_ID"].flatMap(UUID.init(uuidString:))
+    #endif
 
     var body: some Scene {
         WindowGroup {
-            switch vocabulary {
-            case .success(let pack?):
-                StudyRoot(catalog: pack.catalog, sources: pack.sources, wordlist: pack.wordlist)
-            case .success(nil):
-                #if DEBUG
-                StudyRoot(catalog: .preview, sources: [], wordlist: nil)
-                #else
-                NoCatalog(damaged: false)
-                #endif
-            case .failure:
-                NoCatalog(damaged: true)
+            #if DEBUG && targetEnvironment(simulator)
+            if let qaStudyID, let defaults = UserDefaults(suiteName: qaStudyID.uuidString) {
+                StudyRoot(catalog: .preview, sources: [], wordlist: nil,
+                          storeFolder: .temporaryDirectory.appending(path: qaStudyID.uuidString))
+                    .defaultAppStorage(defaults)
+            } else {
+                bundledStudyRoot
             }
+            #else
+            bundledStudyRoot
+            #endif
+        }
+    }
+
+    @ViewBuilder private var bundledStudyRoot: some View {
+        switch vocabulary {
+        case .success(let pack?):
+            StudyRoot(catalog: pack.catalog, sources: pack.sources, wordlist: pack.wordlist)
+        case .success(nil):
+            #if DEBUG
+            StudyRoot(catalog: .preview, sources: [], wordlist: nil)
+            #else
+            NoCatalog(damaged: false)
+            #endif
+        case .failure:
+            NoCatalog(damaged: true)
         }
     }
 }
@@ -31,6 +48,7 @@ private struct StudyRoot: View {
     let catalog: Catalog
     let sources: [VocabularyPack.Source]
     let wordlist: VocabularyPack.Wordlist?
+    var storeFolder = URL.applicationSupportDirectory
     private enum Page: String { case dictionary, study, exams }
     private static let returnToStudyInterval: TimeInterval = 10 * 60
     @AppStorage("study.inactiveSince") private var inactiveSince: Double = 0
@@ -49,6 +67,10 @@ private struct StudyRoot: View {
     @State private var resumeOnFirstLaunch = false
     @State private var interacting = false
     @State private var pendingLookups: [(StudyWord, Date)] = []
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var qaClockTimes = ProcessInfo.processInfo.environment["LEXVANE_QA_CLOCK_TIMES"]?
+        .split(separator: ",").compactMap { TimeInterval($0) } ?? []
+    #endif
 
     var body: some View {
         content.sheet(isPresented: $settings) {
@@ -121,8 +143,15 @@ private struct StudyRoot: View {
         }
     }
 
+    private func absenceTimestamp() -> TimeInterval {
+        #if DEBUG && targetEnvironment(simulator)
+        if !qaClockTimes.isEmpty { return qaClockTimes.removeFirst() }
+        #endif
+        return Date.now.timeIntervalSinceReferenceDate
+    }
+
     private func recordDeparture() {
-        var timestamp = Date.now.timeIntervalSinceReferenceDate
+        var timestamp = absenceTimestamp()
         #if DEBUG && targetEnvironment(simulator)
         if let simulated = ProcessInfo.processInfo.environment["LEXVANE_QA_AWAY_SECONDS"],
            let seconds = TimeInterval(simulated) {
@@ -140,8 +169,9 @@ private struct StudyRoot: View {
     }
 
     private func resume(_ session: StudySession) {
+        let timestamp = absenceTimestamp()
         let longAbsence = inactiveSince != 0 &&
-            Date.now.timeIntervalSinceReferenceDate - inactiveSince >= Self.returnToStudyInterval
+            timestamp - inactiveSince >= Self.returnToStudyInterval
         inactiveSince = 0
         session.refreshTimeZone()
         defer {
@@ -195,7 +225,7 @@ private struct StudyRoot: View {
 
     private func load() async {
         do {
-            let store = StudyStore(folder: .applicationSupportDirectory, catalog: catalog, policy: try .bundled())
+            let store = StudyStore(folder: storeFolder, catalog: catalog, policy: try .bundled())
             self.store = store
             let (loaded, resumeOnFirstLaunch) = try await Self.restore(store, firstLaunch: lastPage == nil)
             while let (word, date) = pendingLookups.first {
