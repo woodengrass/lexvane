@@ -14,6 +14,18 @@ struct StudyExam: Codable, Identifiable, Hashable {
 
     var timeZone: TimeZone { TimeZone(identifier: timeZoneID) ?? .current }
 
+    static func calendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    static func selectableDates(at now: Date, timeZone: TimeZone) -> PartialRangeFrom<Date> {
+        let calendar = calendar(in: timeZone)
+        let today = calendar.startOfDay(for: now)
+        return today...
+    }
+
     func isActive(at date: Date) -> Bool { date < deadline }
 
     func progress(memory: MemoryModel, at date: Date, availableIDs: Set<String>? = nil) -> ExamProgress {

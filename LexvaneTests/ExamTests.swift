@@ -11,6 +11,23 @@ final class ExamTests: XCTestCase {
                   timeZoneID: "Asia/Taipei", items: items)
     }
 
+    func testSelectableExamDatesStartAtTomorrowInTheLocalTimeZone() throws {
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        // In Los Angeles the clocks spring forward on March 14, and in Tokyo
+        // this same instant is already March 15.
+        let now = try Date("2027-03-14T20:00:00Z", strategy: .iso8601)
+        let firstInLosAngeles = try Date("2027-03-15T07:00:00Z", strategy: .iso8601)
+        let firstInTokyo = try Date("2027-03-15T15:00:00Z", strategy: .iso8601)
+
+        for (zone, first) in [(losAngeles, firstInLosAngeles), (tokyo, firstInTokyo)] {
+            let selectable = StudyExam.selectableDates(at: now, timeZone: zone)
+            XCTAssertFalse(selectable.contains(first.addingTimeInterval(-1)))
+            XCTAssertFalse(selectable.contains(now))
+            XCTAssertTrue(selectable.contains(first))
+        }
+    }
+
     func testConfirmationKeepsMissingAndExplicitSecondSenseButCollapsesAliases() {
         let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
                               meaning: "拿", example: "", translation: "")
