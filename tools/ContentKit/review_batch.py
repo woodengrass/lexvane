@@ -130,7 +130,7 @@ def openrouter_call(prompt, model, effort):
         data=json.dumps({
             "model": model, "reasoning": {"effort": effort},
             "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"}, "max_tokens": 32768,
+            "response_format": {"type": "json_object"}, "max_tokens": 65536,
         }, ensure_ascii=False).encode("utf-8"))
     for attempt in range(3):
         try:
