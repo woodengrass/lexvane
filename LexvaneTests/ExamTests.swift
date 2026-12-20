@@ -52,6 +52,12 @@ final class ExamTests: XCTestCase {
         let removed = scope.removing(replacement, from: "TAKE\ntook", selections: [:], keeping: kept)
         XCTAssertEqual(removed.kept, [other])
         XCTAssertEqual(removed.text, "")
+
+        let stillUnlisted = ExamScope(catalog: Catalog(words: [], version: "new"))
+        XCTAssertEqual(stillUnlisted.resolve("TAKE", selections: [:], keeping: kept).map(\.item), kept)
+        let removedUnlisted = stillUnlisted.removing(withdrawn, from: "TAKE", selections: [:], keeping: kept)
+        XCTAssertEqual(removedUnlisted.kept, [other])
+        XCTAssertEqual(removedUnlisted.text, "")
     }
 
     func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {

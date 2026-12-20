@@ -142,7 +142,7 @@ struct ExamScope {
         -> (saved: [Row], added: [Row]) {
         var addedIDs = Set<String>()
         var byKey = [String: Row]()
-        let added = Catalog.importTerms(text).compactMap { term -> Row? in
+        let addedKeys = Catalog.importTerms(text).compactMap { term -> String? in
             let key = Catalog.key(term)
             guard byKey[key] == nil else { return nil }
             let choices = candidates[key] ?? []
@@ -151,21 +151,25 @@ struct ExamScope {
                           choices: choices)
             byKey[key] = row
             if let entry { addedIDs.insert(entry.id) }
-            return row
+            return key
         }
 
         let saved = items.map { item in
             let key = Catalog.key(item.term)
             let choices = candidates[key] ?? []
             if item.wordID.flatMap({ entries[$0] }) == nil {
-                if let exact = byKey[key], !exact.choices.isEmpty { return exact }
+                if let exact = byKey[key] {
+                    if !exact.choices.isEmpty { return exact }
+                    // Keep the saved identity when the re-entered spelling is still unlisted.
+                    byKey[key] = Row(source: exact.source, item: item, choices: [])
+                }
                 if choices.count == 1, let entry = choices.first, addedIDs.contains(entry.id) {
                     return Row(source: .saved(item), item: ExamItem(term: entry.word, wordID: entry.id), choices: choices)
                 }
             }
             return Row(source: .saved(item), item: item, choices: choices)
         }
-        return (saved, added)
+        return (saved, addedKeys.compactMap { byKey[$0] })
     }
 }
 
