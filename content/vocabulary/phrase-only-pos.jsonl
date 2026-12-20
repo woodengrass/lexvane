@@ -7,3 +7,5 @@
 {"lemma":"whatsoever","pos":"pronoun","phrase":"（無現代用法）","reason":"代名詞用法僅見古舊文學語，現代英文只用形容詞或加強語氣副詞，不作教學義項。"}
 {"lemma":"foul","pos":"adverb","phrase":"play foul; fall foul of","reason":"副詞用法主要見於 play foul（犯規、使詐）與 fall foul of（觸犯、與…起衝突）等固定片語；來源沒有可獨立成立的副詞義，留待片語階段處理。"}
 {"lemma":"orient","pos":"noun","phrase":"the Orient","reason":"名詞指「東方」（the Orient），屬過時且可能冒犯的說法，與 oriental 名詞同樣處理；其餘名詞義（珍珠光澤、日出方位）為古舊用法，不作教學義項。"}
+{"lemma":"incentive","pos":"adjective","phrase":"（無現代用法）","reason":"形容詞義（激勵的）屬舊用法，OEWN 未收；現代 incentive measures 等為名詞作定語，不作教學義項。"}
+{"lemma":"initiative","pos":"adjective","phrase":"（無現代用法）","reason":"形容詞只見於美國選舉制度的窄域用法（initiative state），且多屬名詞作定語，與名詞「公民創制案」重疊，不作教學義項。"}
