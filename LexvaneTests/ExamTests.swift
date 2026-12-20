@@ -28,14 +28,30 @@ final class ExamTests: XCTestCase {
         }
     }
 
-    func testConfirmationKeepsMissingAndExplicitSecondSenseButCollapsesAliases() {
+    func testConfirmationRequiresAnExplicitSenseAndCollapsesAliases() {
         let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
                               meaning: "拿", example: "", translation: "")
         let scope = ExamScope(catalog: Catalog(words: [word, other], version: "test"))
         let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:]).map(\.item)
-        XCTAssertEqual(items, [.init(term: "take", wordID: "ride"), .init(term: "café", wordID: nil)])
+        XCTAssertEqual(items, [.init(term: "TAKE", wordID: nil), .init(term: "take", wordID: "ride"),
+                               .init(term: "café", wordID: nil)])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "ride"]).compactMap(\.item.wordID), ["ride"])
         XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.item.wordID),
                        ["carry", "ride"])
+    }
+
+    func testReenteringAWithdrawnSenseReplacesItsExamRow() {
+        let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
+        let withdrawn = ExamItem(term: "take", wordID: "withdrawn")
+        let other = ExamItem(term: "unknown", wordID: nil)
+        let replacement = ExamItem(term: "take", wordID: "ride")
+        let kept = [withdrawn, other]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
+        XCTAssertEqual(scope.resolve("TAKE", selections: [:], keeping: kept).map(\.item), [replacement, other])
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item), [replacement, other])
+        let removed = scope.removing(replacement, from: "TAKE\ntook", selections: [:], keeping: kept)
+        XCTAssertEqual(removed.kept, [other])
+        XCTAssertEqual(removed.text, "")
     }
 
     func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
