@@ -168,6 +168,7 @@ private struct EntryView: View {
     let version: String
     let entry: DictionaryEntry
     let initial: StudyWord
+    private let supportingText = Color.primary.opacity(0.76)
     @State private var expandedExamples = Set<String>()
     @State private var reporting: StudyWord?
     @State private var failed = false
@@ -182,7 +183,7 @@ private struct EntryView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(part.id)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(supportingText)
                             .accessibilityAddTraits(.isHeader)
                         ForEach(Array(part.senses.enumerated()), id: \.element.id) { index, sense in
                             senseRow(sense, number: index + 1)
@@ -191,7 +192,7 @@ private struct EntryView: View {
                 }
                 #if DEBUG
                 if version == Catalog.preview.version {
-                    Text("範例詞庫 · 未審核").font(.footnote).foregroundStyle(.secondary)
+                    Text("範例詞庫 · 未審核").font(.footnote).foregroundStyle(supportingText)
                 }
                 #endif
             }
@@ -242,7 +243,7 @@ private struct EntryView: View {
             if !forms.isEmpty {
                 Text(forms.joined(separator: " · "))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(supportingText)
             }
         }
     }
@@ -269,7 +270,7 @@ private struct EntryView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(number).").foregroundStyle(.secondary)
+                    Text("\(number).")
                     Text(sense.study.meaning)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -289,46 +290,69 @@ private struct EntryView: View {
     }
 
     private func usage(_ sense: DictionarySense) -> some View {
-        let expanded = expandedExamples.contains(sense.id)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             if let first = sense.examples.first {
-                HStack(alignment: .top, spacing: 0) {
-                    example(first)
-                    if sense.examples.count > 1 {
-                        Button {
-                            if expanded { expandedExamples.remove(sense.id) }
-                            else { expandedExamples.insert(sense.id) }
-                        } label: {
-                            actionIcon(expanded ? "chevron.up" : "chevron.down", font: .footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(expanded ? "收合其他例句" : "展開其他例句")
-                    }
-                }
-                if expanded {
-                    ForEach(sense.examples.dropFirst(), id: \.english) { example($0) }
-                }
+                examples(first, for: sense)
             }
-            ForEach(sense.collocations, id: \.english) { pair in
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(pair.english).fontWeight(.medium)
-                        if let translation = pair.translation {
-                            Text(translation).foregroundStyle(.secondary)
-                        }
-                    }
-                    .fixedSize()
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(pair.english).fontWeight(.medium)
-                        if let translation = pair.translation {
-                            Text(translation).foregroundStyle(.secondary)
-                        }
-                    }
+            if !sense.collocations.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(sense.collocations, id: \.english) { collocation($0) }
                 }
-                .font(.subheadline)
+                .padding(.leading, 12)
             }
         }
+    }
+
+    private func examples(_ first: DictionarySense.Pair, for sense: DictionarySense) -> some View {
+        let expanded = expandedExamples.contains(sense.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            if sense.examples.count > 1 {
+                HStack(alignment: .top, spacing: 0) {
+                    example(first)
+                    Button {
+                        if expanded { expandedExamples.remove(sense.id) }
+                        else { expandedExamples.insert(sense.id) }
+                    } label: {
+                        actionIcon(expanded ? "chevron.up" : "chevron.down", font: .footnote.weight(.semibold))
+                            .foregroundStyle(supportingText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "收合其他例句" : "展開其他例句")
+                }
+            } else {
+                example(first)
+            }
+            if expanded {
+                ForEach(sense.examples.dropFirst(), id: \.english) { example($0) }
+            }
+        }
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(.tertiary)
+                .frame(width: 2)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func collocation(_ pair: DictionarySense.Pair) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(pair.english).fontWeight(.medium)
+                if let translation = pair.translation {
+                    Text(translation).foregroundStyle(supportingText)
+                }
+            }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pair.english).fontWeight(.medium)
+                if let translation = pair.translation {
+                    Text(translation).foregroundStyle(supportingText)
+                }
+            }
+        }
+        .font(.footnote)
     }
 
     private func enrollment(_ session: StudySession, word: StudyWord) -> some View {
@@ -381,7 +405,7 @@ private struct EntryView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value.english).font(.body).lineSpacing(3)
             if let translation = value.translation {
-                Text(translation).font(.subheadline).foregroundStyle(.secondary)
+                Text(translation).font(.subheadline).foregroundStyle(supportingText)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
