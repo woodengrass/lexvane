@@ -30,6 +30,7 @@ struct PracticeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             GeometryReader { space in
+                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.52)
                 ScrollView {
                     VStack(spacing: 24) {
                         let notices = session.correctionNotices
@@ -56,8 +57,7 @@ struct PracticeView: View {
                                 progress
                             }
                         }
-                        .frame(width: min(ringSize, max(0, space.size.width - 64)),
-                               height: min(ringSize, max(0, space.size.width - 64)))
+                        .frame(width: max(0, diameter), height: max(0, diameter))
                         dailyTime
                         Spacer(minLength: 0)
                     }
@@ -69,7 +69,10 @@ struct PracticeView: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !session.enrolledWords.isEmpty && !finished {
-                    startButton.padding(.horizontal, 24).padding(.bottom, 12)
+                    startButton
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 12)
+                        .background(Color(.systemGroupedBackground))
                 }
             }
             .onChange(of: phase) {
