@@ -101,7 +101,7 @@ extension StudyBackup {
 /// drop an enrollment, lose an answer or leave an unusable current question.
 private struct BackupReplay {
     private let available: Set<String>
-    private let unavailableAtExport: Set<String>
+    private let knownUnavailable: Set<String>
     private let legacySameCatalog: Bool
     private var historical = Set<String>()
     private var unverified = Set<String>()
@@ -109,7 +109,9 @@ private struct BackupReplay {
 
     init(catalog: Catalog, backup: StudyBackup?) {
         available = Set(catalog.words.map(\.id))
-        unavailableAtExport = Set(backup?.unavailableAtExport ?? [])
+        // Only a correction for the exported catalog can explain a newly missing enrollment.
+        let withdrawals = catalog.corrections.filter { $0.fromVersion == backup?.catalogVersion }
+        knownUnavailable = Set(backup?.unavailableAtExport ?? []).union(withdrawals.flatMap(\.affectedSenseIDs))
         legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
     }
 
@@ -127,7 +129,7 @@ private struct BackupReplay {
         // Live enrollment omits retired entries. Validate their original membership
         // in event order without putting them back in the current study queue.
         for id in event.enrollmentIDs where !available.contains(id) {
-            if historical.insert(id).inserted && !unavailableAtExport.contains(id) {
+            if historical.insert(id).inserted && !knownUnavailable.contains(id) {
                 guard legacySameCatalog else { throw BackupFailure.incompatible }
                 // For legacy files require an earlier version's question or a valid undo.
                 unverified.insert(id)

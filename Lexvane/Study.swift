@@ -485,8 +485,12 @@ enum StudyEvent: Codable {
     private(set) var pendingCorrections: Set<String> = []
 
     var correctionNotices: [String] {
-        seenCorrections.sorted().compactMap { index in
+        catalog.corrections.indices.compactMap { index in
             let correction = catalog.corrections[index]
+            // Withdrawn enrollments can predate the learner's first question.
+            guard seenCorrections.contains(index) || correction.affectedSenseIDs.contains(where: {
+                entries[$0] == nil && (isPersonallyAdded($0) || examEnrollmentIDs.contains($0))
+            }) else { return nil }
             if let exercise = presentation?.exercise, feedback == nil, exercise.mode != .card || !revealed {
                 let visible = exercise.questionID.optionIDs.union([exercise.entry.id])
                 if !correction.affectedSenseIDs.isDisjoint(with: visible) ||
