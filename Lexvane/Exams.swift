@@ -83,18 +83,51 @@ struct ExamScope {
 
     func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = [],
                  newDictionaryIDs: Set<String> = []) -> [ExamItem] {
-        var result = items
+        let resolved = resolvedItems(terms(text), selections: selections, keeping: items,
+                                     newDictionaryIDs: newDictionaryIDs)
+        var ids = Set<String>()
+        var missing = Set<String>()
+        return resolved.filter { item in
+            if let id = item.wordID { return ids.insert(id).inserted }
+            return missing.insert(Catalog.key(item.term)).inserted
+        }
+    }
+
+    func removing(_ item: ExamItem, from text: String, selections: [String: String],
+                  keeping items: [ExamItem], newDictionaryIDs: Set<String>) -> (kept: [ExamItem], text: String) {
+        let terms = terms(text)
+        let resolved = resolvedItems(terms, selections: selections, keeping: items,
+                                     newDictionaryIDs: newDictionaryIDs)
+        func matches(_ candidate: ExamItem) -> Bool {
+            if let id = item.wordID { return candidate.wordID == id }
+            return candidate.wordID == nil && Catalog.key(candidate.term) == Catalog.key(item.term)
+        }
+        // Remove every input behind the visible row, including aliases collapsed during deduplication.
+        let kept = zip(items, resolved).compactMap { source, candidate in
+            matches(candidate) ? nil : source
+        }
+        let removedKeys = Set(zip(terms, resolved.dropFirst(items.count)).compactMap { term, candidate in
+            matches(candidate) ? Catalog.key(term) : nil
+        })
+        if removedKeys.isEmpty { return (kept, text) }
+        let remaining = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .filter { !removedKeys.contains(Catalog.key(String($0))) }
+            .joined(separator: "\n")
+        return (kept, remaining)
+    }
+
+    private func resolvedItems(_ terms: [String], selections: [String: String], keeping items: [ExamItem],
+                               newDictionaryIDs: Set<String>) -> [ExamItem] {
         var addedIDs = newDictionaryIDs.intersection(items.compactMap(\.wordID))
         var imported = [String: StudyWord]()
-        for term in terms(text) {
+        let added = terms.map { term in
             let key = Catalog.key(term)
             if let matches = candidates[key], let entry = matches.first(where: { $0.id == selections[key] }) ?? matches.first {
                 addedIDs.insert(entry.id)
                 imported[key] = entry
-                result.append(ExamItem(term: entry.word, wordID: entry.id))
-            } else {
-                result.append(ExamItem(term: term, wordID: nil))
+                return ExamItem(term: entry.word, wordID: entry.id)
             }
+            return ExamItem(term: term, wordID: nil)
         }
 
         func replacement(for key: String) -> StudyWord? {
@@ -104,15 +137,11 @@ struct ExamScope {
             return entry
         }
 
-        var ids = Set<String>()
-        var missing = Set<String>()
-        return result.compactMap { item in
-            if let id = item.wordID { return ids.insert(id).inserted ? item : nil }
-            let key = Catalog.key(item.term)
-            if let entry = replacement(for: key) {
-                return ids.insert(entry.id).inserted ? ExamItem(term: entry.word, wordID: entry.id) : nil
+        return (items + added).map { item in
+            if item.wordID == nil, let entry = replacement(for: Catalog.key(item.term)) {
+                return ExamItem(term: entry.word, wordID: entry.id)
             }
-            return missing.insert(key).inserted ? item : nil
+            return item
         }
     }
 }

@@ -62,8 +62,10 @@ private struct ExamEditor: View {
     @State private var name: String
     @State private var date: Date
     @State private var kept: [ExamItem]
+    @State private var newDictionaryIDs = Set<String>()
     @State private var text = ""
     @State private var selections: [String: String] = [:]
+    @State private var query = ""
     @State private var importing = false
     @State private var importFailed = false
     @State private var failed = false
@@ -78,8 +80,6 @@ private struct ExamEditor: View {
         _kept = State(initialValue: original?.items ?? [])
     }
 
-    @State private var newDictionaryIDs = Set<String>()
-
     private var draft: StudyExam {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
@@ -90,39 +90,41 @@ private struct ExamEditor: View {
     }
 
     var body: some View {
+        let exam = draft
+        let ambiguous = scope.terms(text).filter { (scope.candidates[Catalog.key($0)]?.count ?? 0) > 1 }
         NavigationStack {
             Form {
                 Section {
                     TextField("考試名稱", text: $name)
                     DatePicker("考試日期", selection: $date, displayedComponents: .date)
                         .environment(\.timeZone, zone)
-                } footer: {
-                    Text("請在考試前一天結束前準備好。時區：\(zone.identifier)")
                 }
                 Section {
                     NavigationLink("從字典選取") { search }
                     TextField("貼上英文單字或片語，每行一項", text: $text, axis: .vertical)
-                        .lineLimit(4...8).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .lineLimit(2...8).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("匯入文字檔") { importing = true }
                 } header: {
                     Text("加入範圍")
-                } footer: {
-                    Text("只提供英文時，依通用高中重要義項與用法安排。可在下一步確認義項。")
                 }
-                NavigationLink("預覽範圍") { preview }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (kept.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                if !kept.isEmpty {
-                    Section("已選範圍 · 向左滑動移除") {
-                        ForEach(kept, id: \.self) { item in itemRow(item) }
-                            .onDelete { kept.remove(atOffsets: $0) }
+                if !ambiguous.isEmpty {
+                    Section("義項") {
+                        ForEach(ambiguous, id: \.self) { term in sensePicker(term) }
                     }
                 }
+                if !exam.items.isEmpty { scopeSection(exam.items) }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(original == nil ? "新增考試" : "編輯考試")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        do { try session.saveExam(exam); dismiss() } catch { failed = true }
+                    }
+                    .disabled(exam.name.isEmpty || exam.items.isEmpty)
+                }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
@@ -133,10 +135,10 @@ private struct ExamEditor: View {
                 } catch { importFailed = true }
             }
             .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }
+            .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    @State private var query = ""
     private var search: some View {
         let selected = Set(kept.compactMap(\.wordID))
         return List(session.catalog.search(query)) { word in
@@ -168,46 +170,37 @@ private struct ExamEditor: View {
         }
     }
 
-    private var preview: some View {
-        let exam = draft
-        let known = exam.items.compactMap(\.wordID).filter { scope.entries[$0] != nil }
-        let enrolled = session.enrolled
-        let shared = known.filter(enrolled.contains).count
-        let ambiguous = scope.terms(text).filter { (scope.candidates[$0.lowercased()]?.count ?? 0) > 1 }
-        return List {
-            Section {
-                LabeledContent(exam.name, value: exam.dateLabel)
-                LabeledContent("可學", value: "\(known.count) / \(exam.items.count)")
-                Text("已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(exam.items.count - known.count)")
-                    .font(.subheadline)
-            } footer: {
-                Text("未收錄項目保留在總數中，不安排練習。移出範圍的詞仍保留學習進度。")
-            }
-            if !ambiguous.isEmpty {
-                Section("請確認義項") {
-                    ForEach(ambiguous, id: \.self) { term in
-                        let key = term.lowercased()
-                        if let choices = scope.candidates[key], let first = choices.first {
-                            Picker(term, selection: Binding(get: { selections[key] ?? first.id },
-                                                            set: { selections[key] = $0 })) {
-                                ForEach(choices) { Text("\($0.word) · \($0.meaning)").tag($0.id) }
-                            }
-                        }
-                    }
-                }
-            }
-            Section {
-                Button("確認並儲存 \(exam.items.count) 項") {
-                    do { try session.saveExam(exam); dismiss() } catch { failed = true }
-                }
-            } footer: {
-                if !exam.isActive(at: session.now()) { Text("期限已過，儲存後會列在「已結束」。") }
-            }
-            Section("去重後的完整範圍") {
-                ForEach(exam.items, id: \.self) { itemRow($0) }
+    @ViewBuilder private func sensePicker(_ term: String) -> some View {
+        let key = Catalog.key(term)
+        if let choices = scope.candidates[key], let first = choices.first {
+            Picker(term, selection: Binding(get: { selections[key] ?? first.id },
+                                            set: { selections[key] = $0 })) {
+                ForEach(choices) { Text("\($0.word) · \($0.meaning)").tag($0.id) }
             }
         }
-        .navigationTitle("確認考試").modifier(SaveFailure(showing: $failed))
+    }
+
+    private func scopeSection(_ items: [ExamItem]) -> some View {
+        let known = items.compactMap(\.wordID).filter { scope.entries[$0] != nil }
+        let enrolled = session.enrolled
+        let shared = known.filter(enrolled.contains).count
+        return Section {
+            ForEach(items, id: \.self) { item in
+                itemRow(item)
+                    .swipeActions {
+                        Button("移除", systemImage: "trash", role: .destructive) {
+                            let remaining = scope.removing(item, from: text, selections: selections,
+                                                           keeping: kept, newDictionaryIDs: newDictionaryIDs)
+                            kept = remaining.kept
+                            text = remaining.text
+                        }
+                    }
+            }
+        } header: {
+            Text("範圍 · \(items.count) 項")
+        } footer: {
+            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(items.count - known.count)")
+        }
     }
 }
 
