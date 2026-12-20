@@ -4,7 +4,7 @@ struct AcknowledgementsView: View {
     let sources: [VocabularyPack.Source]
     let wordlist: VocabularyPack.Wordlist?
 
-    private static let repository = URL(string: "https://github.com/woodengrass/lexvane/blob/main/")!
+    nonisolated private static let repository = URL(string: "https://github.com/woodengrass/lexvane/blob/main/")!
     private static let registry: [Reference] = {
         guard let url = Bundle.main.url(forResource: "registry", withExtension: "jsonl"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
