@@ -68,11 +68,11 @@ struct ReportPost {
     static let receipt = "本機測試已收到回報"
     #elseif DEBUG
     static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
-    static let notice = "點「送出」後，回報會送到 Lexvane 測試區，用來測試回報功能和查核詞庫。回報保留 90 天，不影響你的學習進度。"
+    static let notice = "回報會送給 Lexvane 開發者。"
     static let receipt = "Lexvane 測試區已收到回報"
     #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
-    static let notice = "送至 Lexvane 查核詞庫，滿 90 天後每日清理。"
+    static let notice = "回報會送給 Lexvane 開發者。"
     static let receipt = "已收到回報"
     #else
     static let endpoint: URL? = nil
@@ -204,8 +204,7 @@ struct ReportButton: View {
 
     var body: some View {
         if case .missing = target, target.missingTerm == nil {
-            Text("一次回報一個英文單字或短片語（最多 4 個詞、60 字元）。")
-                .font(.footnote)
+            EmptyView()
         } else {
             Group {
                 if case .entry = target {
@@ -277,15 +276,6 @@ struct ReportView: View {
         }
     }
 
-    private var attachment: String {
-        switch target {
-        case .missing: "缺詞"
-        case .entry: "詞條編號"
-        case .question: "題目與選項編號、題型和翻譯方向"
-        case .prompt: "題幹、題型和翻譯方向"
-        }
-    }
-
     private func send() {
         guard sending == nil, result != .received else { return }
         noteFocused = false
@@ -352,8 +342,6 @@ struct ReportView: View {
                 .controlSize(.large)
                 .simultaneousGesture(TapGesture().onEnded { noteFocused = false })
                 .disabled(text == nil)
-                Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
-                    .foregroundStyle(.secondary)
             }
         }
         .font(.footnote)
@@ -368,7 +356,7 @@ struct ReportView: View {
                     reportItem
                 } footer: {
                     if ReportPost.endpoint != nil {
-                        Text("\(ReportPost.notice)\n附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
+                        Text(ReportPost.notice)
                     }
                 }
                 Section {
@@ -406,8 +394,6 @@ struct ReportView: View {
                                 Text(Self.pauseExplanation)
                             }
                         }
-                    } footer: {
-                        Text("本機暫停與送出回報分開處理。")
                     }
                 }
                 if inline {
