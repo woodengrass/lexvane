@@ -294,6 +294,8 @@ private struct AdditionHistoryView: View {
                 .accessibilityLabel(source.name)
             if let day = batch.id.day {
                 Text(day, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+            } else if let dates = batch.id.legacyCalendarDates {
+                Text(dates, format: Date.IntervalFormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
             } else {
                 Text("日期不詳")
             }

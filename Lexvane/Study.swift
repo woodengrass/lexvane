@@ -395,8 +395,14 @@ enum AdditionBatchID: Codable, Hashable {
     var day: Date? {
         switch self {
         case .dictionary(let day), .submission(_, let day): day
-        case .legacy(_, let day): day
+        case .legacy: nil
         }
+    }
+
+    var legacyCalendarDates: Range<Date>? {
+        // Legacy events store the 4 a.m. study-day boundary, not when the words were added.
+        guard case .legacy(_, let day?) = self else { return nil }
+        return day..<day.addingTimeInterval(86400)
     }
 }
 
