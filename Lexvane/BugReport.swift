@@ -45,12 +45,7 @@ enum BugReport {
     static let screenshotLimit = 256 * 1024
     static let bodyLimit = 4 * ((screenshotLimit + 2) / 3) + 8192
     static let descriptionLimit = 300
-    static let endpoint = (ReportPost.endpoint ?? URL(string: "https://reports.lexvane.app/v1/reports")!)
-        .deletingLastPathComponent().appending(path: "bug-reports")
-
-    static var receipt: String {
-        ReportPost.endpoint == nil ? "已收到回報" : ReportPost.receipt
-    }
+    static let endpoint = ReportPost.endpoint?.deletingLastPathComponent().appending(path: "bug-reports")
 
     @MainActor static func capture(_ window: UIWindow) -> Data? {
         let size = window.bounds.size
@@ -198,10 +193,11 @@ struct BugReportView: View {
 
     private var privacySummary: String {
         let data = screenshot == nil ? "說明、版本、機型與畫面類別" : "說明、版本、機型、畫面類別與截圖"
-        if BugReport.endpoint.scheme == "http" {
-            return "按「送出」才將\(data)送到本機測試服務。"
+        switch BugReport.endpoint?.scheme {
+        case "http": return "按「送出」才將\(data)送到本機測試服務。"
+        case "https": return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
+        default: return "按「送出」才開啟分享；由你決定是否分享\(data)。"
         }
-        return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
     }
 
     var body: some View {
@@ -238,7 +234,7 @@ struct BugReportView: View {
 
                 Section {
                     if result == .received, let lastPost {
-                        Text(BugReport.receipt).font(.headline)
+                        Text(ReportPost.receipt).font(.headline)
                         Text("回報編號：\(lastPost.id)").textSelection(.enabled)
                     } else {
                         if let result {
@@ -289,6 +285,10 @@ struct BugReportView: View {
     private func send() {
         guard sending == nil, ready else { return }
         descriptionFocused = false
+        guard let endpoint = BugReport.endpoint else {
+            sharing = true
+            return
+        }
         guard let post = ReportPost(bug: screen, device: device, description: description,
                                     screenshot: screenshot, retry: lastPost) else {
             result = .invalid
@@ -297,7 +297,7 @@ struct BugReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            result = await post.send(to: BugReport.endpoint)
+            result = await post.send(to: endpoint)
             sending = nil
         }
     }

@@ -101,8 +101,10 @@ require(matchesSource("planning/v1/contracts/policy-v1.json"), "policy-v1.json �
 
 let previewMarkers = ["demo-3", "demo-01", "The climbers had to abandon their attempt to reach the summit."]
 if info["CFBundleExecutable"] as? String == "Lexvane", let binary = resource("Lexvane") {
-    let production = "https://reports.lexvane.app/v1/reports"
-    require(binary.range(of: Data((production + "\0").utf8)) != nil, "執行檔找不到正式回報端點 \(production)")
+    // Only ReportPost's production configuration embeds this full URL. The bug URL is derived from it.
+    let contentEndpoint = "https://reports.lexvane.app/v1/reports"
+    require(binary.range(of: Data((contentEndpoint + "\0").utf8)) != nil,
+            "正式內容回報未啟用：執行檔找不到 \(contentEndpoint)")
     for forbidden in ["reports.lexvane.app/beta", "127.0.0.1:8787", "localhost:8787"] + previewMarkers {
         require(binary.range(of: Data(forbidden.utf8)) == nil, "執行檔含測試標記：\(forbidden)")
     }
