@@ -387,7 +387,8 @@ extension StudyEvent {
 }
 
 enum StudyEvent: Codable {
-    case opened(String, Date)
+    case opened(String, Date, displaying: [String]? = nil)
+    case exposed([String], Date)
     case added([String], day: StudyDay? = nil, target: Int? = nil, undoable: Bool? = nil)
     case undidAddition([String])
     // Decode the demo-1 case names without reading the retired sentence payloads.
@@ -833,7 +834,7 @@ enum StudyEvent: Codable {
         Checkpoint(revision: 1, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
-                   activeEnrollment: enrolledWords.map(\.id), undoableIDs: undoableIDs, corrections: catalog.corrections,
+                   activeEnrollment: enrolledWords.map(\.id), undoableIDs: lastAdditionIDs, corrections: catalog.corrections,
                    excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
                    retries: retries, priority: priority, nextPriority: nextPriority,
@@ -867,7 +868,7 @@ enum StudyEvent: Codable {
             enrollmentIDs = saved.enrollment
             enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
             enroll(saved.activeEnrollment)
-            undoableIDs = saved.undoableIDs
+            lastAdditionIDs = saved.undoableIDs
             excludedAnswers = saved.excludedAnswers
             seenCorrections = saved.seenCorrections
             pendingCorrections = saved.pendingCorrections
@@ -1320,6 +1321,8 @@ enum StudyEvent: Codable {
 
     func open(_ entry: StudyWord, at time: Date? = nil) throws {
         let date = time ?? now()
+        // The page shows all its senses, but the navigation target alone counts as a lookup.
+        let otherSenses = catalog.dictionary[entry.id]?.senses.map(\.id).filter { $0 != entry.id } ?? []
         if let last = lastOpened[entry.id], (0..<60).contains(date.timeIntervalSince(last)) {
             try file.withDatabase { db in
                 try withStatement(db, sql: """
@@ -1333,13 +1336,15 @@ enum StudyEvent: Codable {
                         try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
                     }
                 }
+                if !otherSenses.isEmpty { try Self.insert(.exposed(otherSenses, date), into: db) }
             }
+            for id in otherSenses { remember(.exposure(id, date)) }
             remember(.exposure(entry.id, date))
             moveToRecent(entry.id)
             generation += 1
             return
         }
-        try record(.opened(entry.id, date))
+        try record(.opened(entry.id, date, displaying: otherSenses.isEmpty ? nil : otherSenses))
     }
 
     func add(_ words: [StudyWord]) throws {
@@ -1350,10 +1355,14 @@ enum StudyEvent: Codable {
         try record(.added(ids, day: plan.savedDay(today), target: count, undoable: true))
     }
 
-    private(set) var undoableIDs = Set<String>()
+    // Keep historical IDs for replay and backup validation even when the catalog cannot show them.
+    private(set) var lastAdditionIDs = Set<String>()
+    var undoableIDs: Set<String> { lastAdditionIDs.intersection(enrolled) }
+
     func undoAddition() throws {
-        guard !undoableIDs.isEmpty else { return }
-        try record(.undidAddition(undoableIDs.sorted()))
+        let ids = undoableIDs.sorted()
+        guard !ids.isEmpty else { return }
+        try record(.undidAddition(ids))
     }
 
     func enroll(_ ids: [String]) {
@@ -1570,7 +1579,7 @@ enum StudyEvent: Codable {
         try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
             let expiry: Double?
             switch event {
-            case .opened(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
+            case .opened(_, let date, _), .exposed(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
             case .insight(let insight): expiry = insight.expires?.timeIntervalSince1970
             default: expiry = nil
             }
@@ -1799,7 +1808,7 @@ enum StudyEvent: Codable {
         switch event {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
-            undoableIDs.subtract(exam.items.compactMap(\.wordID))
+            lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
             needsPlan = true
@@ -1885,20 +1894,24 @@ enum StudyEvent: Codable {
             nextPriority.removeAll()
             retries.removeAll()
             index = 0
-        case .opened(let id, let date):
+        case .opened(let id, let date, let displaying):
             hasLookupHistory = true
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
+            for other in displaying ?? [] { remember(.exposure(other, date)) }
             remember(.exposure(id, date))
             moveToRecent(id)
+        case .exposed(let ids, let date):
+            hasLookupHistory = true
+            for id in ids { remember(.exposure(id, date)) }
         case .added(let ids, let day, let count, let undoable):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
-            undoableIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
+            lastAdditionIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
             enroll(ids)
             if let day { setTarget(count, on: plan.localStart(day)) }
         case .undidAddition(let ids):
-            let removed = undoableIDs.intersection(ids)
-            undoableIDs.removeAll()
+            let removed = lastAdditionIDs.intersection(ids)
+            lastAdditionIDs.removeAll()
             enrolled.subtract(removed)
             enrolledWords.removeAll { removed.contains($0.id) }
             index -= queue.prefix(index).filter { removed.contains($0.id) }.count
@@ -1917,7 +1930,7 @@ enum StudyEvent: Codable {
             step += 1
             let id = shown.exercise.entry.id
             alignShownWord(id)
-            undoableIDs.remove(id)
+            lastAdditionIDs.remove(id)
             firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown

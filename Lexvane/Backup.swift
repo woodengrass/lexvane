@@ -139,7 +139,7 @@ private struct BackupReplay {
         case .added(_, _, let count, _):
             try checkTarget(count)
         case .undidAddition(let ids):
-            try require(!ids.isEmpty && Set(ids).isSubset(of: session.undoableIDs))
+            try require(!ids.isEmpty && Set(ids).isSubset(of: session.lastAdditionIDs))
             historical.subtract(ids)
             unverified.subtract(ids)
         case .budget(let minutes, _, let count):
