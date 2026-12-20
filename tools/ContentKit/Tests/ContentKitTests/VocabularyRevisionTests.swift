@@ -61,7 +61,8 @@ final class VocabularyRevisionTests: XCTestCase {
                         lemma: String = "glim", aliases: [String] = []) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
-                    "暗示（a glim）": "S28:2.1", "亮光": "S28:2.2"]
+                    "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
+                    "給人暗示": "S28:2.1", "亮光": "S28:2.2"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             return ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
@@ -126,9 +127,23 @@ final class VocabularyRevisionTests: XCTestCase {
     func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
         try setUpBatch()
         try prepare("phrase", revision: false)
-        XCTAssertThrowsError(try submit("phrase", ["暗示（a glim）"])) {
+        XCTAssertThrowsError(try submit("phrase", ["給人暗示"])) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_usage_or_source:glim#1")
         }
+    }
+
+    func testImportRejectsLatinAnnotationsEvenInPassedReviews() throws {
+        for (batch, meaning) in [("annotation", "微光（glim）"), ("fullwidth", "Ｔ恤（ｇｌｉｍ）")] {
+            try setUpBatch()
+            try prepare(batch, revision: false)
+            XCTAssertThrowsError(try submit(batch, [meaning])) {
+                XCTAssertEqual(($0 as? ContractFailure)?.reason, "latin_in_meaning:glim#1:content/meanings-without-english-notes.adr.md")
+            }
+        }
+        try setUpBatch()
+        try prepare("intrinsic", revision: false)
+        try submit("intrinsic", ["T 恤"])
+        XCTAssertEqual(try pack().words.map(\.meaning), ["T 恤"])
     }
 
     func testWordEvidenceDistinguishesCollocationsAndTheTwoGrammaticalExceptions() {
