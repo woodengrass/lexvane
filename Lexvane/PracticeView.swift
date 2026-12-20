@@ -208,7 +208,7 @@ struct BatchAddButton: View {
     @State private var showingBatch = false
 
     var body: some View {
-        Button("批次加入", systemImage: "list.bullet.clipboard") { showingBatch = true }
+        Button("批次加入", systemImage: "plus") { showingBatch = true }
             .labelStyle(.iconOnly)
             .disabled(session == nil)
             .sheet(isPresented: $showingBatch) {
