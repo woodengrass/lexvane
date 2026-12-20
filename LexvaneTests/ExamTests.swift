@@ -106,6 +106,7 @@ final class ExamTests: XCTestCase {
         try session.saveExam(StudyExam(id: original.id, name: original.name, deadline: original.deadline,
                                        timeZoneID: original.timeZoneID, items: items))
 
+        XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
         let restored = try StudySession(catalog: catalog, url: url, now: { self.date })
         XCTAssertEqual(restored.exams.map(\.items), [[remaining]])
         XCTAssertEqual(restored.enrolledWords, [word])
@@ -379,6 +380,33 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(try checked(), 0)
         now = date.addingTimeInterval(86400)
         XCTAssertEqual(try checked(), 1)
+    }
+
+    func testForecastUsesTodayOverrideWithoutChangingItsEverydayPace() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try forecastSession(url: url, now: { self.date })
+        let scope = exam(session.catalog.words.map { ExamItem(term: $0.word, wordID: $0.id) }, days: 2)
+        try session.saveExam(scope)
+        try session.prepareToday()
+
+        func estimate() throws -> (secondsPerDay: Double, recall: Double) {
+            let result = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate(usualPaceOnly: true).first)
+            return (result.seconds, try XCTUnwrap(result.progress.averageRecall))
+        }
+
+        let baseline = try estimate()
+        XCTAssertEqual(baseline.secondsPerDay, 15 * 60)
+
+        try session.setTodayMinutes(60)
+        let todayOnly = try estimate()
+        XCTAssertEqual(todayOnly.secondsPerDay, baseline.secondsPerDay)
+        XCTAssertGreaterThan(todayOnly.recall, baseline.recall)
+
+        try session.setDailyMinutes(60)
+        let everyDay = try estimate()
+        XCTAssertEqual(everyDay.secondsPerDay, 60 * 60)
+        XCTAssertGreaterThan(everyDay.recall, todayOnly.recall)
     }
 
     func testOneMinuteForecastKeepsHalfAndQuarterMinuteLabelsDistinct() {
