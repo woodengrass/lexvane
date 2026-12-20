@@ -11,7 +11,6 @@ struct DictionaryView: View {
     let showSettings: () -> Void
     @State private var query = ""
     @State private var path: [StudyWord] = []
-    @State private var importing = false
     @State private var failed = false
 
     var body: some View {
@@ -19,15 +18,6 @@ struct DictionaryView: View {
         let recent = term.isEmpty ? catalog.dictionaryMatches(session?.recent ?? [], limit: 20) : []
         NavigationStack(path: $path) {
             List {
-                if let session, term.isEmpty, !session.undoableIDs.isEmpty {
-                    Section {
-                        Button("撤銷最近加入的 \(session.undoableIDs.count) 個單字", systemImage: "arrow.uturn.backward") {
-                            do { try session.undoAddition() } catch { failed = true }
-                        }
-                    } footer: {
-                        Text("保留考試用字與已出題的單字。")
-                    }
-                }
                 if term.isEmpty {
                     if !recent.isEmpty {
                         Section("最近查詢") { rows(recent) }
@@ -84,18 +74,12 @@ struct DictionaryView: View {
                     Button("設定", systemImage: "gearshape", action: showSettings)
                         .disabled(session == nil)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
-                        .labelStyle(.titleAndIcon)
-                        .disabled(session == nil)
-                }
             }
             .navigationDestination(for: StudyWord.self) { word in
                 if let entry = catalog.dictionary[word.id] {
                     EntryView(session: session, version: catalog.version, entry: entry, initial: word)
                 }
             }
-            .sheet(isPresented: $importing) { if let session { BatchView(session: session) } }
         }
         .onChange(of: path) { old, new in
             if new.count > old.count, let word = new.last {
@@ -473,7 +457,7 @@ struct UnderuseSection: View {
     }
 }
 
-private struct BatchView: View {
+struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
@@ -487,12 +471,13 @@ private struct BatchView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("貼上英文單字，每行一個") {
+                Section("英文單字或片語 · 每行一項") {
                     TextEditor(text: $input)
                         .focused($editing)
                         .frame(minHeight: 110)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .accessibilityLabel("英文單字或片語，每行一項")
                     Button("匯入 UTF-8 文字檔", systemImage: "doc") {
                         editing = false
                         importing = true
@@ -555,7 +540,8 @@ private struct BatchView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("完成輸入") { editing = false }
+                    Button("收起鍵盤", systemImage: "keyboard.chevron.compact.down") { editing = false }
+                        .labelStyle(.iconOnly)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("加入 \(batch.newWords.count) 個") {

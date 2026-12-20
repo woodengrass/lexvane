@@ -69,6 +69,7 @@ private struct ExamEditor: View {
     @State private var importing = false
     @State private var importFailed = false
     @State private var failed = false
+    @FocusState private var editingScope: Bool
 
     init(session: StudySession, original: StudyExam?) {
         self.session = session
@@ -101,9 +102,24 @@ private struct ExamEditor: View {
                 }
                 Section {
                     NavigationLink("從字典選取") { search }
-                    TextField("貼上英文單字或片語，每行一項", text: $text, axis: .vertical)
-                        .lineLimit(2...8).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("匯入文字檔") { importing = true }
+                    TextEditor(text: $text)
+                        .focused($editingScope)
+                        .frame(height: 84)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("英文單字或片語，每行一項")
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("英文單字或片語，每行一項")
+                                    .foregroundStyle(Color(uiColor: .placeholderText))
+                                    .padding(.top, 8).padding(.leading, 5)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    Button("匯入文字檔") {
+                        editingScope = false
+                        importing = true
+                    }
                 } header: {
                     Text("加入範圍")
                 }
@@ -124,6 +140,13 @@ private struct ExamEditor: View {
                         do { try session.saveExam(exam); dismiss() } catch { failed = true }
                     }
                     .disabled(exam.name.isEmpty || exam.items.isEmpty)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if editingScope {
+                        Spacer()
+                        Button("收起鍵盤", systemImage: "keyboard.chevron.compact.down") { editingScope = false }
+                            .labelStyle(.iconOnly)
+                    }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in

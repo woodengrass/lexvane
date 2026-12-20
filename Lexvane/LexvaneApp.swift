@@ -82,7 +82,13 @@ private struct StudyRoot: View {
                 }
                 Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
                     if let session { PracticeView(session: session, path: $practicePath) }
-                    else { ProgressView() }
+                    else {
+                        NavigationStack {
+                            ProgressView()
+                                .navigationTitle("學習")
+                                .toolbar { ToolbarItem(placement: .topBarTrailing) { BatchAddButton(session: nil) } }
+                        }
+                    }
                 }
                 Tab("考試", systemImage: "calendar", value: Page.exams) {
                     if let session { ExamListView(session: session) }

@@ -39,6 +39,13 @@ struct PracticeView: View {
                         Text("受影響的作答不計分，也不算答錯。")
                     }
                 }
+                if !session.undoableIDs.isEmpty {
+                    Section {
+                        Button("撤銷最近加入的 \(session.undoableIDs.count) 個單字", systemImage: "arrow.uturn.backward") {
+                            do { try session.undoAddition() } catch { failed = true }
+                        }
+                    }
+                }
                 Section {
                     Stepper("平常每天 \(minutes.normal) 分鐘", value: Binding(
                         get: { minutes.normal },
@@ -99,6 +106,7 @@ struct PracticeView: View {
                 do { try session.prepareToday() } catch { failed = true }
             }
             .navigationTitle("學習")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { BatchAddButton(session: session) } }
             .navigationDestination(for: PracticeMode.self) { mode in
                 QuizView(session: session, mode: mode)
             }
@@ -190,6 +198,20 @@ struct PracticeView: View {
     private var action: String {
         if finished || pendingExtraDay != nil { return "繼續加練" }
         return session.regularCompleted > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
+    }
+}
+
+struct BatchAddButton: View {
+    let session: StudySession?
+    @State private var showingBatch = false
+
+    var body: some View {
+        Button("批次加入", systemImage: "list.bullet.clipboard") { showingBatch = true }
+            .labelStyle(.iconOnly)
+            .disabled(session == nil)
+            .sheet(isPresented: $showingBatch) {
+                if let session { BatchView(session: session) }
+            }
     }
 }
 
