@@ -340,23 +340,21 @@ private struct EntryView: View {
     }
 
     private func enrollment(_ session: StudySession, word: StudyWord) -> some View {
-        let added = session.enrolled.contains(word.id)
-        let canUndo = session.undoableIDs == [word.id]
+        let added = session.isPersonallyAdded(word.id)
         return Button {
-            changeEnrollment(session, word: word, undo: canUndo)
+            changeEnrollment(session, word: word, removing: added)
         } label: {
             actionIcon(added ? "checkmark" : "plus.circle")
         }
         .buttonStyle(.borderless)
-        .disabled(added && !canUndo)
-        .accessibilityLabel(added ? (canUndo ? "撤銷加入學習" : "已加入學習") : "加入學習")
+        .accessibilityLabel(added ? "移除學習單字" : "加入學習")
         .accessibilityHint(word.meaning)
     }
 
-    private func changeEnrollment(_ session: StudySession, word: StudyWord, undo: Bool = false) {
+    private func changeEnrollment(_ session: StudySession, word: StudyWord, removing: Bool = false) {
         do {
-            if undo { try session.undoAddition() }
-            else { try session.add([word]) }
+            if removing { try session.removeAdditions([word.id]) }
+            else { try session.addFromDictionary(word) }
         } catch { failed = true }
     }
 
@@ -394,66 +392,6 @@ private struct EntryView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-struct WordMasteryView: View {
-    let session: StudySession
-    let entry: StudyWord
-
-    var body: some View {
-        Section("掌握狀態") { rows }
-    }
-
-    @ViewBuilder var rows: some View {
-        let date = session.now()
-        LabeledContent("英選中", value: label(.englishToChinese, at: date))
-        LabeledContent("中選英", value: label(.chineseToEnglish, at: date))
-    }
-
-    private func label(_ direction: Exercise.Direction, at date: Date) -> String {
-        let status = session.memory.status(self.entry.id, direction: direction, at: date)
-        if status.lastReview == nil && session.paused.contains(where: {
-            $0.entryID == entry.id && $0.direction == direction
-        }) { return "已暫停" }
-        return status.label
-    }
-}
-
-struct UnderuseSection: View {
-    let session: StudySession
-    @State private var failed = false
-
-    var body: some View {
-        let date = session.now()
-        let day = session.plan.day(containing: date)
-        let usage = session.recentUsage
-        if usage.remind, !session.todayFinished {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("近兩週的練習時間比預計少，可隨時調整平常時間。")
-                    if session.exams.contains(where: { exam in
-                        guard exam.isActive(at: date) else { return false }
-                        let progress = exam.progress(memory: session.memory, at: date)
-                        return progress.both < progress.total || !progress.atRisk.isEmpty
-                    }) {
-                        Text("照近期進度，考前可能練不完。可到「考試」查看預估。")
-                            .foregroundStyle(.secondary)
-                    }
-                    Button("四週後再提醒") { save(.deferred(day)) }
-                        .buttonStyle(.borderless)
-                }
-                .font(.subheadline)
-                .onAppear {
-                    if session.insights.reminded != day { save(.reminded(day)) }
-                }
-            }
-            .modifier(SaveFailure(showing: $failed))
-        }
-    }
-
-    private func save(_ event: InsightEvent) {
-        do { try session.record(.insight(event)) } catch { failed = true }
     }
 }
 
@@ -524,7 +462,7 @@ struct BatchView: View {
                 refreshPreview()
             }
             .onChange(of: selections) { refreshPreview() }
-            .onChange(of: session.enrolled) { refreshPreview() }
+            .onChange(of: session.additionIDs) { refreshPreview() }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
                     let url = try result.get()
@@ -559,6 +497,6 @@ struct BatchView: View {
     }
 
     private func refreshPreview() {
-        batch = session.catalog.preview(input, enrolled: session.enrolled, selections: selections)
+        batch = session.catalog.preview(input, enrolled: session.additionIDs, selections: selections)
     }
 }
