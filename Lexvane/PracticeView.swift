@@ -12,6 +12,7 @@ struct PracticeView: View {
     @Binding var path: [PracticeMode]
     @State private var failed = false
     @State private var pendingEdits: [StudySession.BudgetEdit] = []
+    @State private var showingDailyTime = false
 
     private var minutes: (normal: Int, today: Int?) {
         var value = (normal: session.normalMinutes, today: session.todayMinutes)
@@ -47,17 +48,7 @@ struct PracticeView: View {
                     }
                 }
                 Section {
-                    Stepper("平常每天 \(minutes.normal) 分鐘", value: Binding(
-                        get: { minutes.normal },
-                        set: { enqueue(.normal($0)) }
-                    ), in: 1...60)
-                    Stepper("只改今天 \(minutes.today ?? minutes.normal) 分鐘", value: Binding(
-                        get: { minutes.today ?? minutes.normal },
-                        set: { enqueue(.today($0)) }
-                    ), in: 1...60)
-                    if minutes.today != nil {
-                        Button("今天恢復平常時間") { enqueue(.today(nil)) }
-                    }
+                    dailyTime
                     if !session.enrolledWords.isEmpty { progress }
                 }
                 if session.enrolledWords.isEmpty {
@@ -112,13 +103,61 @@ struct PracticeView: View {
             .navigationDestination(for: PracticeMode.self) { mode in
                 QuizView(session: session, mode: mode)
             }
+            .sheet(isPresented: $showingDailyTime) {
+                DailyTimeSheet(initialMinutes: minutes.today ?? minutes.normal) { value, everyDay in
+                    if everyDay {
+                        enqueue([.normal(value), .today(nil)])
+                    } else {
+                        enqueue([.today(value == minutes.normal ? nil : value)])
+                    }
+                }
+            }
             .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    private func enqueue(_ edit: StudySession.BudgetEdit) {
-        pendingEdits.append(edit)
-        guard pendingEdits.count == 1 else { return }
+    private var dailyTime: some View {
+        let today = minutes.today ?? minutes.normal
+        let usual = minutes.normal
+        let todayLabel = Text("今天 \(today) 分鐘").font(.headline.monospacedDigit())
+        let usualLabel = Text("平常 \(usual)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        return Button {
+            showingDailyTime = true
+        } label: {
+            HStack {
+                if today == usual {
+                    todayLabel
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline) {
+                            todayLabel
+                            usualLabel
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) {
+                            todayLabel
+                            usualLabel
+                        }
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.primary)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(today == usual ? "今天 \(today) 分鐘" : "今天 \(today) 分鐘，平常 \(usual) 分鐘")
+    }
+
+    private func enqueue(_ edits: [StudySession.BudgetEdit]) {
+        let wasIdle = pendingEdits.isEmpty
+        pendingEdits.append(contentsOf: edits)
+        guard wasIdle else { return }
         Task {
             do {
                 while let edit = pendingEdits.first {
@@ -200,6 +239,65 @@ struct PracticeView: View {
     private var action: String {
         if finished || pendingExtraDay != nil { return "繼續加練" }
         return session.regularCompleted > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
+    }
+}
+
+private struct DailyTimeSheet: View {
+    private static let allowedMinutes = 1...60
+
+    let initialMinutes: Int
+    let save: (Int, Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var minutes: Int
+    @State private var everyDay = false
+
+    init(initialMinutes: Int, save: @escaping (Int, Bool) -> Void) {
+        self.initialMinutes = initialMinutes
+        self.save = save
+        _minutes = State(initialValue: initialMinutes)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if textSize.isAccessibilitySize {
+                    Text("\(minutes) 分鐘")
+                        .font(.title2.monospacedDigit())
+                        .accessibilityHidden(true)
+                }
+                Picker("分鐘", selection: $minutes) {
+                    ForEach(Self.allowedMinutes, id: \.self) { value in
+                        Text("\(value) 分鐘").tag(value)
+                    }
+                    // Older backups can contain values above the picker’s range.
+                    if !Self.allowedMinutes.contains(initialMinutes) {
+                        Text("\(initialMinutes) 分鐘").tag(initialMinutes)
+                    }
+                }
+                .pickerStyle(.wheel)
+
+                Toggle("之後每天都這樣", isOn: $everyDay)
+                    .padding(.horizontal)
+            }
+            .navigationTitle("每日時間")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        save(minutes, everyDay)
+                        dismiss()
+                    }
+                }
+            }
+            .accessibilityAction(.escape) { dismiss() }
+        }
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium])
+        .presentationDragIndicator(.visible)
     }
 }
 
