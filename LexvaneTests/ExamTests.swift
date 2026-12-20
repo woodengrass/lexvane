@@ -32,31 +32,29 @@ final class ExamTests: XCTestCase {
         let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
                               meaning: "拿", example: "", translation: "")
         let scope = ExamScope(catalog: Catalog(words: [word, other], version: "test"))
-        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:])
+        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:]).map(\.item)
         XCTAssertEqual(items, [.init(term: "take", wordID: "ride"), .init(term: "café", wordID: nil)])
-        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.wordID),
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.item.wordID),
                        ["carry", "ride"])
     }
 
     func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
         let old = ExamScope(catalog: Catalog(words: StudyWord.previewWords, version: "demo-2"))
-        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:])
+        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:]).map(\.item)
         let scope = ExamScope(catalog: .preview)
         let habitat = ExamItem(term: "habitat", wordID: "demo-13")
         let expected = [habitat, ExamItem(term: "abandon", wordID: "demo-01"),
                         ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
-        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept), expected)
-        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept), expected)
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat], newDictionaryIDs: ["demo-13"]),
-                       expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
+        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept).map(\.item), expected)
+        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept).map(\.item), expected)
     }
 
     func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {
         let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
         let kept = [ExamItem(term: "take", wordID: "ride"), ExamItem(term: "took", wordID: nil),
                     ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
     }
 
     func testAddingUniqueAliasLeavesAmbiguousHeadwordUnresolved() {
@@ -66,7 +64,7 @@ final class ExamTests: XCTestCase {
         let take = ExamItem(term: "take", wordID: nil)
         let unknown = ExamItem(term: "unknown", wordID: nil)
         let kept = [take, ExamItem(term: "took", wordID: nil), unknown]
-        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept),
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item),
                        [take, ExamItem(term: "take", wordID: "ride"), unknown])
     }
 
@@ -88,6 +86,30 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(restored.exams, [edited])
         XCTAssertEqual(restored.enrolledWords, [word])
         XCTAssertFalse(edited.isActive(at: b.deadline))
+    }
+
+    func testRemovingSavedExamWordKeepsItsLearningHistory() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let catalog = Catalog(words: [word], version: "test")
+        let session = try StudySession(catalog: catalog, url: url, now: { self.date })
+        let studied = ExamItem(term: word.word, wordID: word.id)
+        let remaining = ExamItem(term: "unknown", wordID: nil)
+        let original = exam([studied, remaining])
+        try session.saveExam(original)
+        XCTAssertEqual(try completeNext(session).entry.id, word.id)
+        let exposure = try XCTUnwrap(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure)
+
+        let scope = ExamScope(catalog: catalog)
+        let draft = scope.removing(studied, from: "took", selections: [:], keeping: original.items)
+        let items = scope.resolve(draft.text, selections: [:], keeping: draft.kept).map(\.item)
+        try session.saveExam(StudyExam(id: original.id, name: original.name, deadline: original.deadline,
+                                       timeZoneID: original.timeZoneID, items: items))
+
+        let restored = try StudySession(catalog: catalog, url: url, now: { self.date })
+        XCTAssertEqual(restored.exams.map(\.items), [[remaining]])
+        XCTAssertEqual(restored.enrolledWords, [word])
+        XCTAssertEqual(restored.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
     }
 
     func testDelayedFailureIsEvidenceButNotSuccessAndMissingStaysInDenominator() {

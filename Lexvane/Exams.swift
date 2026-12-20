@@ -82,7 +82,19 @@ struct ExamProgress {
 }
 
 struct ExamScope {
-    let candidates: [String: [StudyWord]]
+    enum Source: Hashable {
+        case saved(ExamItem)
+        case input(String)
+    }
+
+    struct Row: Identifiable {
+        let source: Source
+        let item: ExamItem
+        let choices: [StudyWord]
+        var id: Source { source }
+    }
+
+    private let candidates: [String: [StudyWord]]
     let entries: [String: StudyWord]
 
     init(catalog: Catalog) {
@@ -90,76 +102,66 @@ struct ExamScope {
         candidates = catalog.candidates
     }
 
-    func terms(_ text: String) -> [String] {
-        var seen = Set<String>()
-        return text.split(whereSeparator: \.isNewline).compactMap { line in
-            let term = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
-            return term.isEmpty || !seen.insert(Catalog.key(term)).inserted ? nil : term
-        }
-    }
-
-    func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = [],
-                 newDictionaryIDs: Set<String> = []) -> [ExamItem] {
-        let resolved = resolvedItems(terms(text), selections: selections, keeping: items,
-                                     newDictionaryIDs: newDictionaryIDs)
+    func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = []) -> [Row] {
+        let (saved, added) = matchedRows(text, selections: selections, keeping: items)
         var ids = Set<String>()
         var missing = Set<String>()
-        return resolved.filter { item in
-            if let id = item.wordID { return ids.insert(id).inserted }
-            return missing.insert(Catalog.key(item.term)).inserted
+        return (saved + added).filter { row in
+            if let id = row.item.wordID { return ids.insert(id).inserted }
+            return missing.insert(Catalog.key(row.item.term)).inserted
         }
     }
 
     func removing(_ item: ExamItem, from text: String, selections: [String: String],
-                  keeping items: [ExamItem], newDictionaryIDs: Set<String>) -> (kept: [ExamItem], text: String) {
-        let terms = terms(text)
-        let resolved = resolvedItems(terms, selections: selections, keeping: items,
-                                     newDictionaryIDs: newDictionaryIDs)
+                  keeping items: [ExamItem]) -> (kept: [ExamItem], text: String) {
+        let (saved, added) = matchedRows(text, selections: selections, keeping: items)
         func matches(_ candidate: ExamItem) -> Bool {
             if let id = item.wordID { return candidate.wordID == id }
             return candidate.wordID == nil && Catalog.key(candidate.term) == Catalog.key(item.term)
         }
         // Remove every input behind the visible row, including aliases collapsed during deduplication.
-        let kept = zip(items, resolved).compactMap { source, candidate in
-            matches(candidate) ? nil : source
+        let kept = zip(items, saved).compactMap { source, row in
+            matches(row.item) ? nil : source
         }
-        let removedKeys = Set(zip(terms, resolved.dropFirst(items.count)).compactMap { term, candidate in
-            matches(candidate) ? Catalog.key(term) : nil
+        let removedKeys: Set<String> = Set(added.compactMap { row in
+            if case let .input(key) = row.source, matches(row.item) { return key }
+            return nil
         })
         if removedKeys.isEmpty { return (kept, text) }
         let remaining = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .filter { !removedKeys.contains(Catalog.key(String($0))) }
+            .filter { !removedKeys.contains(Catalog.key(Catalog.importTerm($0))) }
             .joined(separator: "\n")
         return (kept, remaining)
     }
 
-    private func resolvedItems(_ terms: [String], selections: [String: String], keeping items: [ExamItem],
-                               newDictionaryIDs: Set<String>) -> [ExamItem] {
-        var addedIDs = newDictionaryIDs.intersection(items.compactMap(\.wordID))
-        var imported = [String: StudyWord]()
-        let added = terms.map { term in
+    private func matchedRows(_ text: String, selections: [String: String], keeping items: [ExamItem])
+        -> (saved: [Row], added: [Row]) {
+        var addedIDs = Set<String>()
+        var byKey = [String: Row]()
+        let added = Catalog.importTerms(text).compactMap { term -> Row? in
             let key = Catalog.key(term)
-            if let matches = candidates[key], let entry = matches.first(where: { $0.id == selections[key] }) ?? matches.first {
-                addedIDs.insert(entry.id)
-                imported[key] = entry
-                return ExamItem(term: entry.word, wordID: entry.id)
-            }
-            return ExamItem(term: term, wordID: nil)
+            guard byKey[key] == nil else { return nil }
+            let choices = candidates[key] ?? []
+            let entry = choices.first(where: { $0.id == selections[key] }) ?? choices.first
+            let row = Row(source: .input(key), item: ExamItem(term: entry?.word ?? term, wordID: entry?.id),
+                          choices: choices)
+            byKey[key] = row
+            if let entry { addedIDs.insert(entry.id) }
+            return row
         }
 
-        func replacement(for key: String) -> StudyWord? {
-            if let entry = imported[key] { return entry }
-            guard let matches = candidates[key], matches.count == 1,
-                  let entry = matches.first, addedIDs.contains(entry.id) else { return nil }
-            return entry
-        }
-
-        return (items + added).map { item in
-            if item.wordID == nil, let entry = replacement(for: Catalog.key(item.term)) {
-                return ExamItem(term: entry.word, wordID: entry.id)
+        let saved = items.map { item in
+            let key = Catalog.key(item.term)
+            let choices = candidates[key] ?? []
+            if item.wordID == nil {
+                if let exact = byKey[key], exact.item.wordID != nil { return exact }
+                if choices.count == 1, let entry = choices.first, addedIDs.contains(entry.id) {
+                    return Row(source: .saved(item), item: ExamItem(term: entry.word, wordID: entry.id), choices: choices)
+                }
             }
-            return item
+            return Row(source: .saved(item), item: item, choices: choices)
         }
+        return (saved, added)
     }
 }
 

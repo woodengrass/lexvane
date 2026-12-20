@@ -114,10 +114,8 @@ private struct ExamEditor: View {
     @State private var rescheduling = false
     @State private var invalidDate = false
     @State private var kept: [ExamItem]
-    @State private var newDictionaryIDs = Set<String>()
     @State private var text = ""
     @State private var selections: [String: String] = [:]
-    @State private var query = ""
     @State private var importing = false
     @State private var importFailed = false
     @State private var failed = false
@@ -139,12 +137,11 @@ private struct ExamEditor: View {
     private var savedSchedule: StudyExam? { rescheduling ? nil : original }
     private var calendar: Calendar { StudyExam.calendar(in: zone) }
 
-    private var draft: StudyExam {
+    private func draft(items: [ExamItem]) -> StudyExam {
         StudyExam(id: original?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                   deadline: savedSchedule?.deadline ?? calendar.startOfDay(for: date),
                   timeZoneID: savedSchedule?.timeZoneID ?? zone.identifier,
-                  items: scope.resolve(text, selections: selections, keeping: kept,
-                                        newDictionaryIDs: newDictionaryIDs))
+                  items: items)
     }
 
     private func selectableDates(at now: Date) -> PartialRangeFrom<Date> {
@@ -153,8 +150,8 @@ private struct ExamEditor: View {
 
     var body: some View {
         let now = session.now()
-        let exam = draft
-        let ambiguous = scope.terms(text).filter { (scope.candidates[Catalog.key($0)]?.count ?? 0) > 1 }
+        let rows = scope.resolve(text, selections: selections, keeping: kept)
+        let exam = draft(items: rows.map(\.item))
         NavigationStack {
             Form {
                 Section {
@@ -162,7 +159,6 @@ private struct ExamEditor: View {
                     dateField(exam, at: now)
                 }
                 Section {
-                    NavigationLink("從字典選取") { search }
                     TextEditor(text: $text)
                         .focused($editingScope)
                         .frame(minHeight: scopeEditorHeight)
@@ -178,19 +174,14 @@ private struct ExamEditor: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                    Button("匯入文字檔") {
+                    Button("匯入文字檔", systemImage: "doc") {
                         editingScope = false
                         importing = true
                     }
                 } header: {
                     Text("加入範圍")
                 }
-                if !ambiguous.isEmpty {
-                    Section("義項") {
-                        ForEach(ambiguous, id: \.self) { term in sensePicker(term) }
-                    }
-                }
-                if !exam.items.isEmpty { scopeSection(exam.items) }
+                if !rows.isEmpty { scopeSection(rows) }
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(original == nil ? "新增考試" : "編輯考試")
@@ -217,10 +208,8 @@ private struct ExamEditor: View {
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
-                    let url = try result.get()
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    text += "\n" + (try String(contentsOf: url, encoding: .utf8))
+                    let imported = try importText(from: result)
+                    text += (text.isEmpty ? "" : "\n") + imported
                 } catch { importFailed = true }
             }
             .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }
@@ -259,29 +248,6 @@ private struct ExamEditor: View {
         }
     }
 
-    private var search: some View {
-        let selected = Set(kept.compactMap(\.wordID))
-        return List(session.catalog.search(query)) { word in
-            Button {
-                if selected.contains(word.id) {
-                    kept.removeAll { $0.wordID == word.id }
-                } else {
-                    newDictionaryIDs.insert(word.id)
-                    kept.append(ExamItem(term: word.word, wordID: word.id))
-                }
-            } label: {
-                HStack {
-                    WordLabel(entry: word).foregroundStyle(.primary)
-                    Spacer()
-                    if selected.contains(word.id) { Image(systemName: "checkmark").accessibilityLabel("已選取") }
-                }
-            }
-        }
-        .navigationTitle(name.isEmpty ? "選取考試範圍" : name)
-        .searchable(text: $query, prompt: "搜尋英文單字或詞形")
-        .textInputAutocapitalization(.never).autocorrectionDisabled()
-    }
-
     @ViewBuilder private func itemRow(_ item: ExamItem) -> some View {
         if let id = item.wordID, let entry = scope.entries[id] {
             WordLabel(entry: entry)
@@ -290,38 +256,53 @@ private struct ExamEditor: View {
         }
     }
 
-    @ViewBuilder private func sensePicker(_ term: String) -> some View {
-        let key = Catalog.key(term)
-        if let choices = scope.candidates[key], let first = choices.first {
-            Picker(term, selection: Binding(get: { selections[key] ?? first.id },
-                                            set: { selections[key] = $0 })) {
-                ForEach(choices) { word in
-                    Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(word.id)
+    private func senseMenu(_ row: ExamScope.Row) -> some View {
+        Menu {
+            Picker("義項", selection: Binding(get: { row.item.wordID }, set: { id in
+                guard let id, let word = scope.entries[id] else { return }
+                switch row.source {
+                case .input(let key):
+                    selections[key] = id
+                case .saved(let saved):
+                    kept = kept.map { $0 == saved ? ExamItem(term: word.word, wordID: id) : $0 }
                 }
+            })) {
+                ImportSenseChoices(words: row.choices)
             }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("變更 \(row.item.term) 的義項")
     }
 
-    private func scopeSection(_ items: [ExamItem]) -> some View {
-        let known = items.compactMap(\.wordID).filter { scope.entries[$0] != nil }
+    private func scopeSection(_ rows: [ExamScope.Row]) -> some View {
+        let known = rows.compactMap(\.item.wordID).filter { scope.entries[$0] != nil }
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
         return Section {
-            ForEach(items, id: \.self) { item in
-                itemRow(item)
-                    .swipeActions {
-                        Button("移除", systemImage: "trash", role: .destructive) {
-                            let remaining = scope.removing(item, from: text, selections: selections,
-                                                           keeping: kept, newDictionaryIDs: newDictionaryIDs)
-                            kept = remaining.kept
-                            text = remaining.text
-                        }
+            ForEach(rows) { row in
+                HStack {
+                    itemRow(row.item)
+                    if row.choices.count > 1 {
+                        Spacer(minLength: 0)
+                        senseMenu(row)
                     }
+                }
+                .swipeActions {
+                    Button("移除", systemImage: "trash", role: .destructive) {
+                        let remaining = scope.removing(row.item, from: text, selections: selections, keeping: kept)
+                        kept = remaining.kept
+                        text = remaining.text
+                    }
+                }
             }
         } header: {
-            Text("範圍 · \(items.count) 項")
+            Text("範圍 · \(rows.count) 項")
         } footer: {
-            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(items.count - known.count)")
+            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(rows.count - known.count)")
         }
     }
 }

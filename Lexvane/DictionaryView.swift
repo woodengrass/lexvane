@@ -395,6 +395,24 @@ private struct EntryView: View {
     }
 }
 
+struct ImportSenseChoices: View {
+    let words: [StudyWord]
+
+    var body: some View {
+        ForEach(words) { word in
+            Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(Optional(word.id))
+        }
+    }
+}
+
+func importText(from result: Result<URL, any Error>) throws -> String {
+    let url = try result.get()
+    let access = url.startAccessingSecurityScopedResource()
+    defer { if access { url.stopAccessingSecurityScopedResource() } }
+    let text = try String(contentsOf: url, encoding: .utf8)
+    return String(text.dropFirst(text.first == "\u{feff}" ? 1 : 0))
+}
+
 struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
@@ -427,9 +445,7 @@ struct BatchView: View {
                         ForEach(batch.ambiguous, id: \.key) { item in
                             Picker(item.term, selection: $selections[item.key]) {
                                 Text("請選擇").tag(String?.none)
-                                ForEach(item.choices) { word in
-                                    Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(Optional(word.id))
-                                }
+                                ImportSenseChoices(words: item.choices)
                             }
                             .pickerStyle(.navigationLink)
                         }
@@ -465,11 +481,8 @@ struct BatchView: View {
             .onChange(of: session.additionIDs) { refreshPreview() }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
-                    let url = try result.get()
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    let text = try String(contentsOf: url, encoding: .utf8)
-                    input += (input.isEmpty ? "" : "\n") + text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
+                    let text = try importText(from: result)
+                    input += (input.isEmpty ? "" : "\n") + text
                 } catch { importFailed = true }
             }
             .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }

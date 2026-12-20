@@ -250,14 +250,20 @@ struct Catalog {
         var unresolved = false
     }
 
+    static func importTerm(_ line: Substring) -> String {
+        line.dropFirst(line.first == "\u{feff}" ? 1 : 0)
+            .trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
+    }
+
+    static func importTerms(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map(importTerm).filter { !$0.isEmpty }
+    }
+
     func preview(_ text: String, enrolled: Set<String>, selections: [String: String] = [:]) -> Batch {
         var result = Batch()
         var seen = Set<String>()
         var terms = Set<String>()
-        let input = text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
-        for line in input.split(whereSeparator: \.isNewline) {
-            let term = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
-            if term.isEmpty { continue }
+        for term in Self.importTerms(text) {
             let key = Self.key(term)
             guard terms.insert(key).inserted else {
                 result.repeated.append(term)
