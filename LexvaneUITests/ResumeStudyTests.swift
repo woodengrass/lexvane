@@ -46,6 +46,42 @@ final class ResumeStudyTests: XCTestCase {
     }
 
     @MainActor
+    func testColdReturnRestoresDictionaryEntry() {
+        continueAfterFailure = false
+        let app = newStudy()
+        launch(app, clock: [1000, 1010])
+        let search = dictionaryHome(in: app)
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("borrow")
+        let result = app.staticTexts["borrow"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        XCTAssertTrue(app.buttons["英文發音"].waitForExistence(timeout: 5))
+        leave(app)
+        app.terminate()
+        launch(app, clock: [1030])
+        XCTAssertTrue(app.buttons["英文發音"].waitForExistence(timeout: 5))
+        capture(app, "cold-dictionary-entry")
+    }
+
+    @MainActor
+    func testColdReturnRestoresAdditionHistory() {
+        continueAfterFailure = false
+        let app = newStudy()
+        launch(app, clock: [1000, 1010])
+        enrollWord(in: app)
+        app.buttons["加入紀錄"].tap()
+        let history = app.navigationBars["加入紀錄"]
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        leave(app)
+        app.terminate()
+        launch(app, clock: [1030])
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        capture(app, "cold-addition-history")
+    }
+
+    @MainActor
     func testWarmAndColdReturnOpenDictionaryAtTenMinutesWhenNoStudyIsDue() {
         continueAfterFailure = false
         let app = newStudy()

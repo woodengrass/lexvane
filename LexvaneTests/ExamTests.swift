@@ -108,6 +108,11 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(restored.exams, [edited])
         XCTAssertEqual(restored.enrolledWords, [word])
         XCTAssertFalse(edited.isActive(at: b.deadline))
+        try restored.removeExam(edited.id)
+        try restored.prepareNext()
+        XCTAssertTrue(restored.enrolledWords.isEmpty)
+        XCTAssertNil(restored.current)
+        XCTAssertTrue(try StudySession(catalog: catalog, url: url, now: { b.deadline }).enrolled.isEmpty)
     }
 
     func testRemovingSavedExamWordKeepsItsLearningHistory() throws {
@@ -131,6 +136,9 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
         let restored = try StudySession(catalog: catalog, url: url, now: { self.date })
         XCTAssertEqual(restored.exams.map(\.items), [[remaining]])
+        XCTAssertTrue(restored.enrolledWords.isEmpty)
+        XCTAssertEqual(restored.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
+        try restored.add([word])
         XCTAssertEqual(restored.enrolledWords, [word])
         XCTAssertEqual(restored.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
     }
