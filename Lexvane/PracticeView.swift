@@ -114,9 +114,12 @@ struct PracticeView: View {
         let today = minutes.today ?? minutes.normal
         let usual = minutes.normal
         let todayLabel = Text("\(today) 分鐘").font(.body.monospacedDigit())
-        let usualLabel = Label("\(usual)", systemImage: "repeat")
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+        let usualLabel = HStack(spacing: 4) {
+            Image(systemName: "repeat")
+            Text("\(usual)")
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
         return Button {
             showingDailyTime = true
         } label: {
