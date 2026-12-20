@@ -5,6 +5,7 @@ struct ExerciseView: View {
     let revealed: Bool
     let feedback: PracticeAnswer?
     let cardDetail: CardDetail
+    let choiceUnavailable: Bool
     let phase: StudyPhase?
     let studying: Bool
     let select: (String) -> Void
@@ -15,7 +16,18 @@ struct ExerciseView: View {
     let delay: Duration
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AccessibilityFocusState private var feedbackFocused: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var promptSize: CGFloat = 46
+
+    private static let options = Exercise.OptionCache()
+
+    // The planner can choose a quiz even on a step that normally starts as a card.
+    static func choiceUnavailable(for exercise: Exercise, in session: StudySession) -> Bool {
+        guard exercise.mode == .card else { return false }
+        return Exercise.make(entry: exercise.entry, words: session.catalog.words, step: session.step - 1,
+                             choiceCount: session.policy.choiceCount, paused: session.paused,
+                             mode: .choice, direction: exercise.direction, cache: options).mode == .card
+    }
 
     var body: some View {
         Group {
@@ -76,6 +88,7 @@ struct ExerciseView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(exercise.prompt)
                             .accessibilityHint("翻面看答案")
                         }
                     }
@@ -86,6 +99,16 @@ struct ExerciseView: View {
                 .exerciseSurface()
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: back)
+
+            if choiceUnavailable {
+                Text(exercise.direction == .englishToChinese
+                     ? "這張卡不計分，英選中辨認未驗證。"
+                     : "這張卡不計分，中選英辨認未驗證。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 12) {
                 rating(false)
@@ -145,6 +168,8 @@ struct ExerciseView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(familiar ? "熟" : "不熟")
+        .accessibilityHint("記下自評，換下一題")
     }
 
     private var choices: some View {
@@ -167,16 +192,26 @@ struct ExerciseView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // A long list can be scrolled past the question when the user answers.
+            .id(feedback?.correct == false)
         }
     }
 
     private func question(height: CGFloat) -> some View {
         let wrong = feedback?.correct == false
-        let face = VStack(spacing: 16) {
+        let face = VStack(spacing: wrong ? 10 : 16) {
             headline(exercise.prompt)
             if wrong, let answer = feedback {
                 Text("正解：\(exercise.label(for: exercise.entry))").font(.title3.bold())
-                Text("你選了 \(answer.option.word) · \(answer.option.meaning)").foregroundStyle(.secondary)
+                if case let .usage(english, _) = exercise.entry.usageDetail() {
+                    Text(english).font(.body)
+                }
+                let selected = answer.option
+                Text(exercise.direction == .englishToChinese
+                     ? "你選的「\(selected.meaning)」是 \(selected.word)。"
+                     : "你選的 \(selected.word) 是「\(selected.meaning)」。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else if feedback?.correct == true {
                 Label("答對了", systemImage: "checkmark.circle.fill")
                     .font(.headline)
@@ -187,6 +222,8 @@ struct ExerciseView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(20)
         .frame(maxWidth: .infinity, minHeight: height)
         .exerciseSurface()
@@ -197,7 +234,16 @@ struct ExerciseView: View {
                 face
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("點兩下繼續練習")
                     .accessibilityAction { advance() }
+                    .accessibilityFocused($feedbackFocused)
+                    .onAppear { feedbackFocused = true }
+            } else if feedback?.correct == true {
+                face
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("答對了。\(exercise.entry.word)，\(exercise.entry.meaning)")
+                    .accessibilityFocused($feedbackFocused)
+                    .onAppear { feedbackFocused = true }
             } else {
                 face
             }
@@ -235,7 +281,9 @@ struct ExerciseView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(exercise.label(for: option))
         .accessibilityValue(correct ? "正解" : incorrect ? "你選的錯誤答案" : "")
+        .accessibilityRemoveTraits(feedback == nil ? [] : .isButton)
         .allowsHitTesting(feedback == nil)
         .accessibilityRespondsToUserInteraction(feedback == nil)
     }

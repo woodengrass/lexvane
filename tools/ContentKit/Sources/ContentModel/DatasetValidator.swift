@@ -292,6 +292,11 @@ public enum DatasetValidator {
         }
 
         for (text, ids) in aliases where ids.count > 1 {
+            let headwords = ids.filter { id in
+                guard case .entry(let entry) = lookup[id] else { return false }
+                return entry.payload.lemma == text
+            }
+            guard headwords.count > 1 else { continue }
             let declared = aliasCollisions[text] ?? []
             if Set(declared) != ids || declared.count != ids.count {
                 for id in ids.sorted() { fail(.unknownAliasCollision, id, "payload.aliases", "\(text): \(ids.sorted().joined(separator: ","))") }

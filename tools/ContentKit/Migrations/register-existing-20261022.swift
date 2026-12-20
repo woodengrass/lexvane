@@ -179,7 +179,8 @@ func verifyCoverage(_ candidates: [Candidate], state: IdentitySnapshot) throws {
 }
 func nativeAudit(root: URL, ledger: URL, evidence: URL) throws -> IdentityAuditReport {
     try require(IdentityCommands.run(["audit", "--ledger", ledger.path, "--coverage",
-        root.appendingPathComponent("content/coverage/ceec-map.jsonl").path, "--evidence", evidence.path]) == 0, "native_ids_audit_failed")
+        root.appendingPathComponent("content").appendingPathComponent(CoverageMap.localPath).path,
+        "--evidence", evidence.path]) == 0, "native_ids_audit_failed")
     return try JSONDecoder().decode(IdentityAuditReport.self, from: Data(contentsOf: evidence))
 }
 func verifySources(_ sources: [SourceSnapshot], root: URL) throws {

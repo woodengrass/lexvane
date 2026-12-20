@@ -1,0 +1,177 @@
+import ContentModel
+import Foundation
+
+extension VocabularyBatch {
+    struct Importer {
+        let output: URL
+        let rights: VocabularySources
+        let packet: Packet
+        let draft: Draft
+        let review: Verdicts
+        let receipt: String
+        let receiptHash: String
+        var registrations: [IdentityRegistration] = []
+        var revisions: [IdentityObservation] = []
+        var withdrawn = [String]()
+        var replacements = [String: String]()
+
+        func updateLedger(at url: URL) throws {
+            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(), at: url)
+        }
+
+        func replaceArticles() throws {
+            guard !replacements.isEmpty else { return }
+            let file = output.appendingPathComponent("dictionary.jsonl")
+            let lines = try CKJSONL.readLines(at: file).map { line in
+                let entry = try JSONDecoder().decode(DictionaryEntry.self, from: Data(line.utf8))
+                return replacements[entry.article.lemma] ?? line
+            }
+            try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file)
+        }
+
+        private func seal(_ kind: ContractKind, _ id: String, revision: Int = 1,
+                          _ payload: [String: Any]) throws -> ContractRecord {
+            let row: [String: Any] = ["schema": "lexvane.content.v1", "kind": kind.rawValue, "record_id": id,
+                                      "revision": revision, "content_sha256": "", "payload": payload]
+            return try ContractJSON.seal(JSONSerialization.data(withJSONObject: row))
+        }
+
+        private func write(_ bytes: Data, to name: String) throws {
+            try CKJSONL.appendLine(String(decoding: bytes, as: UTF8.self), to: output.appendingPathComponent(name))
+        }
+
+        private mutating func register(_ record: ContractRecord, kind: IdentityKind,
+                                       previous: (any ContractDocumentInfo)? = nil) throws {
+            try write(ContractJSON.bytes(record), to: "records.jsonl")
+            let hash = record.contentSha256
+            let observation = IdentityObservation(recordId: record.recordId, revision: record.document.revision,
+                                                  contentSha256: hash)
+            if let previous {
+                if previous.contentSha256 != hash { revisions.append(observation) }
+                return
+            }
+            registrations.append(.init(id: record.recordId,
+                draft: .init(kind: kind, issuanceKey: record.recordId, contentHash: hash, semanticHash: hash, vendorIds: []),
+                observations: [observation],
+                reason: "reviewed vocabulary", evidenceRefs: ["vocabulary/records.jsonl"]))
+        }
+
+        mutating func append(_ i: Int, replacing previous: Published?) throws -> String {
+            let source = packet.entries[i], article = draft.entries[i], decisions = review.entries[i].senses
+            let word = article.lemma
+            guard !article.senses.isEmpty, decisions.count == article.senses.count,
+                  Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
+                throw ContractFailure("missing_or_duplicate_senses:\(word)")
+            }
+            let id = previous?.entry.recordId ?? "lx:word:\(UUID().uuidString.lowercased())"
+            // Match within this entry by the same unique POS/gloss pair used
+            // above. A different meaning must never inherit a learner's history.
+            let matches = article.senses.map { definition in
+                previous?.senses.firstIndex {
+                    $0.payload.pos == definition.pos && $0.payload.coreMeaningZhHant == definition.meaning
+                }
+            }
+            let ids = matches.map { index in
+                index.flatMap { previous?.senses[$0].recordId } ?? "lx:sense:\(UUID().uuidString.lowercased())"
+            }
+            if let previous { withdrawn += previous.entry.payload.senseIds.filter { !ids.contains($0) } }
+            let lessons = ids.map { "lesson/" + $0.dropFirst("lx:sense:".count) }
+            let entry = try seal(.entry, id, revision: (previous?.entry.revision ?? 0) + 1, [
+                "entry_kind": "word", "lemma": word, "sense_ids": ids, "status": "approved",
+                "aliases": article.aliases.map { ["text": $0, "entry_id": id] }, "variants": [], "provenance_refs": lessons
+            ])
+            try register(entry, kind: .word, previous: previous?.entry)
+            var articleSources = [String: String]()
+            var pages = Set<String>()
+            for (j, definition) in article.senses.enumerated() {
+                let decision = decisions[j]
+                let label = "\(word)#\(j + 1)"
+                let checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
+                guard decision.verdict == .passed, Set(decision.checks.keys) == Set(checks),
+                      decision.checks.values.allSatisfy(ContractRules.present) else {
+                    throw ContractFailure("review_not_passed:\(label):\(decision.verdict.rawValue)")
+                }
+                guard definition.priority != .deferred, !definition.usage.examples.isEmpty,
+                      definition.usage.collocations.count <= 3, ContractRules.refs(definition.refs),
+                      source.supportsWordSense(definition.refs, hasCollocations: !definition.usage.collocations.isEmpty) else {
+                    throw ContractFailure("invalid_usage_or_source:\(label)")
+                }
+                var lexical = Set<String>()
+                for ref in definition.refs {
+                    if ref.hasPrefix("S16:") {
+                        lexical.insert("S16")
+                    } else if ref.hasPrefix("S28:"), let spelling = source.sourceTitle(ref),
+                              let page = spelling.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+                        lexical.insert("S28")
+                        pages.insert("https://en.wiktionary.org/wiki/\(page)#English")
+                    } else { throw ContractFailure("unknown_lexical_reference:\(label)") }
+                }
+                let origins = [["source_id": "S01", "operations": ["extract"]] as [String: Any]]
+                    + lexical.sorted().map { ["source_id": $0, "operations": ["extract", "adapt"]] }
+                let old = matches[j].flatMap { previous?.senses[$0] }
+                var revision = old?.revision ?? 1
+                if let previous, let index = matches[j],
+                   try VocabularyBuilder.bytes(previous.article.senses[index]) != VocabularyBuilder.bytes(definition) {
+                    revision += 1
+                }
+                let sense = try seal(.sense, ids[j], revision: revision, [
+                    "entry_id": id, "pos": definition.pos.rawValue, "core_meaning_zh_hant": definition.meaning,
+                    "priority_tier": definition.priority.rawValue, "priority_reason": definition.reason,
+                    "usage_ids": [], "provenance_refs": [lessons[j]], "status": "approved", "source_refs": origins
+                ])
+                try register(sense, kind: .sense, previous: old)
+                guard case .sense(let document) = sense else { throw ContractFailure("invalid_sense:\(label)") }
+                if lexical.contains("S16") { lexical.insert("S17") }
+                let versions = packet.versions.filter { $0.key == "S01" || lexical.contains($0.key) }
+                for (key, version) in versions where key != "S01" { articleSources[key] = version }
+                let ancestry = try rights.check(document.payload.sourceRefs, method: .aiGenerated, versions: versions)
+                let lesson = VocabularyBuilder.Lesson(ref: lessons[j], author: draft.session, method: .aiGenerated,
+                    model: draft.model, promptHash: packet.writerHash, sourceVersions: versions, usage: definition.usage,
+                    excludedSenseIDs: [], evidence: definition.refs)
+                let data = try VocabularyBuilder.bytes(lesson)
+                try write(data, to: "lessons.jsonl")
+                var binding = VocabularyBuilder.binding(entry: entry.contentSha256, sense: sense.contentSha256,
+                                                        lesson: CKHash.sha256Hex(of: data), ancestry: ancestry)
+                binding[receipt] = receiptHash
+                let checklist: [[String: Any]] = checks.map {
+                    ["item": $0, "result": "passed", "reason": decision.checks[$0]!, "source_evidence": lexical.sorted()]
+                }
+                let verdict = try seal(.review, "review/\(UUID().uuidString.lowercased())", [
+                    "subject_id": ids[j], "subject_kind": "sense", "subject_revision": revision,
+                    "subject_content_sha256": sense.contentSha256, "reviewer_session": review.session,
+                    "reviewer_model": review.model, "verdict": decision.verdict.rawValue, "findings": [],
+                    "receipt_refs": [receipt], "prompt_hash": packet.reviewerHash,
+                    "input_hash": try VocabularyBuilder.digest(binding), "checklist": checklist
+                ])
+                try write(ContractJSON.bytes(verdict), to: "reviews.jsonl")
+            }
+            let publicEntry = DictionaryEntry(article: article, sources: articleSources, pages: pages.sorted())
+            let bytes = try VocabularyBuilder.bytes(publicEntry)
+            if previous != nil { replacements[word] = String(decoding: bytes, as: UTF8.self) }
+            else { try write(bytes, to: "dictionary.jsonl") }
+            return id
+        }
+    }
+}
+
+extension VocabularyBatch.Lexeme {
+    func sourceTitle(_ ref: String) -> String? {
+        evidence[ref]?.components(separatedBy: " · ").first
+    }
+
+    func supportsWordSense(_ refs: [String], hasCollocations: Bool) -> Bool {
+        // The quiz shows only the lemma. Reviewers judge semantic alignment;
+        // a multiword citation alone cannot establish the answer.
+        var supported = false
+        for ref in refs {
+            guard let title = sourceTitle(ref) else { return false }
+            if title == lemma || variants.contains(title) ||
+                (lemma == "few" && title == "a few") || (lemma == "little" && title == "a little") {
+                supported = true
+            } else if !hasCollocations {
+                return false
+            }
+        }
+        return supported
+    }
+}

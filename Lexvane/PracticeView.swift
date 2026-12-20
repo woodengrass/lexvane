@@ -15,6 +15,18 @@ struct PracticeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                let notices = session.correctionNotices
+                if !notices.isEmpty {
+                    Section {
+                        ForEach(notices.indices, id: \.self) { index in
+                            Text(verbatim: notices[index])
+                        }
+                    } header: {
+                        Text("詞庫更正")
+                    } footer: {
+                        Text("受影響的作答不計分，也不算答錯。")
+                    }
+                }
                 Section {
                     Stepper("平常每天 \(session.normalMinutes) 分鐘", value: Binding(
                         get: { session.normalMinutes },
@@ -54,6 +66,7 @@ struct PracticeView: View {
                         .listRowBackground(Color.clear)
                     }
                     UnderuseSection(session: session)
+                    recognition
                     Section("已加入") {
                         ForEach(session.enrolledWords) { entry in
                             NavigationLink {
@@ -109,6 +122,38 @@ struct PracticeView: View {
         }
     }
 
+    private var recognition: some View {
+        let date = session.now()
+        let total = session.enrolled.count
+        var forward = 0, reverse = 0, both = 0
+        var uncheckedForward = 0, uncheckedReverse = 0
+        for id in session.enrolled {
+            let english = session.memory.status(id, direction: .englishToChinese, at: date).lastDelayedCorrect
+            let chinese = session.memory.status(id, direction: .chineseToEnglish, at: date).lastDelayedCorrect
+            if english == true { forward += 1 }
+            if chinese == true { reverse += 1 }
+            if english == nil { uncheckedForward += 1 }
+            if chinese == nil { uncheckedReverse += 1 }
+            if english != nil && chinese != nil { both += 1 }
+        }
+        return Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("英選中　答對 \(forward) / \(total) · 未驗證 \(uncheckedForward)")
+                Text("中選英　答對 \(reverse) / \(total) · 未驗證 \(uncheckedReverse)")
+                Text("兩個方向都測過 \(both) / \(total)")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline.monospacedDigit())
+        } header: {
+            Text("已加入單字 · 跨日辨認")
+        } footer: {
+            Text("看過答案至少一天後再測，才算驗證。各方向取最近一次結果。")
+            if session.todayTarget < total * 2 {
+                Text("今天的題數不夠每個字都練到兩個方向。複習和補練較多時，新字會留到之後再學。")
+            }
+        }
+    }
+
     private var studyDay: Date { session.plan.day(containing: session.now()) }
     private var pendingExtraDay: Date? {
         guard let shown = session.presentation, shown.extra == true else { return nil }
@@ -157,6 +202,11 @@ private struct QuizView: View {
         let id = UUID()
         let target: ReportTarget
         let version: String
+        var answerID: UUID?
+
+        static func answered(_ answer: PracticeAnswer) -> Report {
+            Report(target: .question(answer.exercise), version: answer.version, answerID: answer.presentationID)
+        }
     }
 
     private var previous: PracticeAnswer? {
@@ -173,7 +223,9 @@ private struct QuizView: View {
                         .accessibilityHidden(true)
                 }
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
-                             cardDetail: session.cardDetail, phase: session.phase, studying: studying,
+                             cardDetail: session.cardDetail,
+                             choiceUnavailable: ExerciseView.choiceUnavailable(for: shown.exercise, in: session),
+                             phase: session.phase, studying: studying,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
                              cardPhase: { phase in save { try session.cardPhase(phase, for: shown.id) } },
@@ -243,14 +295,15 @@ private struct QuizView: View {
             }
         }
         .sheet(item: $report) { item in
-            ReportView(target: item.target, version: item.version)
+            ReportView(target: item.target, version: item.version,
+                       localAnswer: item.answerID.map { (session, $0) })
         }
         .alert("暫停這組題目？", isPresented: Binding(get: { pauseID != nil }, set: { if !$0 { pauseID = nil } }),
                presenting: pauseID) { id in
             Button("確認暫停", role: .destructive) { save { try session.pause(id) } }
             Button("取消", role: .cancel) {}
         } message: { _ in
-            Text("只在這台裝置生效。保留這次作答，不算已掌握。再遇到相同方向和選項時，會改用不計分的單字卡。")
+            Text(ReportView.pauseExplanation)
         }
         .onAppear {
             if studying, session.feedback?.correct == true, !voiceOver {
@@ -290,7 +343,7 @@ private struct QuizView: View {
                 if answered || last != nil { showingActions = true }
                 else { reportCurrent(shown) }
             } else if let last {
-                report = Report(target: .question(last.exercise), version: last.version)
+                report = .answered(last)
             }
         }
         .confirmationDialog("回報與暫停", isPresented: $showingActions) {
@@ -298,11 +351,11 @@ private struct QuizView: View {
                 Button(shown.exercise.mode == .card ? "回報這張單字卡" : "回報這一題") { reportCurrent(shown) }
                 if let last {
                     Button("回報上一道已答選擇題") {
-                        report = Report(target: .question(last.exercise), version: last.version)
+                        report = .answered(last)
                     }
                 }
                 if answered {
-                    let paused = session.paused.contains(shown.exercise.questionID)
+                    let paused = session.excludedAnswers.contains(shown.id)
                     Button(paused ? "這組題目已暫停" : "暫停這組題目") { pauseID = shown.id }
                         .disabled(paused)
                 }
@@ -313,8 +366,9 @@ private struct QuizView: View {
 
     private func reportCurrent(_ shown: Presentation) {
         let target: ReportTarget
-        if session.feedback != nil {
-            target = .question(shown.exercise)
+        if let answer = session.feedback, answer.presentationID == shown.id {
+            report = .answered(answer)
+            return
         } else if shown.exercise.mode == .card && session.revealed {
             target = .entry(shown.exercise.entry)
         } else {

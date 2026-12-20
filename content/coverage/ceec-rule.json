@@ -1,0 +1,8 @@
+{
+  "version": "ceec-111-alphabetical-v1",
+  "pattern": "^([\\p{L}./’()-]+(?: \\([a-z, ]+\\))?) ([a-z.()/]+) ([1-6])$",
+  "termGroup": 1,
+  "posGroup": 2,
+  "levelGroup": 3,
+  "ignoredPatterns": ["^依字母排序(?: [A-Z])?$", "^高中英文參考詞彙表$", "^[A-Z]$", "^[0-9]{2,3}$"]
+}

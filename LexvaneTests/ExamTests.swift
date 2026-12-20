@@ -21,6 +21,38 @@ final class ExamTests: XCTestCase {
                        ["carry", "ride"])
     }
 
+    func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
+        let old = ExamScope(catalog: Catalog(words: StudyWord.previewWords, version: "demo-2"))
+        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:])
+        let scope = ExamScope(catalog: .preview)
+        let habitat = ExamItem(term: "habitat", wordID: "demo-13")
+        let expected = [habitat, ExamItem(term: "abandon", wordID: "demo-01"),
+                        ExamItem(term: "unknown", wordID: nil)]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept), expected)
+        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept), expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat], newDictionaryIDs: ["demo-13"]),
+                       expected)
+    }
+
+    func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {
+        let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
+        let kept = [ExamItem(term: "take", wordID: "ride"), ExamItem(term: "took", wordID: nil),
+                    ExamItem(term: "unknown", wordID: nil)]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+    }
+
+    func testAddingUniqueAliasLeavesAmbiguousHeadwordUnresolved() {
+        let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
+                              meaning: "拿", example: "", translation: "")
+        let scope = ExamScope(catalog: Catalog(words: [word, other], version: "new"))
+        let take = ExamItem(term: "take", wordID: nil)
+        let unknown = ExamItem(term: "unknown", wordID: nil)
+        let kept = [take, ExamItem(term: "took", wordID: nil), unknown]
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept),
+                       [take, ExamItem(term: "take", wordID: "ride"), unknown])
+    }
+
     func testEditedExamAndSharedEnrollmentSurviveDeadlineAndRemoval() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -59,6 +91,210 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(progress.chinese.correct, 0)
         XCTAssertEqual(progress.atRisk.map(\.wordID), [word.id])
         XCTAssertEqual(progress.missing.map(\.term), ["unknown"])
+    }
+
+    private func forecastSession(url: URL, now: @escaping () -> Date) throws -> StudySession {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return try StudySession(catalog: .preview, url: url, calendar: calendar, now: now)
+    }
+
+    private func completeNext(_ session: StudySession, familiar: Bool = true) throws -> Exercise {
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let shown = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: shown.id)
+        if shown.exercise.mode == .card {
+            try session.rate(familiar, for: shown.id)
+        } else {
+            try session.answer(shown.exercise.entry.id, for: shown.id)
+            try session.next(shown.id)
+        }
+        return shown.exercise
+    }
+
+    func testForecastCountsSpacedRetryAgainstTodaysNewWords() throws {
+        let words = StudyWord.previewWords
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
+                              timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        for familiar in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let session = try forecastSession(url: url, now: { self.date })
+            try session.saveExam(scope)
+            try session.setTodayMinutes(2)
+            let first = try completeNext(session, familiar: familiar)
+            let forecast = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first)
+            var shown = [first]
+            while !session.todayFinished {
+                shown.append(try completeNext(session))
+            }
+            XCTAssertEqual(shown.indices.filter { shown[$0].entry == first.entry }, familiar ? [0] : [0, 4])
+            let actual = scope.progress(memory: session.memory, at: date)
+            XCTAssertEqual(actual.reached, session.todayTarget - (familiar ? 0 : 1))
+            XCTAssertEqual(forecast.progress.reached, actual.reached, "familiar: \(familiar)")
+        }
+    }
+
+    func testForecastDoesNotGradeDeferredCardOnTheNextDay() throws {
+        let word = StudyWord.previewWords[0]
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86415),
+                              timeZoneID: "Asia/Taipei", items: [.init(term: word.word, wordID: word.id)])
+        for familiar in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var now = date
+            let session = try forecastSession(url: url, now: { now })
+            try session.saveExam(scope)
+            let first = try completeNext(session, familiar: familiar)
+            now.addTimeInterval(86400)
+            try session.prepareToday()
+            let forecast = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first)
+            let next = try completeNext(session)
+            if familiar {
+                XCTAssertEqual(next.mode, .choice)
+            } else {
+                XCTAssertEqual(next, first)
+                XCTAssertEqual(session.memory.status(word.id, direction: first.direction, at: now).lastExposure, now)
+            }
+            let actual = scope.progress(memory: session.memory, at: now)
+            let checked = actual.english.checked + actual.chinese.checked
+            XCTAssertEqual(checked, familiar ? 1 : 0)
+            XCTAssertEqual(forecast.progress.english.checked + forecast.progress.chinese.checked, checked,
+                           "familiar: \(familiar)")
+        }
+    }
+
+    func testEveryForecastCarriesAnUnfinishedRetryIntoTomorrow() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let session = try forecastSession(url: url, now: { now })
+        let words = Array(StudyWord.previewWords.prefix(4))
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86535),
+                              timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        try session.saveExam(scope)
+        try session.setTodayMinutes(2)
+        let card = try completeNext(session, familiar: false)
+        XCTAssertEqual(session.queue.last, card.entry)
+        try session.startActivity()
+        for _ in 0..<3 {
+            try session.prepareNext()
+            try session.present(XCTUnwrap(session.current))
+            let shown = try XCTUnwrap(session.presentation)
+            now.addTimeInterval(40)
+            try session.reveal(true, for: shown.id)
+            try session.answer(shown.exercise.entry.id, for: shown.id)
+            try session.next(shown.id)
+        }
+        try session.stopActivity()
+        XCTAssertTrue(session.todayFinished)
+        XCTAssertTrue(session.isRetry)
+        let scenarios = try ExamForecast(session: session, exam: scope).simulate()
+        now.addTimeInterval(86400)
+        XCTAssertEqual(try completeNext(session), card)
+        let actual = scope.progress(memory: session.memory, at: now)
+        for scenario in scenarios {
+            XCTAssertEqual(scenario.progress.english.checked + scenario.progress.chinese.checked,
+                           actual.english.checked + actual.chinese.checked, scenario.title)
+        }
+    }
+
+    func testForecastKeepsRetryAndQuotaAcrossAnOpenChoiceAndItsFeedback() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let session = try forecastSession(url: url, now: { now })
+        let items = StudyWord.previewWords.map { ExamItem(term: $0.word, wordID: $0.id) }
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
+                              timeZoneID: "Asia/Taipei", items: items)
+        try session.saveExam(scope)
+        try session.setTodayMinutes(2)
+        _ = try completeNext(session, familiar: false)
+        try session.startActivity()
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let choice = try XCTUnwrap(session.presentation)
+        now.addTimeInterval(try XCTUnwrap(choice.duration).seconds + 1)
+        func reached() throws -> Int {
+            try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate().first).progress.reached
+        }
+        let open = try reached()
+        try session.answer(choice.exercise.entry.id, for: choice.id)
+        let submitted = try reached()
+        try session.next(choice.id)
+        let advanced = try reached()
+        while !session.todayFinished { _ = try completeNext(session) }
+        let actual = scope.progress(memory: session.memory, at: now).reached
+        XCTAssertEqual(open, actual)
+        XCTAssertEqual(submitted, actual)
+        XCTAssertEqual(advanced, actual)
+    }
+
+    func testForecastAfterSavingExamMatchesSameDayReplanWithAndWithoutRetry() throws {
+        let words = Catalog.preview.words
+        let items = [2, 4, 6, 10, 11, 12].map { ExamItem(term: words[$0].word, wordID: words[$0].id) }
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(90),
+                              timeZoneID: "Asia/Taipei", items: items)
+        for retry in [false, true] {
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let session = try forecastSession(url: url, now: { self.date })
+            try session.add(Array(words.prefix(10)))
+            try session.prepareNext()
+            if retry {
+                _ = try completeNext(session, familiar: false)
+                try session.prepareNext()
+                try session.present(XCTUnwrap(session.current))
+            }
+            try session.saveExam(scope)
+            let original = session.queue
+            let open = session.presentation?.id
+            let before = try ExamForecast(session: session, exam: scope).simulate()
+            XCTAssertEqual(session.queue, original)
+            try session.prepareNext()
+            XCTAssertEqual(session.presentation?.id, open)
+            if retry { XCTAssertEqual(session.queue[4], original[0]) }
+            let after = try ExamForecast(session: session, exam: scope).simulate()
+            XCTAssertEqual(before.map(\.progress.reached), after.map(\.progress.reached), "retry: \(retry)")
+            XCTAssertEqual(before.map(\.progress.unseen), after.map(\.progress.unseen), "retry: \(retry)")
+        }
+    }
+
+    func testForecastIncludesUnrevealedExtraRetryBeforeNextDaysRegularChoices() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let session = try forecastSession(url: url, now: { now })
+        let word = StudyWord.previewWords[0]
+        let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86440),
+                              timeZoneID: "Asia/Taipei", items: [.init(term: word.word, wordID: word.id)])
+        try session.saveExam(scope)
+        let first = try completeNext(session, familiar: false)
+        try session.prepareNext(extraPractice: true)
+        try session.present(word)
+        let extra = try XCTUnwrap(session.presentation)
+        XCTAssertEqual(extra.exercise, first)
+        XCTAssertEqual(extra.extra, true)
+        now.addTimeInterval(86400)
+        func checked() throws -> [Int] {
+            try ExamForecast(session: session, exam: scope).simulate().map {
+                $0.progress.english.checked + $0.progress.chinese.checked
+            }
+        }
+        let unopened = try checked()
+        try session.prepareToday()
+        try session.reveal(true, for: extra.id)
+        let revealed = try checked()
+        try session.rate(true, for: extra.id)
+        XCTAssertEqual(session.todayCompleted, session.todayExtraCompleted)
+        let completed = try checked()
+        _ = try completeNext(session)
+        let actual = scope.progress(memory: session.memory, at: now)
+        XCTAssertEqual(actual.english.checked + actual.chinese.checked, 0)
+        XCTAssertEqual(completed, [0, 0, 0])
+        XCTAssertEqual(revealed, completed)
+        XCTAssertEqual(unopened, completed)
     }
 
     func testForecastMeasuresDelayWhenTheQuestionAppears() throws {

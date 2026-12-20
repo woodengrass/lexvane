@@ -70,41 +70,50 @@ struct ExamScope {
 
     init(catalog: Catalog) {
         entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
-        var matches = Dictionary(grouping: catalog.words) { Self.key($0.word) }
-        let exact = Set(matches.keys)
-        for word in catalog.words {
-            for alias in Set(word.aliases.map(Self.key)) where !exact.contains(alias) {
-                matches[alias, default: []].append(word)
-            }
-        }
-        candidates = matches
-    }
-
-    private static func key(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+        candidates = catalog.candidates
     }
 
     func terms(_ text: String) -> [String] {
         var seen = Set<String>()
         return text.split(whereSeparator: \.isNewline).compactMap { line in
             let term = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
-            return term.isEmpty || !seen.insert(Self.key(term)).inserted ? nil : term
+            return term.isEmpty || !seen.insert(Catalog.key(term)).inserted ? nil : term
         }
     }
 
-    func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = []) -> [ExamItem] {
+    func resolve(_ text: String, selections: [String: String], keeping items: [ExamItem] = [],
+                 newDictionaryIDs: Set<String> = []) -> [ExamItem] {
         var result = items
-        var ids = Set(items.compactMap(\.wordID))
-        var missing = Set(items.filter { $0.wordID == nil }.map { Self.key($0.term) })
+        var addedIDs = newDictionaryIDs.intersection(items.compactMap(\.wordID))
+        var imported = [String: StudyWord]()
         for term in terms(text) {
-            let key = Self.key(term)
+            let key = Catalog.key(term)
             if let matches = candidates[key], let entry = matches.first(where: { $0.id == selections[key] }) ?? matches.first {
-                if ids.insert(entry.id).inserted { result.append(ExamItem(term: entry.word, wordID: entry.id)) }
-            } else if missing.insert(key).inserted {
+                addedIDs.insert(entry.id)
+                imported[key] = entry
+                result.append(ExamItem(term: entry.word, wordID: entry.id))
+            } else {
                 result.append(ExamItem(term: term, wordID: nil))
             }
         }
-        return result
+
+        func replacement(for key: String) -> StudyWord? {
+            if let entry = imported[key] { return entry }
+            guard let matches = candidates[key], matches.count == 1,
+                  let entry = matches.first, addedIDs.contains(entry.id) else { return nil }
+            return entry
+        }
+
+        var ids = Set<String>()
+        var missing = Set<String>()
+        return result.compactMap { item in
+            if let id = item.wordID { return ids.insert(id).inserted ? item : nil }
+            let key = Catalog.key(item.term)
+            if let entry = replacement(for: key) {
+                return ids.insert(entry.id).inserted ? ExamItem(term: entry.word, wordID: entry.id) : nil
+            }
+            return missing.insert(key).inserted ? item : nil
+        }
     }
 }
 

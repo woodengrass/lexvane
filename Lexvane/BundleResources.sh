@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+cd "$SRCROOT"
+info=$SCRIPT_OUTPUT_FILE_0
+destination=$SCRIPT_OUTPUT_FILE_1
+pack=.agent/vocabulary-release/LexvaneVocabulary.json
+rm -f "$destination"
+
+plutil -create xml1 "$info"
+if [ -n "${LexvanePrivacyPolicyURL:-}" ]; then
+    plutil -insert LexvanePrivacyPolicyURL -string "$LexvanePrivacyPolicyURL" "$info"
+fi
+if [ -n "${LexvanePrivacyContact:-}" ]; then
+    plutil -insert LexvanePrivacyContact -string "$LexvanePrivacyContact" "$info"
+fi
+
+if [ "$CONFIGURATION" = Debug ] || { [ ! -e "$pack" ] && [ ! -L "$pack" ]; }; then
+    if [ "$ACTION" = install ]; then
+        echo "error: Archive / Install 須使用非 Debug 設定及已核准的 ${pack}。" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+# ContentKit runs on the build host, even for iPhone and simulator builds.
+unset SDKROOT SWIFT_EXEC IPHONEOS_DEPLOYMENT_TARGET
+receipt=$(xcrun --sdk macosx swift run --package-path tools/ContentKit contentkit vocabulary verify --root content --pack "$pack")
+echo "$receipt"
+# A simulation can also verify. Only copy the exact bytes covered by a real review.
+staged="$DERIVED_FILE_DIR/LexvaneVocabulary.json"
+cp "$pack" "$staged"
+digest=$(shasum -a 256 "$staged")
+case "$receipt" in
+    "valid=true command=vocabulary-verify "*" scope=records-only sha256=${digest%% *}") mv "$staged" "$destination" ;;
+    *) echo "error: 詞庫為模擬資料或與核對結果不符，禁止打包。" >&2; exit 1 ;;
+esac

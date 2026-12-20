@@ -220,6 +220,10 @@ struct ReportButton: View {
 struct ReportView: View {
     let target: ReportTarget
     let version: String
+    var localAnswer: (session: StudySession, id: UUID)?
+    static let pauseExplanation = "只在本機暫停這組題目，保留作答紀錄，只排除這次評分。再遇到相同方向和選項時會改用單字卡。即使未送出回報，暫停仍會生效。"
+    @State private var confirmingPause = false
+    @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -229,6 +233,11 @@ struct ReportView: View {
     @State private var sending: Task<Void, Never>?
     @State private var result: ReportResult?
     @FocusState private var noteFocused: Bool
+
+    private var paused: Bool {
+        guard let localAnswer else { return false }
+        return localAnswer.session.excludedAnswers.contains(localAnswer.id)
+    }
 
     private func summary(_ title: String, type: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -248,7 +257,7 @@ struct ReportView: View {
                 summary(term, type: "缺詞")
             }
         case .entry(let word):
-            summary(word.word, type: "詞條")
+            summary(word.word, type: "\(word.partOfSpeech) · \(word.meaning)")
             DisclosureGroup("附上的詞條編號") {
                 Text(word.id).font(.footnote)
             }
@@ -374,6 +383,29 @@ struct ReportView: View {
                     .padding(.vertical, 6)
                 }
                 .disabled(sending != nil || result == .received)
+                if let localAnswer {
+                    Section {
+                        if paused {
+                            Label("已在本機暫停，已排除這次評分", systemImage: "checkmark.circle")
+                        } else {
+                            Button("在本機暫停這組題目並排除這次評分") {
+                                noteFocused = false
+                                confirmingPause = true
+                            }
+                            .alert("暫停這組題目？", isPresented: $confirmingPause) {
+                                Button("確認暫停", role: .destructive) {
+                                    do { try localAnswer.session.pause(localAnswer.id) }
+                                    catch { saveFailed = true }
+                                }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text(Self.pauseExplanation)
+                            }
+                        }
+                    } footer: {
+                        Text("本機暫停與送出回報分開處理。")
+                    }
+                }
                 if inline {
                     Section {
                         submission
@@ -395,10 +427,11 @@ struct ReportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(result == .received ? "完成" : "取消") { dismiss() }
+                    Button(result == .received || paused ? "完成" : "取消") { dismiss() }
                 }
             }
         }
         .onDisappear { sending?.cancel() }
+        .modifier(SaveFailure(showing: $saveFailed))
     }
 }

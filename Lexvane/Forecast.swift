@@ -31,7 +31,7 @@ struct ExamForecast: Sendable {
     private let diagnostics: Set<String>
     private let today: Double
     private let spent: Double
-    private let remainingCount: Int
+    private let queue: StudySession.ForecastQueue
     private let normal: Double
     private let recent: Double?
 
@@ -51,7 +51,7 @@ struct ExamForecast: Sendable {
         diagnostics = session.diagnosticIDs
         today = Double(session.dailyMinutes) * 60
         spent = session.spentSeconds
-        remainingCount = session.todayFinished ? 0 : session.todayTarget - session.todayCompleted + session.todayExtraCompleted
+        queue = session.forecastQueue(at: start)
         normal = Double(session.normalMinutes) * 60
         recent = session.recentDailySeconds
     }
@@ -63,6 +63,35 @@ struct ExamForecast: Sendable {
         } onCancel: {
             worker.cancel()
         }
+    }
+
+    private func currentOrder(using planner: LearningPlanner) throws -> (ids: [String]?, load: Double?) {
+        guard let remaining = queue.remaining else { return (nil, nil) }
+        var ids = remaining.map(\.id)
+        guard queue.needsReorder, !ids.isEmpty else { return (ids, queue.load) }
+        // A saved exam changes today's ranking before any scenario-specific time limit applies.
+        var costs: [String: Double] = [:]
+        for (offset, word) in words.enumerated() {
+            try Task.checkCancellation()
+            let id = word.id
+            let exercise: Exercise
+            if let direction = queue.retries[id] ?? queue.priority[id] ?? queue.nextPriority[id] {
+                exercise = Exercise(entry: word, mode: .card, direction: direction, options: [])
+            } else {
+                exercise = planner.exercise(entry: word, catalog: catalog, step: step + offset, policy: policy,
+                                            paused: paused, memory: memory, at: start, diagnostic: diagnostics.contains(id))
+            }
+            let first = lastStep[id] == nil
+            let detail = exercise.mode == .card ? queue.cardHistory.detail(word, first: first) : .standard
+            costs[id] = durations.predict(exercise, first: first, detail: detail, delay: policy.choiceDelaySeconds,
+                                          feedbackMS: policy.correctFeedbackMilliseconds).seconds
+        }
+        let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
+                                          seen: lastStep.mapValues { step - $0 }, at: start,
+                                          budget: max(0, today - spent), costs: costs)
+        plan.reorder(&ids, startingAt: queue.shown == nil ? 0 : 1,
+                     fixed: Set(queue.retries.keys).union(queue.priority.keys), decisions: decisions)
+        return (ids, decisions.first?.load)
     }
 
     func simulate() throws -> [Scenario] {
@@ -77,6 +106,7 @@ struct ExamForecast: Sendable {
             }
         }
         let planner = LearningPlanner()
+        let current = try currentOrder(using: planner)
         let pace = min(normal, recent ?? normal * 0.5)
         let scenarios = [("平常設定", normal, 1.0),
                          (recent == nil ? "假設只用一半時間" : "近期投入（以設定為限）", pace, 1.0),
@@ -91,31 +121,71 @@ struct ExamForecast: Sendable {
             let offset = min(start.timeIntervalSince(day), 14 * 3600)
             var seed: UInt64 = 42
             var diagnostic = diagnostics
-            var recentWords: [String] = []
+            var recentWords = queue.recentWords
+            var pending = queue.priority.merging(queue.retries) { _, retry in retry }
+            var retries = Set(queue.retries.keys)
+            var deferred = queue.nextPriority
+            var shown = queue.shown
+            if let id = queue.submittedOrExtra {
+                // An unfinished extra card is revealed before regular practice, outside its quota.
+                if queue.unrevealedExtraCard { model.expose(id, at: start) }
+                policy.recordRecent(id, in: &recentWords)
+                pending.removeValue(forKey: id)
+                retries.remove(id)
+            }
             for number in 0..<90 {
                 guard date < exam.deadline, !words.isEmpty else { break }
                 try Task.checkCancellation()
                 let nextDay = plan.day(containing: day.addingTimeInterval(26 * 3600))
                 let allowance = number == 0 ? today * (seconds / normal) - spent : seconds
                 var budget = min(allowance, min(exam.deadline, nextDay).timeIntervalSince(date))
-                var quota = number == 0 ? remainingCount : Int.max
-                var continuing = false
-                func question(_ word: StudyWord, step: Int) -> Exercise {
-                    planner.exercise(entry: word, catalog: catalog, step: step, policy: policy,
-                                     paused: paused, memory: model, at: date, diagnostic: diagnostic.contains(word.id))
+                var quota = number == 0 ? queue.remainingCount : Int.max
+                var remaining = number == 0 ? current.ids : nil
+                var continuing = remaining != nil
+                func question(_ word: StudyWord, step: Int, unique: Bool = true) -> (exercise: Exercise, seconds: Double) {
+                    let exercise: Exercise
+                    let first = unique && last[word.id] == nil
+                    let detail: CardDetail
+                    if unique, let direction = pending[word.id] {
+                        exercise = Exercise(entry: word, mode: .card, direction: direction, options: [])
+                        detail = queue.cardHistory.detail(word, first: false)
+                    } else {
+                        exercise = planner.exercise(entry: word, catalog: catalog, step: step, policy: policy,
+                                                    paused: paused, memory: model, at: date, diagnostic: diagnostic.contains(word.id))
+                        detail = first && exercise.mode == .card && word.firstUsage != nil ? word.usageDetail() : .standard
+                    }
+                    let estimate = durations.predict(exercise, first: first, detail: detail, delay: policy.choiceDelaySeconds,
+                                                     feedbackMS: policy.correctFeedbackMilliseconds)
+                    return (exercise, estimate.seconds)
                 }
                 while budget > 0 && quota > 0 {
-                    var costs: [String: Double] = [:]
-                    for (position, word) in words.enumerated() {
-                        try Task.checkCancellation()
-                        costs[word.id] = cost(question(word, step: index + position), first: last[word.id] == nil)
+                    let order: [String]
+                    let load: Double?
+                    if let ids = remaining, !ids.isEmpty {
+                        order = ids
+                        remaining = nil
+                        load = current.load
+                    } else {
+                        // Only a new schedule promotes deferred cards and unspent retry slots.
+                        pending.merge(deferred) { existing, _ in existing }
+                        deferred.removeAll()
+                        retries.removeAll()
+                        var costs: [String: Double] = [:]
+                        for (position, word) in words.enumerated() {
+                            try Task.checkCancellation()
+                            costs[word.id] = question(word, step: index + position).seconds
+                        }
+                        let decisions = planner.decisions(words: words, memory: model, exams: exams, diagnostics: diagnostic,
+                                                          seen: last.mapValues { index - $0 }, at: date, budget: budget, costs: costs)
+                        load = decisions.first?.load
+                        let skip = number == 0 && !continuing ? queue.submittedOrExtra : nil
+                        let scheduled = plan.scheduledOrder(words: words, decisions: decisions, pending: Set(pending.keys),
+                                                            presented: shown?.exercise.entry.id ?? skip, continuing: continuing,
+                                                            recentWords: recentWords)
+                        order = skip == nil ? scheduled : Array(scheduled.dropFirst())
+                        continuing = true
+                        if skip != nil && order.isEmpty { continue }
                     }
-                    let decisions = planner.decisions(words: words, memory: model, exams: exams, diagnostics: diagnostic,
-                                                      seen: last.mapValues { index - $0 }, at: date, budget: budget, costs: costs)
-                    let load = decisions.first?.load ?? 0
-                    var order = decisions.map(\.id)
-                    if continuing { plan.spaceReviews(&order, priority: [], recentWords: recentWords) }
-                    continuing = true
                     if quota == Int.max {
                         // Freeze the day's planned mix before simulating any responses, as in StudySession.
                         quota = 0
@@ -124,35 +194,50 @@ struct ExamForecast: Sendable {
                             try Task.checkCancellation()
                             let id = order[quota % order.count]
                             guard let word = entries[id] else { break }
-                            let activity = question(word, step: index + quota)
-                            let estimate = cost(activity, first: quota < order.count && last[id] == nil)
+                            let unique = quota < order.count
+                            let position = index + quota - (shown == nil ? 0 : 1)
+                            let estimate = (quota == 0 ? shown?.duration?.seconds : nil)
+                                ?? question(word, step: position, unique: unique).seconds
                             guard plan.canBegin(remainingSeconds: remaining, estimatedSeconds: estimate) else { break }
                             remaining -= estimate
                             quota += 1
                         }
                     }
-                    let before = index
+                    let before = quota
                     for id in order {
                         try Task.checkCancellation()
                         guard quota > 0, let entry = entries[id] else { break }
-                        let activity = question(entry, step: index)
-                        let duration = cost(activity, first: last[id] == nil) * slowdown
-                        guard plan.canBegin(remainingSeconds: budget, estimatedSeconds: duration) else {
+                        let activity: Exercise
+                        let duration: Double
+                        if let shown {
+                            activity = shown.exercise
+                            let estimate = shown.duration?.seconds ?? question(entry, step: index - 1).seconds
+                            duration = max(0, estimate * slowdown - queue.elapsed)
+                        } else {
+                            let next = question(entry, step: index)
+                            activity = next.exercise
+                            duration = next.seconds * slowdown
+                        }
+                        // An open question can already have used its entire estimate.
+                        guard shown != nil ? budget >= duration : plan.canBegin(remainingSeconds: budget, estimatedSeconds: duration) else {
                             budget = 0
                             break
                         }
-                        let presentedAt = date
+                        let presentedAt = shown?.date ?? date
                         date.addTimeInterval(duration)
                         budget -= duration
                         quota -= 1
-                        index += 1
-                        last[id] = index
+                        // Presentation already advanced the live step. Spaced retries aren't regular reviews.
+                        if shown == nil {
+                            index += 1
+                            if !retries.contains(id) { last[id] = index }
+                        }
+                        pending.removeValue(forKey: id)
+                        retries.remove(id)
                         diagnostic.remove(id)
-                        recentWords.removeAll { $0 == id }
-                        recentWords.append(id)
-                        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
+                        policy.recordRecent(id, in: &recentWords)
                         if activity.mode == .card {
-                            model.expose(id, at: date)
+                            if shown == nil || !queue.revealed { model.expose(id, at: date) }
                         } else {
                             // Fixed draws keep scenario differences reproducible. Untested choices start at chance.
                             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -162,12 +247,16 @@ struct ExamForecast: Sendable {
                             let daysLeft = deadlines[id]?.first(where: { $0 > presentedAt }).map {
                                 Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
                             }
+                            let eligible = shown == nil || (shown?.day == day && shown?.version == catalog.version
+                                && date >= presentedAt && shown?.reviewGap != .revealed)
                             model.review(id, direction: activity.direction, correct: draw < probability,
-                                         at: date, day: day, eligible: true, daysLeft: daysLeft,
-                                         presentedAt: presentedAt, load: load)
+                                         at: date, day: day, eligible: eligible, daysLeft: daysLeft,
+                                         presentedAt: presentedAt, spacedAtPresentation: shown?.spacedAtPresentation,
+                                         load: shown?.load ?? load, reviewGap: shown?.reviewGap)
                         }
+                        shown = nil
                     }
-                    if before == index { break }
+                    if before == quota { break }
                 }
                 day = nextDay
                 date = day.addingTimeInterval(offset)
@@ -179,17 +268,4 @@ struct ExamForecast: Sendable {
         }
     }
 
-    private func cost(_ exercise: Exercise, first: Bool) -> Double {
-        var detail = CardDetail.standard
-        if first, exercise.mode == .card {
-            let word = exercise.entry
-            switch word.firstUsage {
-            case .example: detail = .usage(english: word.example, translation: word.translation)
-            case .phrase(let phrase, let translation): detail = .usage(english: phrase, translation: translation)
-            case nil: break
-            }
-        }
-        return durations.predict(exercise, first: first, detail: detail, delay: policy.choiceDelaySeconds,
-                                 feedbackMS: policy.correctFeedbackMilliseconds).seconds
-    }
 }

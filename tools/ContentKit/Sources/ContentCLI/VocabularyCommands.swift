@@ -1,0 +1,388 @@
+import ContentModel
+import Foundation
+import VocabularyFormat
+
+enum VocabularyCommands {
+    static let usage = """
+        Usage: contentkit vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
+               contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --revise --words WORD ...
+               contentkit vocabulary import --root CONTENT_DIR --batch NAME
+               contentkit vocabulary build --root CONTENT_DIR --out DIRECTORY
+               contentkit vocabulary build-private --root CONTENT_DIR --out DIRECTORY
+               contentkit vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json
+        Run python3 tools/ContentKit/index_vocabulary.py once after pinning local originals.
+        Prepare chooses up to 25 unimported entries. Hand jobs/vocabulary/NAME/input.json to
+        the writer, then input.json and draft.json to an independent reviewer. Import requires
+        review.json in the same directory. See prompts/vocabulary/ and policies/vocabulary.md.
+        --refresh updates only input.json for an unimported batch, including a revision
+        whose published articles have not changed. Existing evidence is preserved.
+        The writer must update input_hash and obtain a new review before import.
+        --revise includes current_article for each imported word. Submit complete replacements
+        in the usual draft format. Import preserves sense IDs for matching POS and meaning;
+        omitted senses are withdrawn. An intervening edit of the same entry invalidates the draft.
+        Build and verify require distribution rights and complete coverage. Only build-private
+        accepts local-* versions with privateMappings and private_pack rights for local development.
+        Inputs under CONTENT_DIR:
+          sources/registry.jsonl, its evidence and sources/originals/<source_id> (S01 is a PDF)
+          ids/ledger.jsonl, \(CoverageMap.localPath) and coverage/ceec-rule.json
+          vocabulary/records.jsonl (approved entry and sense documents)
+          vocabulary/lessons.jsonl (one provenance and usage record per sense; usage.examples and
+            usage.collocations are arrays of {english,translation}; at least one example required.
+            Optional usage.card selects the first "example" or "collocation".)
+          vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
+          vocabulary/audit.json (kind: agent, inputsSHA256 covering all independently reviewed senses)
+          vocabulary/release.json (version, denominator, coverageSHA256, ruleSHA256, corrections)
+        Lessons and release use sorted compact JSON without escaped slashes. See VocabularyFixture.swift
+        for the input hash calculation. Build never overwrites a pack. Verify rebuilds and compares bytes.
+        Validation checks records only. It cannot authenticate a reviewer or establish legal authorization.
+        Simulation receipts are restricted to local-* versions with an .invalid wordlist origin.
+        """
+
+    static func run(_ arguments: [String]) -> Int32 {
+        do {
+            if let operation = arguments.first, ["prepare", "import"].contains(operation) {
+                try VocabularyBatch.run(arguments)
+                return 0
+            }
+            guard arguments.count == 5, let operation = arguments.first, ["build", "build-private", "verify"].contains(operation)
+            else { throw ContractFailure("usage:vocabulary build|build-private|verify --root DIR --out DIR|--pack FILE") }
+            let destination = operation == "verify" ? "--pack" : "--out"
+            var flags: [String: URL] = [:]
+            for i in [1, 3] {
+                let value = arguments[i + 1]
+                guard ContractRules.present(value), !value.hasPrefix("--") else { throw ContractFailure("missing_path") }
+                flags[arguments[i]] = URL(fileURLWithPath: value).standardizedFileURL.resolvingSymlinksInPath()
+            }
+            guard let root = flags["--root"], let path = flags[destination] else { throw ContractFailure("invalid_flags") }
+            let local = operation == "build-private"
+            let expected = try VocabularyBuilder.build(root: root, purpose: local ? .privatePreview : .distribution)
+            let filename = "LexvaneVocabulary.json"
+            let pack: VocabularyPack
+            if operation != "verify" {
+                guard path.path != root.path, !path.path.hasPrefix(root.path + "/") else {
+                    throw ContractFailure("output_overlaps_input")
+                }
+                pack = try VocabularyPack.decode(expected)
+                try CKPaths.ensureDirectory(at: path)
+                try expected.write(to: path.appendingPathComponent(filename), options: .withoutOverwriting)
+            } else {
+                let actual = try Data(contentsOf: path)
+                pack = try VocabularyPack.decode(actual)
+                guard path.lastPathComponent == filename, actual == expected else {
+                    throw ContractFailure("vocabulary_does_not_match_reviewed_inputs")
+                }
+            }
+            let scope = local ? "private" : (pack.version.hasPrefix("local-") ? "simulation" : "records-only")
+            print("valid=true command=vocabulary-\(operation) version=\(pack.version) mapped=\(pack.coverage.count)/\(pack.denominator) senses=\(pack.words.count) scope=\(scope) sha256=\(CKHash.sha256Hex(of: expected))")
+            return 0
+        } catch let error as SourceGateFailure {
+            if case let .permission(operation, status) = error.reason {
+                fputs("vocabulary blocked: \(error.sourceID) \(operation.rawValue)=\(status.rawValue)\n", stderr)
+            } else {
+                fputs("vocabulary blocked: \(error)\n", stderr)
+            }
+            return 65
+        } catch {
+            fputs("vocabulary blocked: \(error)\n", stderr)
+            return 65
+        }
+    }
+}
+
+/// The registry, append-only ledger and complete map keep their existing
+/// contracts. Only the explicitly named vocabulary files supply lessons.
+enum VocabularyBuilder {
+    struct Release: Codable {
+        let version: String
+        let corrections: [VocabularyPack.Correction]
+        let denominator: Int
+        let coverageSHA256: String
+        let ruleSHA256: String
+        let privateMappings: [String: String]?
+    }
+
+    /// One provenance attachment per sense. The entry lists all its attachments.
+    /// The sense's sources cover its definition, priority, usage and exclusions.
+    struct Lesson: Codable {
+        let ref: String
+        let author: String
+        let method: DerivationMethod
+        let model: String?
+        let promptHash: String?
+        let sourceVersions: [String: String]
+        let usage: VocabularyPack.Usage
+        let excludedSenseIDs: [String]
+        let evidence: [String]?
+    }
+
+    private static func canonical<T: Codable>(_ type: T.Type, _ data: Data) throws -> T {
+        let result = try JSONDecoder().decode(type, from: data)
+        guard try bytes(result) == data else { throw ContractFailure("unexpected_fields_or_noncanonical_\(type)") }
+        return result
+    }
+
+    static func build(root: URL, purpose: SourcePurpose = .distribution) throws -> Data {
+        let rights = try VocabularySources(root: root, purpose: purpose)
+        return try assemble(root: root, rights: rights, createAudit: false)
+    }
+
+    /// Only the importer's temporary inputs may acquire a new audit. Build
+    /// and verify always require the existing audit before reading reviews.
+    static func validateImport(staging: URL, rights: VocabularySources) throws {
+        _ = try assemble(root: staging, rights: rights, createAudit: true)
+    }
+
+    private struct PhraseOnlyPOS: Decodable {
+        let lemma: String
+        let pos: PartOfSpeech
+        let phrase, reason: String
+
+        static func labels(root: URL) throws -> [String: Set<String>] {
+            let file = root.appendingPathComponent("vocabulary/phrase-only-pos.jsonl")
+            guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+            var result: [String: Set<String>] = [:]
+            for line in try CKJSONL.readLines(at: file) {
+                let row = try JSONDecoder().decode(Self.self, from: Data(line.utf8))
+                guard [row.lemma, row.phrase, row.reason].allSatisfy(ContractRules.present),
+                      result[row.lemma, default: []].insert(row.pos.label).inserted else {
+                    throw ContractFailure("invalid_or_duplicate_phrase_only_pos:\(row.lemma)")
+                }
+            }
+            return result
+        }
+    }
+
+    private static func assemble(root: URL, rights: VocabularySources, createAudit: Bool) throws -> Data {
+        let ledger = try IdentityLedger.audit(at: root.appendingPathComponent("ids/ledger.jsonl"))
+        let releaseData = try Data(contentsOf: root.appendingPathComponent("vocabulary/release.json"))
+        let release = try canonical(Release.self, releaseData)
+        let rows = try rights.mapping(release: release, ledger: ledger)
+        for change in release.corrections {
+            guard try change.referencedSenseIDs().allSatisfy({ ledger.records[$0]?.kind == .sense }) else {
+                throw ContractFailure("unknown_historical_sense:\(change.fromVersion)")
+            }
+        }
+        var entries: [String: Entry] = [:], senses: [String: Sense] = [:]
+        for line in try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/records.jsonl")) {
+            let record = try ContractJSON.decode(Data(line.utf8))
+            let id = record.recordId
+            guard let issued = ledger.records[id], !ledger.retiredIds.contains(id),
+                  issued.revision == record.document.revision, issued.contentHash == record.contentSha256 else {
+                throw ContractFailure("stale_or_unknown_identity:\(id)")
+            }
+            switch record {
+            case .entry(let e) where e.payload.status == .approved && issued.kind == e.payload.entryKind:
+                guard entries.updateValue(e, forKey: id) == nil else { throw ContractFailure("duplicate_entry:\(id)") }
+            case .sense(let s) where s.payload.status == .approved && issued.kind == .sense && s.payload.usageIds.isEmpty:
+                guard senses.updateValue(s, forKey: id) == nil else { throw ContractFailure("duplicate_sense:\(id)") }
+            default: throw ContractFailure("unapproved_or_non_vocabulary_record:\(id)")
+            }
+        }
+        var lessons: [String: (value: Lesson, hash: String)] = [:]
+        for line in try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/lessons.jsonl")) {
+            let bytes = Data(line.utf8)
+            let lesson = try canonical(Lesson.self, bytes)
+            guard ContractRules.localRef(lesson.ref), ContractRules.present(lesson.author),
+                  lesson.method != .aiGenerated || (lesson.model.map(ContractRules.present) == true
+                    && lesson.promptHash.map(CKIdentityJSON.hashValid) == true),
+                  lessons.updateValue((lesson, CKHash.sha256Hex(of: bytes)), forKey: lesson.ref) == nil else {
+                throw ContractFailure("invalid_or_duplicate_provenance:\(lesson.ref)")
+            }
+        }
+        var reviews = try Reviews(root: root, releaseHash: CKHash.sha256Hex(of: releaseData),
+                                  simulation: rights.simulation, createAudit: createAudit)
+        var words: [VocabularyPack.Word] = []
+        var headwords = Set<String>()
+        for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
+            let e = entry.payload
+            let key = SearchIndex.normalizeKey(e.lemma)
+            guard headwords.insert(key).inserted else { throw ContractFailure("duplicate_headword:\(key)") }
+            var refs = Set<String>()
+            for id in e.senseIds {
+                guard let sense = senses.removeValue(forKey: id), sense.payload.entryId == entry.recordId,
+                      sense.payload.provenanceRefs.count == 1, let ref = sense.payload.provenanceRefs.first,
+                      let lesson = lessons.removeValue(forKey: ref),
+                      let priority = VocabularyPack.Priority(rawValue: sense.payload.priorityTier.rawValue) else {
+                    throw ContractFailure("missing_or_mismatched_sense_or_provenance:\(id)")
+                }
+                refs.insert(ref)
+                let s = sense.payload, value = lesson.value
+                let ancestry = try rights.check(s.sourceRefs, method: value.method, versions: value.sourceVersions)
+                let reviewHash = try reviews.accept(entry: entry, sense: sense, lesson: value, hash: lesson.hash,
+                                                    ancestry: ancestry)
+                words.append(.init(id: id, entryID: entry.recordId, word: e.lemma,
+                    aliases: (e.aliases + e.variants).map(\.text), partOfSpeech: s.pos.label,
+                    meaning: s.coreMeaningZhHant, usage: value.usage,
+                    priority: priority, priorityReason: s.priorityReason,
+                    excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.sorted(),
+                    reviewSHA256: reviewHash))
+            }
+            guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
+        }
+        guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
+        try reviews.validateAudit(words: words)
+        words.sort { ($0.priority.rank, $0.word, $0.id) < ($1.priority.rank, $1.word, $1.id) }
+        let grouped = Dictionary(grouping: words, by: \.entryID)
+        var index: [String: [String]] = [:]
+        // Pack postings follow sense order, even when several entries share a form.
+        for word in words {
+            for form in [word.word] + word.aliases {
+                index[SearchIndex.normalizeKey(form), default: []].append(word.id)
+            }
+        }
+        let phraseOnly = try PhraseOnlyPOS.labels(root: root)
+        var coverage: [VocabularyPack.Mapping] = []
+        for row in rows {
+            guard let item = row.item, let id = row.entryId, let matches = grouped[id],
+                  let candidates = index[SearchIndex.normalizeKey(item.headword)],
+                  matches.allSatisfy({ candidates.contains($0.id) }) else {
+                throw ContractFailure("coverage_spelling_mismatch:\(row.item?.originalId ?? "unknown")")
+            }
+            let parts = item.pos.components(separatedBy: "/")
+            let labels = parts.compactMap(PartOfSpeech.label)
+            let core = matches.filter { $0.priority == .foundational && labels.contains($0.partOfSpeech) }
+            let missing = Set(labels).subtracting(core.map(\.partOfSpeech))
+            guard labels.count == parts.count, missing.isSubset(of: phraseOnly[item.headword] ?? []) else {
+                throw ContractFailure("missing_core_pos:\(item.originalId)")
+            }
+            if row.recordType == .originalItem {
+                // A separate CEEC row may contain only the phrase-bound POS.
+                let targets = core.isEmpty ? matches.filter { $0.priority == .foundational } : core
+                coverage.append(.init(originalID: item.originalId, term: item.headword, senseIDs: targets.map(\.id)))
+            }
+        }
+        return try VocabularyPack.encode(version: release.version, sources: rights.sources, denominator: release.denominator,
+            coverage: coverage, words: words, index: index, corrections: release.corrections)
+    }
+
+    private struct Reviews {
+        let root: URL
+        let releaseHash: String
+        var remaining: [String: Review] = [:]
+        private let audit: VocabularyAudit?
+        private var sampled: [String: String] = [:]
+        private var highRisk: [String: String] = [:]
+        private var inputs: [String: String] = [:]
+        private var evidence: [String: String] = [:]
+
+        init(root: URL, releaseHash: String, simulation: Bool, createAudit: Bool) throws {
+            self.root = root; self.releaseHash = releaseHash
+            inputs["release"] = releaseHash
+            if createAudit {
+                guard !simulation else { throw ContractFailure("wrong_review_scope") }
+                audit = nil
+            } else {
+                let bytes = try Data(contentsOf: JobLedger.localURL(VocabularyAudit.path, base: root))
+                audit = try canonical(VocabularyAudit.self, bytes)
+                guard (audit?.kind == .simulation) == simulation else { throw ContractFailure("wrong_review_scope") }
+                evidence[VocabularyAudit.path] = CKHash.sha256Hex(of: bytes)
+            }
+            var ids = Set<String>()
+            for line in try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/reviews.jsonl")) {
+                guard case .review(let review) = try ContractJSON.decode(Data(line.utf8)),
+                      ids.insert(review.recordId).inserted,
+                      remaining.updateValue(review, forKey: review.payload.subjectId) == nil else {
+                    throw ContractFailure("invalid_or_duplicate_review")
+                }
+            }
+        }
+
+        mutating func accept(entry: Entry, sense: Sense, lesson: Lesson, hash: String, ancestry: String) throws -> String {
+            let id = sense.recordId
+            guard let review = remaining.removeValue(forKey: id) else { throw ContractFailure("missing_review:\(id)") }
+            let r = review.payload
+            let checks = Set(r.checklist.map(\.item))
+            guard r.subjectKind == .sense, r.subjectRevision == sense.revision,
+                  r.subjectContentSha256 == sense.contentSha256, r.verdict == .passed,
+                  audit?.kind == .simulation || !["human", "simulated-human"].contains(r.reviewerModel.lowercased()),
+                  r.reviewerSession != lesson.author, checks.isSuperset(of: ["zh-Hant", "priority", "usage", "exclusions", "sources"]),
+                  r.checklist.allSatisfy({ $0.result == .passed && Set($0.sourceEvidence).isSubset(of: lesson.sourceVersions.keys) })
+            else { throw ContractFailure("incomplete_or_stale_review:\(id)") }
+            var binding = VocabularyBuilder.binding(entry: entry.contentSha256, sense: sense.contentSha256,
+                                                    lesson: hash, ancestry: ancestry)
+            // Hash the reviewed inputs before adding receipts so the audit can
+            // cover every sense without depending on its own digest.
+            inputs[id] = try VocabularyBuilder.digest(binding)
+            if checks.contains("random-sample") || checks.contains("high-risk") {
+                guard audit?.kind == .simulation, r.receiptRefs.contains(VocabularyAudit.path),
+                      r.reviewerModel == "simulated-human" else {
+                    throw ContractFailure("simulation_receipt_required:\(id)")
+                }
+                binding["release"] = releaseHash
+                if checks.contains("random-sample") { sampled[id] = r.reviewerSession }
+                if checks.contains("high-risk") { highRisk[id] = r.reviewerSession }
+            }
+            for ref in r.receiptRefs {
+                guard ref.hasPrefix("vocabulary/") else { throw ContractFailure("invalid_review_receipt:\(ref)") }
+                if evidence[ref] == nil {
+                    let url = try JobLedger.localURL(ref, base: root)
+                    let data = try Data(contentsOf: url)
+                    guard let text = String(data: data, encoding: .utf8), ContractRules.present(text) else {
+                        throw ContractFailure("empty_review_receipt:\(ref)")
+                    }
+                    evidence[ref] = CKHash.sha256Hex(of: data)
+                }
+                binding[ref] = evidence[ref]
+            }
+            guard try VocabularyBuilder.digest(binding) == r.inputHash else {
+                throw ContractFailure("review_input_mismatch:\(id)")
+            }
+            return review.contentSha256
+        }
+
+        func validateAudit(words: [VocabularyPack.Word]) throws {
+            if let audit {
+                try audit.validate(words: words, inputs: inputs, highRisk: highRisk, sampled: sampled)
+            } else {
+                let audit = try VocabularyAudit(kind: .agent, inputsSHA256: VocabularyBuilder.digest(inputs),
+                                                sampleSeed: nil, riskReviews: nil, blindSolves: nil)
+                try VocabularyBuilder.bytes(audit).write(to: root.appendingPathComponent(VocabularyAudit.path), options: .atomic)
+            }
+        }
+    }
+
+    static func binding(entry: String, sense: String, lesson: String, ancestry: String) -> [String: String] {
+        ["entry": entry, "sense": sense, "lesson": lesson, "ancestry": ancestry]
+    }
+
+    static func digest(_ binding: [String: String]) throws -> String {
+        try CKHash.sha256Hex(of: Data(CKJSONL.canonicalJSON(binding).utf8))
+    }
+
+    static func bytes(_ value: some Encodable) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+}
+
+extension ExtractedItem {
+    // Slashes, optional suffixes and parenthesized forms share a list slot.
+    var headword: String {
+        String(term.prefix { $0 != "/" && $0 != "(" }).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+private extension PartOfSpeech {
+    var label: String {
+        switch self {
+        case .noun: "名詞"
+        case .verb: "動詞"
+        case .adjective: "形容詞"
+        case .adverb: "副詞"
+        case .pronoun: "代名詞"
+        case .preposition: "介系詞"
+        case .conjunction: "連接詞"
+        case .determiner: "限定詞"
+        case .interjection: "感嘆詞"
+        }
+    }
+
+    static func label(for raw: String) -> String? {
+        let name = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". ()"))
+        let short: [String: Self] = ["n": .noun, "v": .verb, "adj": .adjective, "adv": .adverb, "pron": .pronoun,
+                                     "prep": .preposition, "conj": .conjunction, "det": .determiner, "int": .interjection,
+                                     "art": .determiner, "aux": .verb]
+        return (Self(rawValue: name) ?? short[name])?.label
+    }
+}

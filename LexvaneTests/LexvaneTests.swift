@@ -6,6 +6,69 @@ final class StudyTests: XCTestCase {
     private let entry = StudyWord(id: "w1", word: "take", aliases: ["took"], partOfSpeech: "v.",
                                   meaning: "搭乘", example: "Take a bus.", translation: "搭公車。")
 
+    func testDictionaryRankingAndAmbiguousImport() {
+        let tool = StudyWord(id: "tool", word: "tool", aliases: ["café"], partOfSpeech: "n.",
+                             meaning: "工具", example: "", translation: "")
+        let took = StudyWord(id: "took", word: "took", aliases: ["café"], partOfSpeech: "v.",
+                             meaning: "拿了", example: "", translation: "")
+        let longer = StudyWord(id: "long", word: "took off", aliases: ["café"], partOfSpeech: "v.",
+                               meaning: "起飛", example: "", translation: "")
+        let catalog = Catalog(words: [longer, entry, tool, took], version: "test")
+        XCTAssertEqual(catalog.search(" TOOK "), [took, entry, longer])
+        XCTAssertEqual(catalog.search("café"), [longer, tool, took])
+        XCTAssertEqual(catalog.suggestions("taek"), [entry])
+        let neighbors = ["chase", "share", "chart"].map {
+            StudyWord(id: $0, word: $0, aliases: [], partOfSpeech: "動詞", meaning: "測試", example: "", translation: "")
+        }
+        let spelling = Catalog(words: Catalog.preview.search("charge") + neighbors, version: "test")
+        XCTAssertEqual(spelling.suggestions("chare").map(\.word), ["charge", "chase", "share"])
+        let text = "\u{feff}TOOK\r\n cafe\u{301} \nCAFÉ\nTake\nunknown\nUNKNOWN"
+        let batch = catalog.preview(text, enrolled: [entry.id])
+        XCTAssertEqual(batch.newWords, [took])
+        XCTAssertEqual(batch.ambiguous.first?.choices, [longer, tool, took])
+        XCTAssertEqual(batch.existing, [entry])
+        XCTAssertEqual(batch.missing, ["unknown"])
+        XCTAssertEqual(batch.duplicates, 3)
+        XCTAssertEqual(catalog.preview(text, enrolled: [entry.id], selections: ["café": tool.id]).newWords, [took, tool])
+    }
+
+    func testDictionaryUndoPersistsAndProtectsPracticeAndExam() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let words = Array(StudyWord.previewWords.prefix(5))
+        let catalog = Catalog(words: words, version: "test")
+        let session = try StudySession(catalog: catalog, url: url)
+        try session.add([words[0]])
+        try session.undoAddition()
+        let reopened = try StudySession(catalog: catalog, url: url)
+        XCTAssertEqual(reopened.todayTarget, 0)
+        XCTAssertNil(reopened.current)
+        try reopened.add([words[0]])
+        try reopened.add(words)
+        try reopened.record(.planned(day: reopened.plan.day(containing: reopened.now()),
+                                     order: words.reversed().map(\.id), target: 10))
+        let first = try XCTUnwrap(reopened.current)
+        try reopened.present(first)
+        let id = try XCTUnwrap(reopened.presentation?.id)
+        try reopened.reveal(true, for: id)
+        try reopened.rate(true, for: id)
+        try reopened.prepareNext()
+        let second = try XCTUnwrap(reopened.current)
+        try reopened.present(second)
+        let active = try XCTUnwrap(reopened.presentation?.id)
+        let exam = try XCTUnwrap(words.last { ![words[0], first, second].contains($0) })
+        try reopened.saveExam(StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
+                                        items: [ExamItem(term: exam.word, wordID: exam.id)]))
+        try reopened.undoAddition()
+        let restored = try StudySession(catalog: catalog, url: url)
+        let kept = Set([words[0], first, second, exam])
+        XCTAssertEqual(Set(restored.enrolledWords), kept)
+        XCTAssertEqual(Set(restored.queue), kept)
+        XCTAssertEqual(restored.presentation?.id, active)
+        XCTAssertEqual(restored.queue[restored.index], second)
+        XCTAssertTrue(restored.undoableIDs.isEmpty)
+    }
+
     func testAliasPrefixAndExactBatch() {
         let catalog = Catalog(words: [entry], version: "test")
         XCTAssertEqual(catalog.search(" TOo "), [entry])
@@ -14,6 +77,35 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(batch.missing, ["too", "XYZ"])
         XCTAssertEqual(batch.duplicates, 2)
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
+    }
+
+    func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() throws {
+        let catalog = Catalog.preview
+        let original = StudyWord.previewWords + StudyWord.additionalPreviewWords
+        let ids = original.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        for word in original {
+            for form in [word.word] + word.aliases {
+                XCTAssertTrue(catalog.search(form).contains(word), form)
+                XCTAssertEqual(catalog.preview(form, enrolled: []).newWords.map(\.id), [word.id], form)
+            }
+        }
+        let forms = original.flatMap { [$0.word] + $0.aliases }
+        let batch = catalog.preview((forms + forms).joined(separator: "\n"), enrolled: [])
+        XCTAssertEqual(batch.newWords.map(\.id), ids)
+        XCTAssertEqual(batch.duplicates, forms.count * 2 - ids.count)
+
+        let irregular = catalog.preview("criteria\nran out of", enrolled: [])
+        XCTAssertEqual(irregular.newWords.map(\.word), ["criterion", "run out of"])
+
+        let senses = catalog.search("charge")
+        XCTAssertEqual(senses.map(\.meaning), ["收費；索價", "充電", "費用"])
+        XCTAssertEqual(catalog.preview("charged", enrolled: []).ambiguous.first?.choices, Array(senses.prefix(2)))
+        let charging = try XCTUnwrap(senses.first { $0.meaning == "充電" })
+        let selected = catalog.preview("charge\ncharged", enrolled: [],
+                                       selections: ["charge": charging.id, "charged": charging.id])
+        XCTAssertEqual(selected.newWords, [charging])
+        XCTAssertEqual(selected.duplicates, 1)
     }
 
     func testContinuousPracticeStopsAtTargetAndResumesAfterBudgetChanges() throws {
@@ -641,6 +733,25 @@ final class LexvaneTests: XCTestCase {
         }
     }
 
+    func testPreviewCatalogSupportsFourChoicesInBothDirections() {
+        let words = Catalog.preview.words
+        for word in words {
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: word, words: words, step: 0, mode: .choice, direction: direction)
+                let context = "\(word.word) \(direction)"
+                guard question.mode == .choice else {
+                    XCTFail("\(context): expected choice, got \(question.mode)")
+                    continue
+                }
+                XCTAssertEqual(question.direction, direction, context)
+                XCTAssertEqual(question.options.count, 4, context)
+                XCTAssertEqual(Set(question.options.map(\.partOfSpeech)), [word.partOfSpeech], context)
+                XCTAssertEqual(Set(question.options.map(question.label(for:))).count, 4, context)
+                XCTAssertEqual(question.options.filter { $0.id == word.id }, [word], context)
+            }
+        }
+    }
+
     func testConfiguredChoicesFallBackToUnscoredCardWhenInsufficient() throws {
         try withTemporaryDatabase { url in
             let words = Array(StudyWord.previewWords.prefix(3))
@@ -677,8 +788,14 @@ final class LexvaneTests: XCTestCase {
             let reopened = try StudySession(catalog: catalog, url: url)
             try reopened.open(words[0], at: start.addingTimeInterval(59))
             XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 2)
+            XCTAssertEqual(reopened.recent.map(\.id), [words[0].id, words[1].id])
+            let repeatRead = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(repeatRead.recent.map(\.id), [words[0].id, words[1].id])
             try reopened.open(words[0], at: start.addingTimeInterval(60))
             XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 3)
+            try reopened.open(words[1], at: start.addingTimeInterval(61))
+            let later = try StudySession(catalog: catalog, url: url)
+            XCTAssertEqual(later.recent.map(\.id), [words[1].id, words[0].id])
         }
     }
 

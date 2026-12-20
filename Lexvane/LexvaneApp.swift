@@ -2,27 +2,62 @@ import SwiftUI
 
 @main
 struct LexvaneApp: App {
+    #if !DEBUG
+    private let vocabulary = Result { try BundledVocabulary.load() }
+    #endif
+
     var body: some Scene {
         WindowGroup {
-            StudyRoot()
+            #if DEBUG
+            StudyRoot(catalog: .preview, sources: [])
+            #else
+            switch vocabulary {
+            case .success(let pack?):
+                StudyRoot(catalog: pack.catalog, sources: pack.sources)
+            case .success(nil):
+                NoCatalog(damaged: false)
+            case .failure:
+                NoCatalog(damaged: true)
+            }
+            #endif
         }
     }
 }
 
 private struct StudyRoot: View {
+    let catalog: Catalog
+    let sources: [VocabularyPack.Source]
     private enum Page: Hashable { case dictionary, study, exams }
     @State private var page = Page.dictionary
     @State private var practicePath: [PracticeMode] = []
     @State private var session: StudySession?
+    @State private var store: StudyStore?
+    @State private var settings = false
+    @State private var loadError: String?
     @State private var failed = false
 
     var body: some View {
-        #if DEBUG
-        if StudyWord.previewWords.isEmpty {
-            NoCatalog()
+        content.sheet(isPresented: $settings) {
+            if let store {
+                DataSettings(store: store, session: session, version: catalog.version, sources: sources) { replacement in
+                    practicePath = []
+                    page = .dictionary
+                    failed = false
+                    loadError = nil
+                    session = replacement
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if catalog.words.isEmpty {
+            NoCatalog(damaged: true)
         } else if let session {
             TabView(selection: $page) {
-                Tab("字典", systemImage: "book", value: Page.dictionary) { DictionaryView(session: session) }
+                Tab("字典", systemImage: "book", value: Page.dictionary) {
+                    DictionaryView(session: session) { settings = true }
+                }
                 Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
                     PracticeView(session: session, path: $practicePath)
                 }
@@ -30,34 +65,34 @@ private struct StudyRoot: View {
                     ExamListView(session: session)
                 }
             }
+            .id(ObjectIdentifier(session))
             .onChange(of: page) {
                 guard page == .study else { return }
                 do { try session.prepareToday() } catch { failed = true }
             }
             .modifier(SaveFailure(showing: $failed))
-        } else if failed {
+        } else if let loadError {
             ContentUnavailableView {
                 Label("無法讀取學習紀錄", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(loadError)
             } actions: {
                 Button("再試一次", action: load)
+                if store != nil {
+                    Button("從備份還原或清除資料") { settings = true }
+                }
             }
         } else {
             ProgressView().onAppear(perform: load)
         }
-        #else
-        NoCatalog()
-        #endif
     }
 
-    #if DEBUG
     private func load() {
-        failed = false
+        loadError = nil
         do {
-            let folder = URL.applicationSupportDirectory
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
-            let loaded = try StudySession(catalog: catalog, url: folder.appending(path: "practice.sqlite"),
-                                          policy: PracticePolicy.bundled())
+            let store = StudyStore(folder: .applicationSupportDirectory, catalog: catalog, policy: try .bundled())
+            self.store = store
+            let loaded = try store.open()
             let wasExtra = loaded.presentation?.extra == true
             if loaded.feedback?.correct == true, let shown = loaded.presentation {
                 try loaded.next(shown.id)
@@ -69,17 +104,27 @@ private struct StudyRoot: View {
                 practicePath = [.today]
             }
             session = loaded
+        } catch SQLiteFile.Failure.unsupportedSchema {
+            loadError = "這個版本無法讀取裝置上的資料。請先更新 App，再試一次。"
         } catch {
-            failed = true
+            loadError = "請確認裝置已解鎖且有足夠空間，再試一次。"
         }
     }
-    #endif
 }
 
 private struct NoCatalog: View {
+    let damaged: Bool
+
     var body: some View {
-        ContentUnavailableView("尚未安裝詞庫", systemImage: "book.closed",
-                               description: Text("此版本未附離線詞庫，暫時無法查字或練習。請使用含詞庫的版本。"))
+        NavigationStack {
+            ContentUnavailableView {
+                Label(damaged ? "無法讀取離線詞庫" : "此版本未附離線詞庫", systemImage: "book.closed")
+            } description: {
+                Text("暫時無法查字、學習或規劃考試。原有資料已保留，請更新至含完整詞庫的版本，切勿刪除 App。")
+            } actions: {
+                NavigationLink("隱私與資料") { PrivacyView() }
+            }
+        }
     }
 }
 

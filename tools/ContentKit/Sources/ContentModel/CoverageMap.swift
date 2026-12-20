@@ -100,6 +100,26 @@ public struct CoverageAuditReport: Codable {
     }
 }
 public enum CoverageMap {
+    public static let localPath = "coverage/local/ceec-map.jsonl"
+
+    public static func initializeLocal(at root: URL, source: SourceRecord, extraction: ExtractionAudit) throws {
+        let version = try source.sourceVersionHash()
+        let header = CoverageHeader(recordType: "header", sourceVersion: version, url: source.locator,
+            cutoff: String(source.retrievedAt.prefix(10)), inventoryRefs: ["content/sources/registry.jsonl#S01"],
+            parseRule: extraction.parseRule, contentHash: extraction.contentHash,
+            denominator: extraction.originalItemCount, extractionAudit: extraction,
+            status: .notYetAuthored, complete: extraction.complete)
+        var lines = [try CKIdentityJSON.line(header)]
+        for item in extraction.items {
+            lines.append(try CKIdentityJSON.line(CoverageRow(recordType: .originalItem, sourceVersion: version,
+                item: item, entryId: nil, status: .notYetAuthored, qualifiedActiveTarget: false,
+                reason: "CEEC alphabetical table; no entry assigned.",
+                evidenceRefs: ["content/sources/originals/S01#\(item.originalId)"])))
+        }
+        try Data((lines.joined(separator: "\n") + "\n").utf8)
+            .write(to: root.appendingPathComponent(localPath), options: .withoutOverwriting)
+    }
+
     public static func read(at url: URL) throws -> (CoverageHeader, [CoverageRow]) {
         let lines = try CKJSONL.readLines(at: url)
         guard let first = lines.first else { throw IdentityFailure("missing_coverage_header") }

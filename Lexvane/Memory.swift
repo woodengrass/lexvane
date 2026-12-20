@@ -91,6 +91,19 @@ struct MemoryKey: Hashable, Sendable {
     let direction: Exercise.Direction
 }
 
+/// Only these distinctions affect grading. No original exposure time is needed.
+enum ReviewGap: Codable, Sendable, Equatable {
+    case revealed, tooSoon, short, days(Double)
+
+    init(shown: Date, exposure: Date) {
+        let seconds = shown.timeIntervalSince(exposure)
+        if seconds <= 0 { self = .revealed }
+        else if seconds < 600 { self = .tooSoon }
+        else if seconds < 86400 { self = .short }
+        else { self = .days(floor(seconds / 86400)) }
+    }
+}
+
 struct MemoryModel: Sendable {
     private struct Record: Sendable {
         var states: [FSRS6.State]
@@ -165,7 +178,7 @@ struct MemoryModel: Sendable {
     mutating func review(_ id: String, direction: Exercise.Direction, correct: Bool, at: Date,
                          day: Date, eligible: Bool, seconds: Double? = nil, daysLeft: Int? = nil,
                          budget: Double? = nil, presentedAt: Date? = nil, scopeCount: Int? = nil,
-                         spacedAtPresentation: Bool? = nil, load: Double? = nil) {
+                         spacedAtPresentation: Bool? = nil, load: Double? = nil, reviewGap: ReviewGap? = nil) {
         let exposure = exposures[id]
         defer { expose(id, at: at) }
         let shown = presentedAt ?? at
@@ -174,11 +187,13 @@ struct MemoryModel: Sendable {
         let key = MemoryKey(id: id, direction: direction)
         let prior = records[key]
         let sameDay = prior?.day == day
-        let gap = exposure.map { shown.timeIntervalSince($0) }
-        let delayed = !sameDay && (gap ?? 0) >= 86400
+        let gap = reviewGap ?? exposure.map { ReviewGap(shown: shown, exposure: $0) }
+        let days: Double
+        if case .days(let count) = gap, !sameDay { days = count } else { days = 0 }
+        let delayed = days > 0
         if let gap, !delayed {
             // A short-term retry needs both a real pause and three other senses.
-            guard gap >= 600, spacedAtPresentation ?? hasSpacing(id) else { return }
+            guard gap != .revealed, gap != .tooSoon, spacedAtPresentation ?? hasSpacing(id) else { return }
         }
         if let prior {
             guard day >= prior.day, at > prior.at else { return }
@@ -189,7 +204,6 @@ struct MemoryModel: Sendable {
         // The prediction precedes this answer. For the update, a lookup or the
         // opposite direction shortens the demonstrated interval, never extends it.
         let elapsed = prior.map { shown.timeIntervalSince($0.at) / 86400 } ?? 0
-        let days = delayed ? floor((gap ?? 0) / 86400) : 0
         if !simulation { fit.expire(at: shown) }
         let active = fit.model(at: shown)
         let models = FSRS6.models

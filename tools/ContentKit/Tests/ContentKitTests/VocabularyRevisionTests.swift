@@ -1,0 +1,205 @@
+@testable import ContentCLI
+@testable import ContentModel
+import Foundation
+import VocabularyFormat
+import XCTest
+
+final class VocabularyRevisionTests: XCTestCase {
+    private var root: URL!
+    private var ledger: URL { root.appendingPathComponent("ids/ledger.jsonl") }
+    private func job(_ name: String) -> URL { root.appendingPathComponent("jobs/vocabulary/\(name)") }
+
+    private func setUpBatch(compoundPOS: Bool = false) throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        root = temp.appendingPathComponent("content")
+        addTeardownBlock { try FileManager.default.removeItem(at: temp) }
+        try VocabularyFixture.write(to: root, variant: .agents, compoundPOS: compoundPOS)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("vocabulary"))
+        let registry = root.appendingPathComponent("sources/registry.jsonl")
+        var sources = try SourceRegistry.read(at: registry)
+        var lexical = try XCTUnwrap(sources.first { $0.sourceID == "BASE" })
+        lexical.sourceID = "S28"
+        sources.append(lexical)
+        try FileManager.default.copyItem(at: root.appendingPathComponent("sources/originals/BASE"),
+                                         to: root.appendingPathComponent("sources/originals/S28"))
+        let lines = try sources.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try Data(lines.joined(separator: "\n").utf8).write(to: registry)
+        let map = root.appendingPathComponent(CoverageMap.localPath)
+        var (header, rows) = try CoverageMap.read(at: map)
+        header.status = .notYetAuthored
+        for i in rows.indices {
+            rows[i].status = .notYetAuthored
+            rows[i].entryId = nil
+            rows[i].qualifiedActiveTarget = false
+        }
+        let mapping = try [CKIdentityJSON.line(header)] + rows.map(CKIdentityJSON.line)
+        try Data(mapping.joined(separator: "\n").utf8).write(to: map)
+        let entry: [String: Any] = ["lemma": "glim", "pos": try XCTUnwrap(rows.first?.item?.pos),
+                                    "forms": [], "variants": [], "reserved": [],
+                                    "evidence": ["S28:1.1": "glim · noun: a light", "S28:1.2": "glim · noun: a signal",
+                                                 "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
+        let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
+                                     "evidence": ["S28:2.2": "lumo · noun: a light"]]
+        let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
+                                    "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
+                                    "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
+        try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
+        for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
+                     "prompts/vocabulary/writer.md", "prompts/vocabulary/reviewer.md"] {
+            let file = root.appendingPathComponent(path)
+            try CKPaths.ensureDirectory(at: file.deletingLastPathComponent())
+            try Data(path.utf8).write(to: file)
+        }
+    }
+
+    private func prepare(_ name: String, revision: Bool) throws {
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", name]
+            + (revision ? ["--revise"] : []) + ["--words", "glim"])
+    }
+
+    private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
+                        lemma: String = "glim", aliases: [String] = []) throws {
+        let dir = job(name)
+        let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
+                    "暗示（a glim）": "S28:2.1", "亮光": "S28:2.2"]
+        let senses: [[String: Any]] = meanings.map { meaning in
+            let edited = name != "initial" && meaning == "微光"
+            return ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
+                    "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
+                        "english": edited ? "I saw a faint glim." : "There was a \(lemma).",
+                        "translation": "看見了\(meaning)。"]]]]
+        }
+        let draft: [String: Any] = ["input_hash": try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent("input.json")),
+                                    "session": "writer", "model": "author-model",
+                                    "entries": [["lemma": lemma, "aliases": aliases, "senses": senses]]]
+        let bytes = try JSONSerialization.data(withJSONObject: draft)
+        try bytes.write(to: dir.appendingPathComponent("draft.json"))
+        let checks = Dictionary(uniqueKeysWithValues: ["zh-Hant", "usage", "exclusions", "priority", "sources"].map { ($0, "已核對") })
+        let decisions: [[String: Any]] = meanings.map { _ in ["verdict": verdict, "checks": checks] }
+        let review: [String: Any] = ["draft_hash": CKHash.sha256Hex(of: bytes), "session": "reviewer", "model": "agent",
+                                     "entries": [["lemma": lemma, "senses": decisions]]]
+        try JSONSerialization.data(withJSONObject: review).write(to: dir.appendingPathComponent("review.json"))
+        try VocabularyBatch.run(["import", "--root", root.path, "--batch", name])
+    }
+
+    private func pack() throws -> VocabularyPack {
+        try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"], aliases: ["lumo", "glims"])
+        let original = try XCTUnwrap(pack().words.first)
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "second", "--words", "lumo"])
+        try submit("second", ["亮光"], lemma: "lumo", aliases: ["glim", "glims"])
+        let result = try pack()
+        let added = try XCTUnwrap(result.words.first { $0.word == "lumo" })
+        XCTAssertEqual(result.words.first { $0.id == original.id }?.aliases, ["lumo", "glims"])
+        for key in ["glim", "lumo", "glims"] {
+            XCTAssertEqual(result.index[key], [original.id, added.id])
+        }
+    }
+
+    func testMissingDesignatedPOSRequiresExactPhraseOnlyPair() throws {
+        try setUpBatch(compoundPOS: true)
+        try prepare("initial", revision: false)
+        let list = root.appendingPathComponent("vocabulary/phrase-only-pos.jsonl")
+        try CKPaths.ensureDirectory(at: list.deletingLastPathComponent())
+        let unrelated = """
+        {"lemma":"lumo","pos":"verb","phrase":"lumo up","reason":"僅見於片語"}
+        {"lemma":"glim","pos":"adverb","phrase":"glim away","reason":"僅見於片語"}
+
+        """
+        try Data(unrelated.utf8).write(to: list)
+        XCTAssertThrowsError(try submit("initial", ["微光"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "missing_core_pos:p1:l1")
+        }
+        let matching = #"{"lemma":"glim","pos":"verb","phrase":"glim up","reason":"僅見於片語"}"#
+        try Data((unrelated + matching).utf8).write(to: list)
+        try VocabularyBatch.run(["import", "--root", root.path, "--batch", "initial"])
+        let result = try pack()
+        XCTAssertEqual(result.words.map(\.partOfSpeech), ["名詞"])
+        XCTAssertEqual(result.coverage.first?.senseIDs, result.words.map(\.id))
+    }
+
+    func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
+        try setUpBatch()
+        try prepare("phrase", revision: false)
+        XCTAssertThrowsError(try submit("phrase", ["暗示（a glim）"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_usage_or_source:glim#1")
+        }
+    }
+
+    func testWordEvidenceDistinguishesCollocationsAndTheTwoGrammaticalExceptions() {
+        func allows(_ word: String, _ titles: [String], collocations: Bool = false) -> Bool {
+            let refs = titles.indices.map { "S28:1.\($0 + 1)" }
+            let evidence = Dictionary(uniqueKeysWithValues: zip(refs, titles.map { "\($0) · adv: usage" }))
+            let lexeme = VocabularyBatch.Lexeme(lemma: word, variants: [], pos: "adv.", forms: [],
+                                                reserved: [], evidence: evidence)
+            return lexeme.supportsWordSense(refs, hasCollocations: collocations)
+        }
+        XCTAssertTrue(allows("few", ["a few"]))
+        XCTAssertTrue(allows("little", ["a little"]))
+        XCTAssertTrue(allows("rain", ["rain", "heavy rain"], collocations: true))
+        XCTAssertFalse(allows("lot", ["a lot"]))
+        XCTAssertFalse(allows("after", ["look after"], collocations: true))
+        XCTAssertFalse(allows("after", ["after", "look after"]))
+        XCTAssertFalse(allows("little", ["little by little"]))
+    }
+
+    func testReviewedReplacementKeepsProgressAndWithdrawsOnlyRemovedSenses() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "訊號", "火花"])
+        let original = try pack()
+        let old = Dictionary(uniqueKeysWithValues: original.words.map { ($0.meaning, $0.id) })
+        let before = try IdentityLedger.audit(at: ledger)
+        try prepare("edit", revision: true)
+        try prepare("obsolete", revision: true)
+        try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "edit", "--refresh"])
+        let data = try Data(contentsOf: job("edit").appendingPathComponent("input.json"))
+        let packet = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let entries = try XCTUnwrap(packet["entries"] as? [[String: Any]])
+        let current = try XCTUnwrap(entries.first?["current_article"] as? [String: Any])
+        XCTAssertEqual((current["senses"] as? [[String: Any]])?.compactMap { $0["meaning"] as? String }, ["微光", "訊號", "火花"])
+
+        let replacement = ["暗示", "訊號", "微光"]
+        XCTAssertThrowsError(try submit("edit", replacement, verdict: "changes_requested")) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "review_not_passed:glim#1:changes_requested")
+        }
+        XCTAssertEqual(try IdentityLedger.audit(at: ledger).terminalHash, before.terminalHash)
+        try submit("edit", replacement)
+        let updated = try pack()
+        let now = Dictionary(uniqueKeysWithValues: updated.words.map { ($0.meaning, $0.id) })
+        XCTAssertEqual(updated.words.count, replacement.count)
+        XCTAssertEqual(updated.denominator, 1)
+        XCTAssertEqual(now["微光"], old["微光"])
+        XCTAssertEqual(now["訊號"], old["訊號"])
+        XCTAssertFalse(old.values.contains(try XCTUnwrap(now["暗示"])))
+        XCTAssertEqual(updated.words.first { $0.meaning == "微光" }?.primaryExample, "I saw a faint glim.")
+        let word = try XCTUnwrap(original.words.first?.entryID)
+        XCTAssertEqual(Set(updated.words.map(\.entryID)), [word])
+        let after = try IdentityLedger.audit(at: ledger)
+        XCTAssertEqual(after.records[word]?.revision, 2)
+        XCTAssertNotEqual(after.records[word]?.contentHash, before.records[word]?.contentHash)
+        XCTAssertEqual(after.records[old["微光"]!]?.revision, 2)
+        XCTAssertEqual(after.records[old["訊號"]!], before.records[old["訊號"]!])
+        XCTAssertEqual(after.retiredIds, [old["火花"]!])
+        XCTAssertEqual(updated.corrections.map(\.fromVersion), [original.version])
+        XCTAssertEqual(updated.corrections.first?.affectedSenseIDs, [old["火花"]!])
+        let articles = try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/dictionary.jsonl"))
+        XCTAssertEqual(articles.count, 1)
+        XCTAssertTrue(articles[0].contains("暗示"))
+        XCTAssertFalse(articles[0].contains("火花"))
+        XCTAssertThrowsError(try submit("obsolete", replacement)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_batch_or_stale_verdict")
+        }
+        XCTAssertThrowsError(try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "obsolete", "--refresh"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_published_article:glim")
+        }
+        try prepare("later", revision: true)
+        try submit("later", ["訊號", "微光", "暗示"])
+        XCTAssertEqual(try pack().corrections.map(\.fromVersion), [original.version])
+    }
+}

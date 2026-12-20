@@ -164,6 +164,34 @@ final class PlanningTests: XCTestCase {
         XCTAssertLessThan(busy, admissions(catalog.prefix(0)))
     }
 
+    func testChineseOptionsShareTheAnswerFormatWhenPossible() {
+        let catalog = Catalog.preview.words
+        for step in [32, 120, 17] {
+            let entry = catalog[step / 4]
+            let question = Exercise.make(entry: entry, words: catalog, step: step, seed: 20261219,
+                                         mode: step == 17 ? .delayed : .choice, direction: .englishToChinese)
+            XCTAssertTrue(question.options.contains {
+                $0.id != entry.id && $0.meaning.contains("；") == entry.meaning.contains("；")
+            }, "\(entry.word): \(question.options.map(\.meaning))")
+        }
+    }
+
+    func testOneSidedExclusionAppliesToEitherAnswerAndItsOtherSenses() {
+        var pool = Array(words.prefix(4))
+        pool[0].excludedOptionIDs = [pool[1].id]
+        let other = StudyWord(id: "other", word: pool[0].word, aliases: [], partOfSpeech: "動詞",
+                              meaning: "捨去", example: "", translation: "")
+        for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+            for entry in [pool[0], pool[1], other, pool[2]] {
+                let q = Exercise.make(entry: entry, words: pool + [other], step: 1, mode: .choice, direction: direction)
+                XCTAssertEqual(q.mode, .card, "\(entry.id) \(direction)")
+            }
+            let q = Exercise.make(entry: other, words: pool + [other, words[4]], step: 1,
+                                  mode: .choice, direction: direction)
+            XCTAssertEqual(Set(q.options.map(\.id)), [other.id, pool[2].id, pool[3].id, words[4].id])
+        }
+    }
+
     func testAnotherSenseBlocksItsSynonymEvenWhenCatalogVersionIsReused() {
         let ambiguous = StudyWord(id: "other", word: words[1].word, aliases: [], partOfSpeech: "動詞",
                                   meaning: words[2].meaning, example: "", translation: "")

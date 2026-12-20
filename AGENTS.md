@@ -13,6 +13,27 @@
 - 關閉模擬器：`xcrun simctl shutdown "$UDID"`
 - 初次開啟：字典與範例詞即 ready
 - 測試 ContentKit：`xcrun swift test --package-path tools/ContentKit`
+- 驗證來源：`xcrun swift run --package-path tools/ContentKit contentkit sources validate --registry content/sources/registry.jsonl --evidence .agent/s01-registry.json`
+- 本機私人開發擷取 S01：`xcrun swift run --package-path tools/ContentKit contentkit ids extract-pdf --file content/sources/originals/S01 --rule content/coverage/ceec-rule.json --registry content/sources/registry.jsonl --source-id S01 --evidence content/coverage/local/s01-extract.json`（首次建立覆蓋表時在最後加 `--init-coverage`；原檔與擷取詞表僅限本機，不提交、不推送）
+- 驗證詞表覆蓋：`xcrun swift run --package-path tools/ContentKit contentkit ids audit --ledger content/ids/ledger.jsonl --coverage content/coverage/local/ceec-map.jsonl --evidence .agent/s01-audit.json`
+- 首次取得詞典原檔（已存在即略過）：`for id in S16 S17 S28; do test -e "content/sources/originals/$id" || curl -fL -o "content/sources/originals/$id" "$(jq -r --arg id "$id" 'select(.source_id == $id) | .locator' content/sources/registry.jsonl)" || break; done`（S28 網址會輪替，若雜湊不符須取回已鎖定的快照）
+- 初次或換版建立本機索引（先完成上列來源驗證及 S01 擷取）：`python3 tools/ContentKit/index_vocabulary.py`（Python 3.11+，只用標準函式庫）
+- 測試詞典與片語索引：`python3 -m unittest discover -s tools/ContentKit -p test_index_vocabulary.py`（新批次含片語證據，既有批次維持原稿與雜湊）
+- 準備剩餘詞條（每批新名稱；同時最多三批，先用 offset 0/25/50 全部備妥後逐批匯入）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --count 25 --offset 0`（可將 count 與 offset 換成 `--words WORD ...`）
+- 更新未匯入批次的規則及證據：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --refresh`（含原詞條版本未變的修訂批；僅改 input.json，保留原詞序及證據鍵值；作者更新 input_hash 和稿件後重審）
+- 已匯入詞條修訂（新批名、每批最多 25 詞）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --revise --words WORD ...`（依 input.json 的 current_article、修訂規則交完整稿，照常獨立複核和匯入；詞性與釋義相同保留 ID，省略的舊義撤回）
+- 派稿：`shasum -a 256 "content/jobs/vocabulary/$BATCH/input.json"`（依 `content/prompts/vocabulary/writer.md` 讀此檔並寫同目錄 `draft.json`）
+- 獨立複核：`shasum -a 256 "content/jobs/vocabulary/$BATCH/draft.json"`（另一代理依 `content/prompts/vocabulary/reviewer.md` 讀兩檔、寫 `review.json`，退件改稿後重審；原始詞表、分級與對照資料只留本機）
+- 安裝 Antigravity CLI（本機 `.agent/tools/`，以 manifest 的 SHA-512 驗證）：`mkdir -p .agent/tools && curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json -o .agent/tools/manifest.json && curl -fL -o .agent/tools/cli_mac_arm64.tar.gz "$(jq -r .url .agent/tools/manifest.json)" && test "$(shasum -a 512 .agent/tools/cli_mac_arm64.tar.gz | cut -d' ' -f1)" = "$(jq -r .sha512 .agent/tools/manifest.json)" && tar -xzf .agent/tools/cli_mac_arm64.tar.gz -C .agent/tools && chmod +x .agent/tools/antigravity && rm .agent/tools/cli_mac_arm64.tar.gz .agent/tools/manifest.json`
+- 以 Gemini 獨立複核詞批：`python3 tools/ContentKit/review_batch.py "$BATCH"`（內嵌提示只含 policy 與各詞 forms＋evidence、修訂時的 current_article（去 CEEC 清單欄位，evidence 不過濾）及稿件；CLI 提示上限約 192KB，超過時自動依詞條分批複核（各次見全批詞義清單、各為獨立 conversation 並記入 `receipt.json`）再合併為同目錄 `review.json`，印出各 verdict 數與未通過義項；狀態非 SUCCESS、回覆非合法 JSON、draft_hash 不符或合併後缺義即非零退出）
+- 驗證並累計匯入：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary import --root content --batch "$BATCH"`（本機保存 `content/vocabulary/` 全部檔案，僅版本控制 `dictionary.jsonl` 及原有識別碼帳本）
+- 建置本機私人詞庫：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build-private --root content --out ".agent/vocabulary-$BATCH"`（限本機，輸出目錄不可重用）
+- 檢查本機詞庫：`make check-vocabulary VOCABULARY=".agent/vocabulary-$BATCH/LexvaneVocabulary.json"`
+- 依已核准來源建立詞彙包：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（不覆寫舊包；輸入說明：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary --help`）
+- 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）
+- 發行前檢查：`make check-release`（通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不安裝、不上傳，不能取代真機及授權驗收）
+- 正式封存：僅限本人明確批准簽名後執行 `make archive-release`（先通過 `check-release`，沿用既有簽名設定，檢查 `.agent/Lexvane.xcarchive` 內的正式回報通道及詞庫；不覆寫、不上傳）。
+- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
 - 執行固定種子等時對照：`.agent/learning-simulation`
@@ -21,3 +42,5 @@
 - 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`
 - 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（同時初始化本機正式與 beta 兩個 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
 - 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
+- 以 OpenRouter 複核詞批（金鑰放 `.agent/openrouter.key`，已 gitignore）：`python3 tools/ContentKit/review_batch.py "$BATCH" --backend openrouter --model google/gemini-4-hydrogen --effort high`（每次呼叫的 token 與 USD 記入 `receipt.json`）
+- 修改 `content/vocabulary/phrase-only-pos.jsonl` 前先取得匯入鎖（`until mkdir .agent/import.lock; do sleep 3; done` … `rmdir .agent/import.lock`），否則並行的匯入會以舊版覆寫

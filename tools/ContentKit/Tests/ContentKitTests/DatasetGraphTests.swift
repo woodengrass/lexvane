@@ -199,6 +199,21 @@ final class DatasetGraphTests: XCTestCase {
         XCTAssertTrue(report.defects.contains { $0.code == .familyMismatch && $0.field == "payload.family_id" })
     }
 
+    func testSharedAliasDoesNotRequireCollisionDeclaration() throws {
+        let entry = try XCTUnwrap(records().first { $0.document.kind == .entry })
+        let id = "lx:word:99999999-9999-4999-8999-999999999999"
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: ContractJSON.line(entry)) as? [String: Any])
+        raw["record_id"] = id
+        var payload = try XCTUnwrap(raw["payload"] as? [String: Any])
+        payload["lemma"] = "merged"
+        payload["aliases"] = [["text": "merge", "entry_id": id]]
+        raw["payload"] = payload
+        let second = try ContractJSON.seal(JSONSerialization.data(withJSONObject: raw))
+        let report = DatasetValidator.audit(records: [entry, second], sources: [], reviews: [])
+        XCTAssertEqual(Set(report.aliasIndex["merge"] ?? []), [entry.recordId, id])
+        XCTAssertFalse(report.defects.contains { $0.code == .unknownAliasCollision })
+    }
+
     func testDeclaredAliasCollisionRetainsAllValues() throws {
         var input = try records()
         let entry = try XCTUnwrap(input.first { $0.document.kind == .entry })

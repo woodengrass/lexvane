@@ -35,6 +35,12 @@ public enum SourcePermissionGate {
         try authorize(sourceID: sourceID, purpose: purpose, registry: registry, rootOperations: [], requirePack: true)
     }
 
+    package static func authorizePack(sourceID: String, purpose: SourcePurpose, operations: [SourceOperation],
+                                      registry: [SourceRecord]) throws {
+        _ = try authorize(sourceID: sourceID, purpose: purpose, registry: registry,
+                          rootOperations: operations, requirePack: true)
+    }
+
     /// Owner decision 2026-10-22 (option B): a citation whose only operation is
     /// `reference` consults the source without copying its bytes into the pack, so it
     /// needs `reference` (and the ancestor chain's own operations) but no pack grant.

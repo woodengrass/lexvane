@@ -1,7 +1,10 @@
+import AVFAudio
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DictionaryView: View {
     let session: StudySession
+    let showSettings: () -> Void
     @State private var query = ""
     @State private var path: [StudyWord] = []
     @State private var importing = false
@@ -9,13 +12,29 @@ struct DictionaryView: View {
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = session.catalog.search(term)
+        let catalog = session.catalog
+        let matches = catalog.dictionaryMatches(catalog.search(term))
         NavigationStack(path: $path) {
             List {
-                if term.isEmpty && !session.recent.isEmpty {
-                    Section("最近查詢") { rows(Array(session.recent.prefix(3))) }
+                if term.isEmpty, !session.undoableIDs.isEmpty {
+                    Section {
+                        Button("撤銷最近加入的 \(session.undoableIDs.count) 個單字", systemImage: "arrow.uturn.backward") {
+                            do { try session.undoAddition() } catch { failed = true }
+                        }
+                    } footer: {
+                        Text("保留考試用字與已出題的單字。")
+                    }
                 }
-                Section(term.isEmpty ? "範例詞庫 · 未審核" : "搜尋結果") {
+                if term.isEmpty && !session.recent.isEmpty {
+                    Section("最近查詢") { rows(catalog.dictionaryMatches(session.recent, limit: 3)) }
+                }
+                if matches.isEmpty {
+                    let suggestions = catalog.suggestions(term)
+                    if !suggestions.isEmpty {
+                        Section("拼字建議") { rows(suggestions) }
+                    }
+                }
+                Section {
                     if matches.isEmpty {
                         let target = ReportTarget.missing(query)
                         ContentUnavailableView {
@@ -36,6 +55,16 @@ struct DictionaryView: View {
                     } else {
                         rows(matches)
                     }
+                } header: {
+                    if term.isEmpty {
+                        #if DEBUG
+                        Text("範例詞庫 · 未審核")
+                        #else
+                        Text("離線詞庫")
+                        #endif
+                    } else {
+                        Text("搜尋結果")
+                    }
                 }
             }
             .listStyle(.plain)
@@ -44,10 +73,19 @@ struct DictionaryView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
-                Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
-                    .labelStyle(.titleAndIcon)
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("設定", systemImage: "gearshape", action: showSettings)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("批次加入", systemImage: "list.bullet.clipboard") { importing = true }
+                        .labelStyle(.titleAndIcon)
+                }
             }
-            .navigationDestination(for: StudyWord.self) { EntryView(session: session, entry: $0) }
+            .navigationDestination(for: StudyWord.self) { word in
+                if let entry = catalog.dictionary[word.id] {
+                    EntryView(session: session, entry: entry, initial: word)
+                }
+            }
             .sheet(isPresented: $importing) { BatchView(session: session) }
         }
         .onChange(of: path) { old, new in
@@ -59,14 +97,32 @@ struct DictionaryView: View {
     }
 
     private func rows(_ words: [StudyWord]) -> some View {
-        ForEach(words) { word in
+        let key = Catalog.key(query)
+        return ForEach(words) { word in
+            let alias = key.isEmpty ? nil : word.aliases.first { Catalog.key($0) == key }
             NavigationLink(value: word) {
                 HStack {
-                    WordLabel(entry: word)
-                    Spacer()
-                    if session.enrolled.contains(word.id) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
-                            .accessibilityLabel("已加入")
+                    if let group = session.catalog.dictionary[word.id], group.senses.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            WordLabel(entry: word, alias: alias).heading
+                            ForEach(group.parts) { part in
+                                let meanings = part.senses.map(\.study.meaning).joined(separator: "、")
+                                Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            let count = group.senses.filter { session.enrolled.contains($0.id) }.count
+                            if count > 0 {
+                                Text("已加入 \(count)／\(group.senses.count) 個詞義").font(.footnote).foregroundStyle(.tint)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        WordLabel(entry: word, alias: alias)
+                        Spacer()
+                        if session.enrolled.contains(word.id) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                                .accessibilityLabel("已加入")
+                        }
                     }
                 }
             }
@@ -76,9 +132,16 @@ struct DictionaryView: View {
 
 struct WordLabel: View {
     let entry: StudyWord
+    var alias: String? = nil
+
+    @ViewBuilder var heading: some View {
+        Text(entry.word).font(.headline)
+        if let alias { Text("詞形：\(alias)").font(.footnote).foregroundStyle(.secondary) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(entry.word).font(.headline)
+            heading
             Text("\(entry.partOfSpeech) · \(entry.meaning)").font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
@@ -87,67 +150,183 @@ struct WordLabel: View {
 
 private struct EntryView: View {
     let session: StudySession
-    let entry: StudyWord
+    let entry: DictionaryEntry
+    let initial: StudyWord
+    @State private var expandedID: String?
+    @State private var reporting: StudyWord?
     @State private var failed = false
+    @State private var speech = AVSpeechSynthesizer()
+    @State private var missingVoice = false
+
+    init(session: StudySession, entry: DictionaryEntry, initial: StudyWord) {
+        self.session = session
+        self.entry = entry
+        self.initial = initial
+        _expandedID = State(initialValue: initial.id)
+    }
 
     var body: some View {
-        let added = session.enrolled.contains(entry.id)
-        let day = session.plan.day(containing: session.now())
+        let multiple = entry.senses.count > 1
         List {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(entry.partOfSpeech).font(.subheadline).foregroundStyle(.secondary)
-                    Text(entry.meaning).font(.title3.weight(.medium))
-                    if !entry.aliases.isEmpty {
-                        Text(entry.aliases.joined(separator: " · ")).foregroundStyle(.secondary)
+                if !multiple {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(initial.partOfSpeech).font(.subheadline).foregroundStyle(.secondary)
+                        Text(initial.meaning).font(.title3.weight(.medium))
+                        forms(initial)
                     }
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
-            }
-            if added {
-                WordMasteryView(session: session, entry: entry)
-            }
-            Section("例句") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(entry.example).font(.title3).lineSpacing(3)
-                    Text(entry.translation).foregroundStyle(.secondary)
+                Button("英文發音", systemImage: "speaker.wave.2") {
+                    let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en-") }
+                    guard let voice = voices.first(where: { $0.language == "en-US" }) ?? voices.first else {
+                        missingVoice = true
+                        return
+                    }
+                    let utterance = AVSpeechUtterance(string: initial.word)
+                    utterance.voice = voice
+                    speech.stopSpeaking(at: .immediate)
+                    speech.speak(utterance)
                 }
-                .padding(.vertical, 6)
+                .alert("找不到本機英文語音，請在 iPhone 設定中安裝。", isPresented: $missingVoice) {
+                    Button("好") {}
+                }
             }
-            Section {
-                if !added && session.insights.shouldSuggest(entry.id, on: day) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("最近常查這個字，要加入學習嗎？")
-                        Button("先不用") {
-                            do { try session.record(.insight(.dismissLookup(entry.id, day))) }
-                            catch { failed = true }
+            if multiple {
+                ForEach(entry.parts) { part in
+                    Section(part.id) {
+                        ForEach(part.senses) { sense in
+                            senseRow(sense)
                         }
-                        .buttonStyle(.borderless)
                     }
                 }
-                Button {
-                    do { try session.add([entry]) } catch { failed = true }
-                } label: {
-                    Label(added ? "已加入學習" : "加入學習", systemImage: added ? "checkmark" : "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(added)
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            } footer: {
-                Text("範例詞庫 · 未審核")
+            } else if let sense = entry.senses.first {
+                usage(sense)
             }
+            #if DEBUG
+            Section {} footer: { Text("範例詞庫 · 未審核") }
+            #endif
         }
-        .navigationTitle(entry.word)
+        .navigationTitle(initial.word)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                ReportButton(target: .entry(entry), version: session.catalog.version, title: "回報詞條錯誤")
+                if multiple {
+                    Menu("回報詞條錯誤", systemImage: "flag") {
+                        ForEach(entry.senses) { sense in
+                            Button("\(sense.study.partOfSpeech) · \(sense.study.meaning)") { reporting = sense.study }
+                        }
+                    }
+                } else {
+                    ReportButton(target: .entry(initial), version: session.catalog.version, title: "回報詞條錯誤")
+                }
             }
         }
+        .sheet(item: $reporting) { word in
+            ReportView(target: .entry(word), version: session.catalog.version)
+        }
         .modifier(SaveFailure(showing: $failed))
+    }
+
+    @ViewBuilder private func forms(_ word: StudyWord) -> some View {
+        if !word.aliases.isEmpty {
+            Text(word.aliases.joined(separator: " · ")).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func senseRow(_ sense: DictionarySense) -> some View {
+        let expanded = expandedID == sense.id
+        Button {
+            expandedID = expanded ? nil : sense.id
+            if !expanded {
+                do { try session.open(sense.study) } catch { failed = true }
+            }
+        } label: {
+            HStack {
+                Text(sense.study.meaning).font(.headline)
+                Spacer()
+                if session.enrolled.contains(sense.id) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("已加入")
+                }
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "已展開" : "已收合")
+        if expanded {
+            forms(sense.study)
+            usage(sense)
+        }
+    }
+
+    @ViewBuilder private func usage(_ sense: DictionarySense) -> some View {
+        let word = sense.study
+        let added = session.enrolled.contains(word.id)
+        let canUndo = session.undoableIDs == [word.id]
+        let day = session.plan.day(containing: session.now())
+        if let first = sense.examples.first {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("例句").font(.subheadline).foregroundStyle(.secondary)
+                pair(first)
+                if sense.examples.count > 1 {
+                    DisclosureGroup("其他例句（\(sense.examples.count - 1)）") {
+                        ForEach(sense.examples.dropFirst(), id: \.english) { pair($0) }
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        if !sense.collocations.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("常用搭配").font(.subheadline).foregroundStyle(.secondary)
+                ForEach(sense.collocations, id: \.english) { pair($0) }
+            }
+            .padding(.vertical, 6)
+        }
+        if !added && session.insights.shouldSuggest(word.id, on: day) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("最近常查這個字，要加入學習嗎？")
+                Button("先不用") {
+                    do { try session.record(.insight(.dismissLookup(word.id, day))) }
+                    catch { failed = true }
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        Button {
+            do {
+                if canUndo { try session.undoAddition() }
+                else { try session.add([word]) }
+            } catch { failed = true }
+        } label: {
+            if canUndo {
+                Label("已加入學習 · 撤銷加入", systemImage: "arrow.uturn.backward")
+                    .frame(maxWidth: .infinity)
+            } else {
+                Label(added ? "已加入學習" : "加入學習", systemImage: added ? "checkmark" : "plus")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(added && !canUndo)
+        if added {
+            WordMasteryView(session: session, entry: word).rows
+        }
+    }
+
+    private func pair(_ value: DictionarySense.Pair) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value.english).font(.body).lineSpacing(3)
+            if let translation = value.translation {
+                Text(translation).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -156,11 +335,13 @@ struct WordMasteryView: View {
     let entry: StudyWord
 
     var body: some View {
+        Section("掌握狀態") { rows }
+    }
+
+    @ViewBuilder var rows: some View {
         let date = session.now()
-        Section("掌握狀態") {
-            LabeledContent("英選中", value: label(.englishToChinese, at: date))
-            LabeledContent("中選英", value: label(.chineseToEnglish, at: date))
-        }
+        LabeledContent("英選中", value: label(.englishToChinese, at: date))
+        LabeledContent("中選英", value: label(.chineseToEnglish, at: date))
     }
 
     private func label(_ direction: Exercise.Direction, at date: Date) -> String {
@@ -213,11 +394,14 @@ private struct BatchView: View {
     let session: StudySession
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    @State private var importing = false
+    @State private var importFailed = false
+    @State private var selections: [String: String] = [:]
     @FocusState private var editing: Bool
     @State private var failed = false
 
     var body: some View {
-        let batch = session.catalog.preview(input, enrolled: session.enrolled)
+        let batch = session.catalog.preview(input, enrolled: session.enrolled, selections: selections)
         NavigationStack {
             Form {
                 Section("貼上英文單字，每行一個") {
@@ -226,9 +410,36 @@ private struct BatchView: View {
                         .frame(minHeight: 110)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                    Button("匯入 UTF-8 文字檔", systemImage: "doc") {
+                        editing = false
+                        importing = true
+                    }
                 }
-                Section("待加入 \(batch.newWords.count) · 重複或已加入 \(batch.duplicates)") {
+                if !batch.ambiguous.isEmpty {
+                    Section("多個詞條 · 請逐項確認") {
+                        ForEach(batch.ambiguous, id: \.key) { item in
+                            Picker(item.term, selection: $selections[item.key]) {
+                                Text("請選擇").tag(String?.none)
+                                ForEach(item.choices) { word in
+                                    Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(Optional(word.id))
+                                }
+                            }
+                            .pickerStyle(.navigationLink)
+                        }
+                    }
+                }
+                Section("待加入 \(batch.newWords.count)") {
                     ForEach(batch.newWords) { WordLabel(entry: $0) }
+                }
+                if !batch.existing.isEmpty {
+                    Section("已加入 \(batch.existing.count)") {
+                        ForEach(batch.existing) { WordLabel(entry: $0) }
+                    }
+                }
+                if !batch.repeated.isEmpty {
+                    Section("重複 \(batch.repeated.count) · 不會重複加入") {
+                        Text(batch.repeated.joined(separator: "、"))
+                    }
                 }
                 if !batch.missing.isEmpty {
                     Section("未收錄 · 不會加入") {
@@ -239,6 +450,17 @@ private struct BatchView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: input) { selections.removeAll() }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
+                do {
+                    let url = try result.get()
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let text = try String(contentsOf: url, encoding: .utf8)
+                    input += (input.isEmpty ? "" : "\n") + text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
+                } catch { importFailed = true }
+            }
+            .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }
             .navigationTitle("批次加入")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -254,7 +476,7 @@ private struct BatchView: View {
                             dismiss()
                         } catch { failed = true }
                     }
-                    .disabled(batch.newWords.isEmpty)
+                    .disabled(batch.newWords.isEmpty || batch.unresolved)
                 }
             }
             .modifier(SaveFailure(showing: $failed))

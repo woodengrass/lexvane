@@ -27,7 +27,9 @@ public enum CKCLI {
           sources validate --registry PATH --evidence PATH
           sources audit-inventory --inventory PATH --discovery PATH --from YEAR --evidence PATH
           ids audit --ledger PATH --coverage PATH --evidence PATH
-          ids extract-pdf --file PATH --rule PATH --registry PATH --source-id ID --evidence PATH
+          ids extract-pdf --file PATH --rule PATH --registry PATH --source-id ID --evidence PATH [--init-coverage]
+            S01: use coverage/local/s01-extract.json under the content root. --init-coverage creates
+            coverage/local/ceec-map.jsonl without overwriting existing mappings.
           selection validate --selection PATH --ledger PATH --words COUNT --phrases COUNT --subset-words COUNT --evidence PATH
           validate --dataset PATH --stage candidate --evidence PATH
           validate --dataset PATH --stage agent-accepted --reviews PATH --profile PATH --expected-words N --expected-phrases N --evidence PATH
@@ -42,6 +44,12 @@ public enum CKCLI {
           reports current-recheck|audit-current-recheck --dataset PATH --reviews PATH --out PATH --evidence PATH [--policy PATH [--quality-profile PATH]]
           index build --dataset PATH --out PATH --evidence PATH
           search --index PATH --query WORD
+          vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
+          vocabulary prepare --root CONTENT_DIR --batch NAME --revise --words WORD ...
+          vocabulary import --root CONTENT_DIR --batch NAME
+          vocabulary build --root CONTENT_DIR --out DIRECTORY
+          vocabulary build-private --root CONTENT_DIR --out DIRECTORY
+          vocabulary verify --root CONTENT_DIR --pack PATH/LexvaneVocabulary.json
           pack build --dataset PATH --sources PATH --reviews PATH --ledger PATH --profile PATH --mode private-preview --out PATH
           pack compare --left PATH --right PATH [--evidence PATH]
           pack verify --pack PATH [--evidence PATH]
@@ -56,7 +64,7 @@ public enum CKCLI {
             return 0
         }
         if arguments.contains("--help") || arguments.contains("-h") {
-            print(usage)
+            print(arguments.first == "vocabulary" ? VocabularyCommands.usage : usage)
             return 0
         }
         guard let first = arguments.first else {
@@ -79,6 +87,9 @@ public enum CKCLI {
         }
         if arguments.starts(with: ["sources", "audit-inventory"]) {
             return InventoryCommands.run(Array(arguments.dropFirst(2)))
+        }
+        if first == "vocabulary" {
+            return VocabularyCommands.run(Array(arguments.dropFirst()))
         }
         if first == "pack" {
             return PackageCommands.run(Array(arguments.dropFirst()))

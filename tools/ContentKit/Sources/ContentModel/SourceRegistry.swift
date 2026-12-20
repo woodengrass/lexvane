@@ -194,7 +194,10 @@ public enum SourceRegistry {
     }
 
     public static func validate(at url: URL) throws -> SourceRegistryReport {
-        let rows = try read(at: url)
+        try validate(read(at: url), at: url)
+    }
+
+    package static func validate(_ rows: [SourceRecord], at url: URL) throws -> SourceRegistryReport {
         guard !rows.isEmpty else { throw SourceRegistryFailure(sourceID: "registry", reason: "empty_registry") }
         var versions: [String: String] = [:]
         let base = url.deletingLastPathComponent().resolvingSymlinksInPath()

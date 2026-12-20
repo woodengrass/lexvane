@@ -91,6 +91,10 @@ struct StudyInsights: Sendable {
         budgetChange = day
     }
 
+    mutating func undoPlans() {
+        plans.removeAll()
+    }
+
     mutating func planned(on day: Date, minutes: Int, target: Int, available: Bool) {
         expire(at: day)
         plans[day] = Plan(minutes: minutes, target: available ? target : 0)
@@ -147,7 +151,7 @@ extension StudySession {
             let forward = memory.status(id, direction: .englishToChinese, at: date)
             let reverse = memory.status(id, direction: .chineseToEnglish, at: date)
             return (forward.lastExposure, [forward.lastReview, reverse.lastReview].compactMap { $0 }.max())
-        }
+        }.union(pendingCorrections.intersection(enrolled))
     }
 
     var recentUsage: StudyInsights.Usage {

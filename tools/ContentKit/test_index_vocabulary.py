@@ -1,0 +1,102 @@
+import gzip
+import json
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+import zipfile
+
+import index_vocabulary as index
+
+
+class PhraseEvidenceTests(unittest.TestCase):
+    def extract(self, words, rows, synsets=None):
+        with TemporaryDirectory() as workspace, chdir(workspace):
+            originals = Path("content/sources/originals")
+            originals.mkdir(parents=True)
+            coverage = Path("content/coverage/local")
+            coverage.mkdir(parents=True)
+            for key in ("S01", "S17"):
+                (originals / key).write_text("fixture")
+            with zipfile.ZipFile(originals / "S16", "w") as archive:
+                entries, definitions = {}, {}
+                for word, key, gloss in synsets or []:
+                    entries.setdefault(word, {})[key.split("-")[-1]] = {"sense": [{"synset": key}]}
+                    definitions[key] = {"definition": [gloss]}
+                archive.writestr("src/entries-fixture.json", json.dumps(entries))
+                archive.writestr("src/adv.fixture.json", json.dumps(definitions))
+            with gzip.open(originals / "S28", "wt") as stream:
+                for row in rows:
+                    print(json.dumps({"lang_code": "en", "pos": "adv", **row}), file=stream)
+            with (originals.parent / "registry.jsonl").open("w") as stream:
+                for source in originals.iterdir():
+                    print(json.dumps({"source_id": source.name, "source_version": "fixture",
+                                      "content_sha256": index.digest(source),
+                                      "permissions": {op: {"status": "allowed"}
+                                                      for op in ("extract", "retain", "local_analysis")}}), file=stream)
+            with (coverage / "ceec-map.jsonl").open("w") as stream:
+                print(json.dumps({"complete": True, "source_version": "fixture"}), file=stream)
+                for word in words:
+                    print(json.dumps({"record_type": "original_item", "item": {
+                        "term": word, "pos": "fixture-pos", "level": "1", "original_id": word}}), file=stream)
+            index.main()
+            return json.loads((coverage / "lexical.json").read_text())
+
+    def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
+        data = self.extract(["debate(debating)", "announce(ment)/notice"], [
+            {"word": "debate", "pos": "verb", "senses": [{"glosses": ["Discuss."]}]},
+            {"word": "debating", "pos": "noun", "senses": [{"glosses": ["Formal discussion."]}]},
+            {"word": "announce", "pos": "verb", "senses": [{"glosses": ["Declare."]}]},
+            {"word": "announcement", "pos": "noun", "senses": [{"glosses": ["A declaration."]}]},
+            {"word": "notice", "pos": "noun", "senses": [{"glosses": ["A bulletin."]}]},
+        ])["entries"]
+        self.assertEqual(["debating"], data["debate(debating)"]["variants"])
+        self.assertEqual("debating · noun: Formal discussion.", data["debate(debating)"]["evidence"]["S28:2.1"])
+        self.assertEqual(["announcement", "notice"], data["announce(ment)/notice"]["variants"])
+
+    def test_form_only_noun_keeps_its_locator_and_gets_the_linked_noun_definition(self):
+        plural = {"glosses": ["plural of signal"], "tags": ["form-of", "plural"],
+                  "form_of": [{"word": "signal"}]}
+        entries = self.extract(["signals", "lights"], [
+            {"word": "signals", "pos": "noun", "senses": [plural]},
+            {"word": "lights", "pos": "noun", "senses": [
+                {"glosses": ["plural of light"], "tags": ["form-of", "plural"],
+                 "form_of": [{"word": "light"}]}, {"glosses": ["Lungs."]}]},
+        ], [("signal", "1-n", "a sign"), ("signal", "2-v", "give a sign"),
+            ("light", "3-n", "illumination")])["entries"]
+        self.assertEqual({"S28:1.1": "signals · noun, form-of, plural: plural of signal",
+                          "S16:1-n": "signal · n: a sign"}, entries["signals"]["evidence"])
+        self.assertEqual(["signal"], entries["signals"]["variants"])
+        self.assertNotIn("S16:3-n", entries["lights"]["evidence"])
+
+    def test_phrase_locators_survive_filtering_and_do_not_change_bare_evidence(self):
+        data = self.extract(["little", "lot"], [
+            {"word": "little", "senses": [{"glosses": ["Hardly."]}]},
+            {"word": "lot", "pos": "noun", "senses": [{"glosses": ["A parcel of land."]}]},
+            {"word": "a little", "forms": [{"form": "unrelated", "tags": ["plural"]}],
+             "senses": [{"glosses": ["Old usage."], "tags": ["archaic"]},
+                        {"glosses": ["Slightly."]}]},
+            {"word": "a lot", "senses": [{"glosses": ["Very much."]}]},
+            {"word": "a lottery", "senses": [{"glosses": ["Unrelated."]}]},
+        ], [("a little", "123-r", "somewhat"), ("a lot", "456-r", "very much")])
+        self.assertEqual({"S28:1.1": "little · adv: Hardly."}, data["entries"]["little"]["evidence"])
+        self.assertEqual([], data["entries"]["little"]["forms"])
+        phrases = data.get("phrases", {})
+        self.assertEqual({"S16:123-r": "a little · r: somewhat", "S28:3.2": "a little · adv: Slightly."},
+                         phrases.get("little"))
+        self.assertEqual({"S16:456-r", "S28:4.1"}, set(phrases["lot"]))
+
+    def test_usage_promotes_a_phrasal_verb_within_the_budget(self):
+        rows = [{"word": "look", "pos": "verb", "senses": [{"glosses": ["To see."], "examples": [
+            {"type": "example", "text": f"Look up the {noun}."} for noun in ("date", "price", "time")]}]}]
+        for particle in "abcdefghijklmnopqrstuvwxy":
+            rows.append({"word": "look " + particle, "pos": "verb",
+                         "senses": [{"glosses": ["Less frequent."], "examples": [
+                             {"type": "example", "text": "Look " + particle + " here."}]}]})
+        rows.append({"word": "look up", "pos": "verb", "senses": [
+            {"glosses": ["To seek information."], "examples": [
+                {"type": "quotation", "text": "Do not copy this."}]}]})
+        phrases = self.extract(["look"], rows).get("phrases", {}).get("look", {})
+        self.assertIn("look up · verb: To seek information.", phrases.values())
+        self.assertLessEqual(len(phrases), 24)
+        self.assertFalse(any("fixture-pos" in value for value in phrases.values()))

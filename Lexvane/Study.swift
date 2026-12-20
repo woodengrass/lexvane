@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SQLite3
+import Synchronization
 
 enum CardDetail: Equatable {
     case answerOnly, standard, usage(english: String, translation: String?)
@@ -20,8 +21,9 @@ struct StudyWord: Identifiable, Codable, Hashable {
         case phrase(String, translation: String?)
     }
     var firstUsage: FirstUsage? = nil
+    var excludedOptionIDs: [String]? = nil
 
-    fileprivate func usageDetail() -> CardDetail {
+    func usageDetail() -> CardDetail {
         let english: String
         let chinese: String?
         switch firstUsage {
@@ -45,6 +47,12 @@ struct PracticePolicy: Decodable {
     let choiceDelaySeconds: Int
     let retryGapWords: Int
     let correctFeedbackMilliseconds: Int
+
+    func recordRecent(_ id: String, in words: inout [String]) {
+        words.removeAll { $0 == id }
+        words.append(id)
+        if words.count > retryGapWords { words.removeFirst() }
+    }
 
     init(choiceCount: Int, choiceDelaySeconds: Int, retryGapWords: Int? = nil, correctFeedbackMilliseconds: Int? = nil) {
         self.choiceCount = choiceCount
@@ -84,41 +92,194 @@ struct PracticePolicy: Decodable {
     }
 }
 
+struct CatalogCorrection: Sendable {
+    let fromVersion: String
+    let withdrawnQuestions: Set<Exercise.QuestionID>
+    let affectedSenseIDs: Set<String>
+    let explanation: String
+
+    func matches(_ shown: Presentation) -> Bool {
+        fromVersion == shown.version && (affectedSenseIDs.contains(shown.exercise.entry.id)
+            || withdrawnQuestions.contains(shown.exercise.questionID))
+    }
+}
+
+// Exercise snapshots keep only the study prompt and its primary usage.
+// Additional dictionary text belongs to the catalog, not each saved attempt.
+struct DictionarySense: Identifiable {
+    struct Pair {
+        let english: String
+        let translation: String?
+    }
+    let entryID: String
+    let study: StudyWord
+    var id: String { study.id }
+    let examples: [Pair]
+    let collocations: [Pair]
+
+    init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil) {
+        self.study = study
+        self.entryID = entryID ?? Catalog.key(study.word)
+        let primary = Pair(english: study.example, translation: study.translation)
+        examples = (study.example.isEmpty ? [] : [primary]) + additionalExamples
+        if let collocations {
+            self.collocations = collocations
+        } else if case let .phrase(text, translation) = study.firstUsage {
+            self.collocations = [Pair(english: text, translation: translation)]
+        } else {
+            self.collocations = []
+        }
+    }
+}
+
+struct DictionaryEntry: Identifiable {
+    struct Part: Identifiable {
+        let id: String
+        let senses: [DictionarySense]
+    }
+    let id: String
+    let senses: [DictionarySense]
+    let parts: [Part]
+
+    init(id: String, senses: [DictionarySense]) {
+        self.id = id
+        self.senses = senses
+        var seen = Set<String>()
+        parts = senses.compactMap { sense in
+            let label = sense.study.partOfSpeech
+            guard seen.insert(label).inserted else { return nil }
+            return Part(id: label, senses: senses.filter { $0.study.partOfSpeech == label })
+        }
+    }
+}
+
 struct Catalog {
     let words: [StudyWord]
     let version: String
+    let corrections: [CatalogCorrection]
+    private let headwords: [String: [StudyWord]]
+    private let aliases: [String: [StudyWord]]
+    let candidates: [String: [StudyWord]]
+    let dictionary: [String: DictionaryEntry]
+
+    static func key(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    init(words: [StudyWord], version: String, corrections: [CatalogCorrection] = []) {
+        self.init(senses: words.map { DictionarySense($0) }, version: version, corrections: corrections)
+    }
+
+    init(senses: [DictionarySense], version: String, corrections: [CatalogCorrection] = []) {
+        var bySense = [String: DictionaryEntry]()
+        for (id, group) in Dictionary(grouping: senses, by: \.entryID) {
+            let entry = DictionaryEntry(id: id, senses: group)
+            for sense in group { bySense[sense.id] = entry }
+        }
+        dictionary = bySense
+        words = senses.map(\.study)
+        self.version = version
+        self.corrections = corrections
+        headwords = Dictionary(grouping: words) { Self.key($0.word) }
+        var forms = [String: [StudyWord]]()
+        for word in words {
+            for alias in Set(word.aliases.map(Self.key)) where !alias.isEmpty {
+                forms[alias, default: []].append(word)
+            }
+        }
+        aliases = forms
+        candidates = headwords.merging(forms) { exact, _ in exact }
+    }
+
+    // Keep the first matching sense for navigation, including inflected and recent lookups.
+    func dictionaryMatches(_ hits: some Sequence<StudyWord>, limit: Int = .max) -> [StudyWord] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        var results: [StudyWord] = []
+        for word in hits {
+            guard let entry = dictionary[word.id], seen.insert(entry.id).inserted else { continue }
+            results.append(word)
+            if results.count == limit { break }
+        }
+        return results
+    }
 
     func search(_ text: String) -> [StudyWord] {
-        let key = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return words.filter { entry in
-            key.isEmpty || ([entry.word] + entry.aliases).contains { $0.lowercased().hasPrefix(key) }
+        let key = Self.key(text)
+        if key.isEmpty { return words }
+        var result = headwords[key] ?? []
+        var seen = Set(result.map(\.id))
+        for word in aliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
+        for word in words where !seen.contains(word.id) {
+            if word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
+                result.append(word)
+            }
         }
+        return result
+    }
+
+    func suggestions(_ text: String) -> [StudyWord] {
+        let key = Self.key(text)
+        guard key.count >= 2 else { return [] }
+        func nearby(_ form: String) -> Bool {
+            let candidate = form.lowercased()
+            let common = key.commonPrefix(with: candidate).count
+            let a = key.dropFirst(common)
+            let b = candidate.dropFirst(common)
+            return a.dropFirst() == b || a == b.dropFirst() || a.dropFirst() == b.dropFirst() ||
+                (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+        }
+        return dictionaryMatches(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }, limit: 3)
+    }
+
+    struct Ambiguity {
+        let key: String
+        let term: String
+        let choices: [StudyWord]
     }
 
     struct Batch {
+        var ambiguous: [Ambiguity] = []
+        var existing: [StudyWord] = []
         var newWords: [StudyWord] = []
         var missing: [String] = []
-        var duplicates = 0
+        var repeated: [String] = []
+        var duplicates: Int { repeated.count + existing.count }
+        var unresolved = false
     }
 
-    func preview(_ text: String, enrolled: Set<String>) -> Batch {
+    func preview(_ text: String, enrolled: Set<String>, selections: [String: String] = [:]) -> Batch {
         var result = Batch()
-        var seen = enrolled
-        var missing = Set<String>()
-        for line in text.split(whereSeparator: \.isNewline) {
-            let term = line.trimmingCharacters(in: .whitespaces)
+        var seen = Set<String>()
+        var terms = Set<String>()
+        let input = text.dropFirst(text.first == "\u{feff}" ? 1 : 0)
+        for line in input.split(whereSeparator: \.isNewline) {
+            let term = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
             if term.isEmpty { continue }
-            let key = term.lowercased()
-            if let entry = words.first(where: { ($0.aliases + [$0.word]).contains { $0.lowercased() == key } }) {
-                if seen.insert(entry.id).inserted {
-                    result.newWords.append(entry)
-                    continue
-                }
-            } else if missing.insert(key).inserted {
+            let key = Self.key(term)
+            guard terms.insert(key).inserted else {
+                result.repeated.append(term)
+                continue
+            }
+            guard let matches = candidates[key], var entry = matches.first else {
                 result.missing.append(term)
                 continue
             }
-            result.duplicates += 1
+            if matches.count > 1 {
+                result.ambiguous.append(Ambiguity(key: key, term: term, choices: matches))
+                guard let chosen = matches.first(where: { $0.id == selections[key] }) else {
+                    result.unresolved = true
+                    continue
+                }
+                entry = chosen
+            }
+            if !seen.insert(entry.id).inserted {
+                result.repeated.append(term)
+            } else if enrolled.contains(entry.id) {
+                result.existing.append(entry)
+            } else {
+                result.newWords.append(entry)
+            }
         }
         return result
     }
@@ -135,6 +296,7 @@ struct Presentation: Codable, Identifiable {
     var probability: Double?
     var snapshot: MemorySnapshot?
     var reason: String?
+    var reviewGap: ReviewGap?
     var extra: Bool?
     var scopeCount: Int?
     var daysLeft: Int?
@@ -149,6 +311,7 @@ struct Reveal: Codable {
 }
 
 struct PracticeAnswer {
+    let presentationID: UUID
     let exercise: Exercise
     let version: String
     let reveal: Reveal
@@ -165,7 +328,8 @@ struct ReviewEvidence: Codable {
     let presentedAt: Date?
     let scopeCount: Int?
     let eligible: Bool
-    let lastExposure: Date?
+    var lastExposure: Date?
+    var reviewGap: ReviewGap?
     let daysLeft: Int?
     let budget: Double
     var spacedAtPresentation: Bool?
@@ -174,7 +338,8 @@ struct ReviewEvidence: Codable {
 
 enum StudyEvent: Codable {
     case opened(String, Date)
-    case added([String], day: Date? = nil, target: Int? = nil)
+    case added([String], day: Date? = nil, target: Int? = nil, undoable: Bool? = nil)
+    case undidAddition([String])
     // Decode the demo-1 case names without reading the retired sentence payloads.
     case presented, selected, answered, paused, next, restart
     case shown(Presentation)
@@ -202,12 +367,16 @@ enum StudyEvent: Codable {
 
 @Observable final class StudySession {
     let catalog: Catalog
-    private let file: SQLiteFile
+    @ObservationIgnored var file: SQLiteFile
     private let entries: [String: StudyWord]
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
     private(set) var enrolledWords: [StudyWord] = []
-    private var retries: [String: Exercise.Direction] = [:]
+    private struct Retry {
+        let direction: Exercise.Direction
+        let gap: Int
+    }
+    private var retries: [String: Retry] = [:]
     private var priority: [String: Exercise.Direction] = [:]
     private var nextPriority: [String: Exercise.Direction] = [:]
     private(set) var recent: [StudyWord] = []
@@ -216,6 +385,23 @@ enum StudyEvent: Codable {
     private(set) var feedback: PracticeAnswer?
     private(set) var selection: String?
     private(set) var paused: Set<Exercise.QuestionID> = []
+    private(set) var excludedAnswers: Set<UUID> = []
+    private var seenCorrections: Set<Int> = []
+    private(set) var pendingCorrections: Set<String> = []
+
+    var correctionNotices: [String] {
+        seenCorrections.sorted().compactMap { index in
+            let correction = catalog.corrections[index]
+            if let exercise = presentation?.exercise, feedback == nil, exercise.mode != .card || !revealed {
+                let visible = exercise.questionID.optionIDs.union([exercise.entry.id])
+                if !correction.affectedSenseIDs.isDisjoint(with: visible) ||
+                    correction.withdrawnQuestions.contains(where: { !$0.optionIDs.isDisjoint(with: visible) }) {
+                    return nil
+                }
+            }
+            return correction.explanation
+        }
+    }
     private var lastOpened: [String: Date] = [:]
     let policy: PracticePolicy
     let plan: DailyPlan
@@ -300,52 +486,79 @@ enum StudyEvent: Codable {
 
     var cardDetail: CardDetail {
         guard revealed, let exercise = presentation?.exercise, exercise.mode == .card else { return .standard }
-        return detail(exercise.entry, first: firstPresentation)
+        return cardHistory.detail(exercise.entry, first: firstPresentation)
     }
 
-    private func detail(_ word: StudyWord, first: Bool) -> CardDetail {
-        if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
-        // Answer indices preserve event order even when ratings and choices share a timestamp.
-        let errors = mistakes[word.id]
-        if let start = familiarSince[word.id], (errors?.last ?? -1) < start { return .answerOnly }
-        return (errors?.consecutive ?? 0) >= 2 ? word.usageDetail() : .standard
+    struct CardHistory: Sendable {
+        let familiarSince: [String: Int]
+        let mistakes: [String: (last: Int, consecutive: Int)]
+
+        func detail(_ word: StudyWord, first: Bool) -> CardDetail {
+            if first { return word.firstUsage == nil ? .standard : word.usageDetail() }
+            // Answer indices preserve event order even when ratings and choices share a timestamp.
+            let errors = mistakes[word.id]
+            if let start = familiarSince[word.id], (errors?.last ?? -1) < start { return .answerOnly }
+            return (errors?.consecutive ?? 0) >= 2 ? word.usageDetail() : .standard
+        }
     }
+
+    private var cardHistory: CardHistory { CardHistory(familiarSince: familiarSince, mistakes: mistakes) }
     var current: StudyWord? {
         presentation?.exercise.entry ?? (!stoppedForToday && queue.indices.contains(index) ? queue[index] : nil)
     }
     var isRetry: Bool { current.map { retries[$0.id] != nil } ?? false }
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
+    static func database(at url: URL) -> SQLiteFile {
+        SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+    }
+
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
-         calendar: Calendar = .current, now: @escaping () -> Date = Date.init) throws {
+         calendar: Calendar = .current, populate: ((OpaquePointer) throws -> Void)? = nil,
+         validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
         self.policy = policy
         self.plan = DailyPlan(calendar: calendar)
         self.now = now
-        file = SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
+        file = Self.database(at: url)
+        for correction in catalog.corrections {
+            paused.formUnion(correction.withdrawnQuestions)
+        }
         try file.withDatabase { db in
+            try check(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL)",
+                                   nil, nil, nil), expected: SQLITE_OK, database: db)
+            try populate?(db)
             // Only the latest repeated exposure matters. Keep the original lookup
             // events and their 60-second prompt window intact.
             try check(sqlite3_exec(db, """
-                CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            let decoder = JSONDecoder()
             try withStatement(db, sql: "SELECT data FROM events ORDER BY id") { statement in
+                var rows: [Data] = []
+                var size = 0
                 while true {
                     let code = sqlite3_step(statement)
                     if code == SQLITE_DONE { break }
                     try check(code, expected: SQLITE_ROW, database: db)
                     guard let bytes = sqlite3_column_blob(statement, 0) else { throw CocoaError(.fileReadCorruptFile) }
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-                    apply(try decoder.decode(StudyEvent.self, from: data))
+                    rows.append(data)
+                    size += data.count
+                    // A single daily plan can be much larger than a typical answer.
+                    if rows.count == 1024 || size >= 1_048_576 {
+                        try replay(rows, validating: validateReplay)
+                        rows.removeAll(keepingCapacity: true)
+                        size = 0
+                    }
                 }
+                if !rows.isEmpty { try replay(rows, validating: validateReplay) }
             }
             // Earlier answers already carry their own exposure and spacing facts.
+            var latestLookup = lastOpened
             try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
                 while true {
                     let code = sqlite3_step(statement)
@@ -353,12 +566,50 @@ enum StudyEvent: Codable {
                     try check(code, expected: SQLITE_ROW, database: db)
                     let id = String(cString: sqlite3_column_text(statement, 0))
                     let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
+                    hasLookupHistory = true
                     remember(.exposure(id, date))
+                    if date > latestLookup[id, default: .distantPast] {
+                        if latestLookup[id] == nil, let word = entries[id] { recent.append(word) }
+                        latestLookup[id] = date
+                    }
                 }
             }
+            // Repeated views affect navigation but never extend the 60-second prompt window.
+            recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         replaying = false
         rebuildMemory()
+        // Replay the full snapshot first so a submitted answer survives withdrawal.
+        if let presentation, entries[presentation.exercise.entry.id] == nil ||
+            presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
+            catalog.corrections.contains(where: { $0.matches(presentation) }) {
+            if feedback == nil {
+                try record(.expired(presentation.id, now()))
+            } else {
+                try next(presentation.id)
+            }
+        }
+    }
+
+    private func replay(_ rows: [Data], validating validate: ((StudySession, StudyEvent) throws -> Void)?) throws {
+        // Only decode independent copies in parallel. SQLite and all session
+        // mutations stay on the caller, in event ID order, including errors.
+        let chunkSize = 256 // At most four decoders per batch.
+        let count = (rows.count + chunkSize - 1) / chunkSize
+        let results = Mutex([(index: Int, events: Result<[StudyEvent], Error>)]())
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            let decoder = JSONDecoder()
+            let chunk = rows[(index * chunkSize)...].prefix(chunkSize)
+            let result = Result { try chunk.map { try decoder.decode(StudyEvent.self, from: $0) } }
+            results.withLock { $0.append((index, result)) }
+        }
+        let ordered = results.withLock { $0.sorted { $0.index < $1.index } }
+        for chunk in ordered {
+            for event in try chunk.events.get() {
+                try validate?(self, event)
+                apply(event)
+            }
+        }
     }
 
     func setDailyMinutes(_ value: Int) throws {
@@ -385,13 +636,51 @@ enum StudyEvent: Codable {
     }
 
     func estimate(_ exercise: Exercise, first: Bool) -> DurationEstimate {
-        durations.predict(exercise, first: first, detail: exercise.mode == .card ? detail(exercise.entry, first: first) : .standard,
+        durations.predict(exercise, first: first, detail: exercise.mode == .card ? cardHistory.detail(exercise.entry, first: first) : .standard,
                           delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
+    }
+
+    struct ForecastQueue: Sendable {
+        let remaining: ArraySlice<StudyWord>?
+        let needsReorder: Bool
+        let load: Double?
+        let remainingCount: Int
+        let shown: Presentation?
+        let submittedOrExtra: String?
+        let unrevealedExtraCard: Bool
+        let elapsed: Double
+        let revealed: Bool
+        let retries: [String: Exercise.Direction]
+        let priority: [String: Exercise.Direction]
+        let nextPriority: [String: Exercise.Direction]
+        let cardHistory: CardHistory
+        let recentWords: [String]
+    }
+
+    func forecastQueue(at date: Date) -> ForecastQueue {
+        let day = plan.day(containing: date)
+        let skip = feedback != nil || presentation?.extra == true
+        // Submission updates memory immediately; advance records the completion later.
+        let submitted = submissionDay == day && presentation?.extra != true
+        let count = extraDay == day ? 0 : todayTarget - completed[day, default: 0] - (submitted ? 1 : 0)
+        let currentPlan = plannedDay == day || (plannedDay == nil && !needsPlan && (index > 0 || presentation != nil))
+        let elapsed = slices.reduce(0) { $0 + $1.seconds } + activeSeconds(on: day, until: date)
+        var shown = skip ? nil : presentation
+        if let pending = shown, pending.exercise.mode != .card {
+            shown?.reviewGap = reviewGap(for: pending)
+        }
+        return ForecastQueue(remaining: currentPlan ? queue.dropFirst(index + (skip ? 1 : 0)) : nil,
+                             needsReorder: needsPlan && plannedDay == day,
+                             load: reviewLoad, remainingCount: count, shown: shown,
+                             submittedOrExtra: skip ? presentation?.exercise.entry.id : nil,
+                             unrevealedExtraCard: presentation?.extra == true && presentation?.exercise.mode == .card && !revealed,
+                             elapsed: elapsed, revealed: revealed, retries: retries.mapValues(\.direction), priority: priority,
+                             nextPriority: nextPriority, cardHistory: cardHistory, recentWords: recentWords)
     }
 
     private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
                           pending: Bool = true) -> Exercise {
-        if pending, let direction = retries[entry.id] ?? priority[entry.id] ?? nextPriority[entry.id] {
+        if pending, let direction = retries[entry.id]?.direction ?? priority[entry.id] ?? nextPriority[entry.id] {
             return Exercise(entry: entry, mode: .card, direction: direction, options: [])
         }
         return planner.exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
@@ -489,25 +778,14 @@ enum StudyEvent: Codable {
         }
         var order: [String]
         if keepProgress {
-            // Keep completed rows, the open question and spaced retry slots in place.
             order = queue.map(\.id)
-            let start = index + (presentation == nil ? 0 : 1)
-            let slots = queue.indices.dropFirst(start).filter {
-                retries[order[$0]] == nil && priority[order[$0]] == nil
-            }
-            let pending = Set(slots.map { order[$0] })
-            let ranked = decisions.lazy.map(\.id).filter(pending.contains)
-            for (position, id) in zip(slots, ranked) { order[position] = id }
+            plan.reorder(&order, startingAt: pendingStart,
+                         fixed: Set(retries.keys).union(priority.keys), decisions: decisions)
         } else {
             let pending = Set(priority.keys).union(nextPriority.keys).union(retries.keys)
-            order = enrolledWords.map(\.id).filter(pending.contains)
-            order += decisions.map(\.id).filter { !pending.contains($0) }
-            if let id = presentation?.exercise.entry.id {
-                order.removeAll { $0 == id }
-                order.insert(id, at: 0)
-            } else if continuing {
-                plan.spaceReviews(&order, priority: pending, recentWords: recentWords)
-            }
+            order = plan.scheduledOrder(words: enrolledWords, decisions: decisions, pending: pending,
+                                        presented: presentation?.exercise.entry.id, continuing: continuing,
+                                        recentWords: recentWords)
         }
         let count = minutes == nil && plannedDay == day && target?.day == day ? todayTarget :
             plannedCount(minutes: minutes ?? dailyMinutes, words: order.compactMap { entries[$0] },
@@ -515,6 +793,89 @@ enum StudyEvent: Codable {
         let reasons = Dictionary(uniqueKeysWithValues: decisions.map { ($0.id, $0.reason) })
         return .planned(day: day, order: order, target: count, reasons: reasons,
                         load: decisions.first?.load, comparison: comparison, keepProgress: keepProgress)
+    }
+
+    private(set) var hasLookupHistory = false
+
+    func clearingLookupHistory() throws -> StudySession {
+        guard !file.retired else { throw CocoaError(.fileNoSuchFile) }
+        // Deletion and replay share the same transaction. Only retire the live
+        // session once the replacement is ready and SQLite has committed.
+        let replacement = try StudySession(catalog: catalog, url: file.fileURL, policy: policy,
+                                           calendar: plan.calendar, populate: removeLookups, now: now)
+        file.retired = true
+        return replacement
+    }
+
+    private func removeLookups(_ db: OpaquePointer) throws {
+        try check(sqlite3_exec(db, """
+            PRAGMA secure_delete = ON;
+            DELETE FROM events WHERE expires IS NOT NULL;
+            DELETE FROM repeat_exposure;
+            """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var changes: [(Int64, Data)] = []
+        try withStatement(db, sql: "SELECT id, data FROM events ORDER BY id") { statement in
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                try check(code, expected: SQLITE_ROW, database: db)
+                guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
+                let event = try decoder.decode(StudyEvent.self, from: data)
+                if let updated = removingLookupDetails(from: event) {
+                    changes.append((sqlite3_column_int64(statement, 0), try encoder.encode(updated)))
+                }
+            }
+        }
+        try withStatement(db, sql: "UPDATE events SET data = ? WHERE id = ?") { statement in
+            for (id, data) in changes {
+                try data.withUnsafeBytes { bytes in
+                    defer { sqlite3_clear_bindings(statement) }
+                    try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
+                              expected: SQLITE_OK, database: db)
+                    try check(sqlite3_bind_int64(statement, 2, id), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
+                    try check(sqlite3_reset(statement), expected: SQLITE_OK, database: db)
+                }
+            }
+        }
+    }
+
+    private func removingLookupDetails(from event: StudyEvent) -> StudyEvent? {
+        switch event {
+        case .recognized(let id, let option, let choice, let date, var evidence?):
+            guard let exposure = evidence.lastExposure else { return nil }
+            evidence.reviewGap = ReviewGap(shown: evidence.presentedAt ?? date, exposure: exposure)
+            evidence.lastExposure = nil
+            return .recognized(id, optionID: option, choice: choice, date, evidence: evidence)
+        case .shown(var shown):
+            let pending = shown.id == presentation?.id && feedback == nil && shown.exercise.mode != .card
+            guard pending || shown.reason?.contains("查詢") == true else { return nil }
+            if shown.reason?.contains("查詢") == true { shown.reason = "一般複習" }
+            if pending { shown.reviewGap = reviewGap(for: shown) }
+            return .shown(shown)
+        case .planned(let day, let order, let target, let reasons?, let load, let comparison, let keep):
+            let retained = reasons.filter { !$0.value.contains("查詢") }
+            guard retained.count != reasons.count else { return nil }
+            return .planned(day: day, order: order, target: target, reasons: retained,
+                            load: load, comparison: comparison, keepProgress: keep)
+        default: return nil
+        }
+    }
+
+    private func reviewGap(for shown: Presentation) -> ReviewGap? {
+        let exercise = shown.exercise
+        let exposure = memory.status(exercise.entry.id, direction: exercise.direction, at: shown.date).lastExposure
+        if let exposure, exposure >= shown.date { return .revealed }
+        return shown.reviewGap ?? exposure.map { ReviewGap(shown: shown.date, exposure: $0) }
+    }
+
+    private func moveToRecent(_ id: String) {
+        guard let word = entries[id] else { return }
+        recent.removeAll { $0.id == id }
+        recent.insert(word, at: 0)
     }
 
     func open(_ entry: StudyWord, at time: Date? = nil) throws {
@@ -534,6 +895,7 @@ enum StudyEvent: Codable {
                 }
             }
             remember(.exposure(entry.id, date))
+            moveToRecent(entry.id)
             return
         }
         try record(.opened(entry.id, date))
@@ -544,7 +906,13 @@ enum StudyEvent: Codable {
         let ids = words.map(\.id).filter { seen.insert($0).inserted }
         guard !ids.isEmpty else { return }
         let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
-        try record(.added(ids, day: today, target: count))
+        try record(.added(ids, day: today, target: count, undoable: true))
+    }
+
+    private(set) var undoableIDs = Set<String>()
+    func undoAddition() throws {
+        guard !undoableIDs.isEmpty else { return }
+        try record(.undidAddition(undoableIDs.sorted()))
     }
 
     func enroll(_ ids: [String]) {
@@ -586,7 +954,9 @@ enum StudyEvent: Codable {
         let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
         let scope = scope(for: entry.id, at: date)
         var reason = reasons[entry.id] ?? "加入學習"
-        if retries[entry.id] != nil || priority[entry.id] != nil {
+        if pendingCorrections.contains(entry.id) {
+            reason = "詞庫更正後重新確認"
+        } else if retries[entry.id] != nil || priority[entry.id] != nil {
             reason = "不熟，優先補練同方向"
         } else if exercise.mode == .card, Exercise.initialMix(step: step).mode != .card {
             reason += "，缺少可用選項或題目已暫停，改用單字卡"
@@ -643,19 +1013,18 @@ enum StudyEvent: Codable {
         let date = now()
         let day = plan.day(containing: date)
         let question = presentation.exercise
-        let wordID = question.entry.id
-        let exposure = memory.status(wordID, direction: question.direction, at: date).lastExposure
+        let gap = reviewGap(for: presentation)
         let eligible = presentation.version == catalog.version && presentation.day == day && date >= presentation.date
-            && (exposure ?? .distantPast) < presentation.date && !paused.contains(question.questionID)
+            && gap != .revealed
         let evidence = ReviewEvidence(version: 2, day: day, presentedAt: presentation.date, scopeCount: presentation.scopeCount,
-                                      eligible: eligible, lastExposure: exposure, daysLeft: presentation.daysLeft,
+                                      eligible: eligible, reviewGap: gap, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,
                                       spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load)
         try record(.recognized(id, optionID: option.id, choice: question.label(for: option), date, evidence: evidence))
     }
 
     func pause(_ id: UUID) throws {
-        guard presentation?.id == id, let feedback, !paused.contains(feedback.exercise.questionID) else { return }
+        guard !excludedAnswers.contains(id), answers.last(where: { $0.presentationID == id }) != nil else { return }
         try record(.suspended(id, now()))
     }
 
@@ -671,7 +1040,7 @@ enum StudyEvent: Codable {
 
     private func invalidatesComparison(_ event: StudyEvent) -> Bool {
         switch event {
-        case .added, .exam, .removeExam: return true
+        case .added, .undidAddition, .exam, .removeExam: return true
         case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
         case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
         default: return false
@@ -712,15 +1081,15 @@ enum StudyEvent: Codable {
         guard !events.isEmpty else { return }
         try file.withDatabase { db in
             for event in events {
-                try insert(event, into: db)
+                try Self.insert(event, into: db)
             }
         }
         events.forEach(apply)
         if activityStart != nil { activityStart = end }
     }
 
-    private func insert(_ event: StudyEvent, into db: OpaquePointer) throws {
-        let data = try JSONEncoder().encode(event)
+    static func insert(_ event: StudyEvent, original: Data? = nil, into db: OpaquePointer) throws {
+        let data = try original ?? JSONEncoder().encode(event)
         try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
             let expiry: Double?
             switch event {
@@ -753,15 +1122,13 @@ enum StudyEvent: Codable {
             }
         }
         if let duration = shown.duration {
-            let scored = feedback?.evidence?.eligible == true && !paused.contains(shown.exercise.questionID)
-            durations.observe(duration, slices: slices, manual: revealInfo?.manual == true,
-                              correct: scored ? feedback?.correct : nil)
+            remember(.duration(duration, slices, manual: revealInfo?.manual == true,
+                               answer: feedback == nil ? nil : answers.count - 1))
         }
         let id = shown.exercise.entry.id
-        recentWords.removeAll { $0 == id }
-        recentWords.append(id)
-        if recentWords.count > policy.retryGapWords { recentWords.removeFirst() }
-        index += 1
+        policy.recordRecent(id, in: &recentWords)
+        // The current catalog already omitted withdrawn words from the queue.
+        if entries[id] != nil { index += 1 }
         clearPresentation()
     }
 
@@ -776,29 +1143,90 @@ enum StudyEvent: Codable {
     }
 
     private func applyRating(_ exercise: Exercise, familiar: Bool, gap: Int?) {
-        let word = exercise.entry
+        guard let word = entries[exercise.entry.id] else { return }
         familiarSince[word.id] = familiar ? answers.count : nil
         priority.removeValue(forKey: word.id)
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar else { return }
         if !wasRetry, let gap {
-            var seen = Set<String>()
-            for position in queue.indices.dropFirst(index + 1) {
-                seen.insert(queue[position].id)
-                if seen.count == gap {
-                    queue.insert(word, at: position + 1)
-                    retries[word.id] = exercise.direction
-                    return
-                }
-            }
+            placeRetry(word, retry: Retry(direction: exercise.direction, gap: gap), after: index)
+        } else {
+            nextPriority[word.id] = exercise.direction
         }
-        nextPriority[word.id] = exercise.direction
     }
 
-    // Apply the final suspension set once when replaying the memory and comparison history.
+    private var pendingStart: Int {
+        guard let presentation, entries[presentation.exercise.entry.id] != nil else { return index }
+        return index + 1
+    }
+
+    private func placeRetry(_ word: StudyWord, retry: Retry, after original: Int) {
+        var seen = Set<String>()
+        for position in queue.indices.dropFirst(original + 1) {
+            seen.insert(queue[position].id)
+            if seen.count == retry.gap {
+                queue.insert(word, at: max(pendingStart, position + 1))
+                retries[word.id] = retry
+                return
+            }
+        }
+        retries.removeValue(forKey: word.id)
+        nextPriority[word.id] = retry.direction
+    }
+
+    private func respacePendingRetries() {
+        guard !retries.isEmpty else { return }
+        let start = pendingStart
+        let pending = queue.dropFirst(start).filter { retries[$0.id] != nil }
+        guard !pending.isEmpty else { return }
+        queue[start...].removeAll { retries[$0.id] != nil }
+        for word in pending {
+            guard let retry = retries[word.id],
+                  let original = queue.prefix(index).lastIndex(where: { $0.id == word.id }) else { continue }
+            placeRetry(word, retry: retry, after: original)
+        }
+    }
+
+    private func reorderPendingWords(_ order: [String]) {
+        // A saved budget revision ranks pending words. Its old retry slots may no
+        // longer fit the catalog, so keep the slots derived from the ratings.
+        let ranked = Set(order)
+        let slots = queue.indices.dropFirst(pendingStart).filter {
+            let id = queue[$0].id
+            return retries[id] == nil && priority[id] == nil && ranked.contains(id)
+        }
+        var pending = Set(slots.map { queue[$0].id })
+        let words = order.compactMap { pending.remove($0) == nil ? nil : entries[$0] }
+        for (position, word) in zip(slots, words) { queue[position] = word }
+    }
+
+    private func alignShownWord(_ id: String) {
+        // A catalog change can move a retry or leave too few words to schedule it.
+        // The saved presentation still owns this slot, including during historical replay.
+        guard let word = entries[id], queue.dropFirst(index).first?.id != id else { return }
+        if let position = queue.dropFirst(index).firstIndex(where: { $0.id == id }) {
+            queue.remove(at: position)
+        } else if let direction = nextPriority.removeValue(forKey: id) {
+            retries[id] = Retry(direction: direction, gap: policy.retryGapWords)
+        }
+        queue.insert(word, at: index)
+    }
+
+    private func applyCorrections(to shown: Presentation) {
+        for (index, correction) in catalog.corrections.enumerated() where correction.matches(shown) {
+            seenCorrections.insert(index)
+            if shown.exercise.mode != .card { excludedAnswers.insert(shown.id) }
+            if correction.affectedSenseIDs.contains(shown.exercise.entry.id) {
+                remember(.correction(shown.exercise.entry.id))
+            }
+        }
+    }
+
     private enum Evidence {
+        case correction(String)
         case exposure(String, Date)
         case answer(Int)
+        indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
         indirect case comparison(RetentionPlan, Date)
         case cancelComparison(Date)
         case finished(String, Exercise.Direction, Date, Date, Double)
@@ -813,12 +1241,16 @@ enum StudyEvent: Codable {
 
     private func rebuildMemory() {
         memory = MemoryModel()
+        durations = DurationModel()
         mistakes.removeAll()
+        pendingCorrections.removeAll()
         for event in history { learn(event) }
     }
 
     private func learn(_ event: Evidence) {
         switch event {
+        case .correction(let id):
+            pendingCorrections.insert(id)
         case .exposure(let id, let date):
             memory.expose(id, at: date)
         case .comparison(let comparison, let day):
@@ -827,11 +1259,18 @@ enum StudyEvent: Codable {
             memory.cancelComparison(on: day)
         case .finished(let id, let direction, let at, let day, let seconds):
             memory.finishActivity(id, direction: direction, at: at, day: day, seconds: seconds)
+        case .duration(let estimate, let slices, let manual, let index):
+            let correct = index.flatMap { index -> Bool? in
+                let answer = answers[index]
+                guard answer.evidence?.eligible == true, !excludedAnswers.contains(answer.presentationID) else { return nil }
+                return answer.correct
+            }
+            durations.observe(estimate, slices: slices, manual: manual, correct: correct)
         case .answer(let index):
             let answer = answers[index]
             let id = answer.exercise.entry.id
             let direction = answer.exercise.direction
-            let active = !paused.contains(answer.exercise.questionID)
+            let active = !excludedAnswers.contains(answer.presentationID)
             if active {
                 if answer.correct {
                     mistakes[id]?.consecutive = 0
@@ -843,14 +1282,22 @@ enum StudyEvent: Codable {
             // The original lookup expires independently of its effect on this answer.
             if let exposure = evidence?.lastExposure,
                exposure != memory.status(id, direction: direction, at: answer.date).lastExposure {
+                // A legacy answer can outlive the expiring lookup that supplied this timestamp.
+                hasLookupHistory = true
                 memory.expose(id, at: exposure)
             }
+            let prior = pendingCorrections.contains(id)
+                ? memory.status(id, direction: direction, at: answer.date).delayedSuccesses : nil
             memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
                           day: evidence?.day ?? plan.day(containing: answer.date),
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
-                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load)
+                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load,
+                          reviewGap: evidence?.reviewGap)
+            if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
+                pendingCorrections.remove(id)
+            }
         }
     }
 
@@ -865,6 +1312,7 @@ enum StudyEvent: Codable {
         switch event {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
+            undoableIDs.subtract(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
             needsPlan = true
@@ -873,6 +1321,7 @@ enum StudyEvent: Codable {
             activeExams = nil
             needsPlan = true
         case .insight(let insight):
+            if case .dismissLookup = insight { hasLookupHistory = true }
             applyInsight(insight)
         case .cancelComparison(let day):
             remember(.cancelComparison(day))
@@ -894,6 +1343,7 @@ enum StudyEvent: Codable {
             slices.append(slice)
             addSeconds(slice.seconds, on: slice.day, extra: presentation?.extra == true)
         case .planned(let day, let order, let count, let reasons, let load, let comparison, let keepProgress):
+            if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }
             plannedDay = day
             needsPlan = false
             stoppedForToday = false
@@ -905,30 +1355,47 @@ enum StudyEvent: Codable {
             guard let order else { return }
             reviewLoad = load
             self.reasons = reasons ?? [:]
+            if keepProgress == true {
+                reorderPendingWords(order)
+                return
+            }
             queue = order.compactMap { entries[$0] }
-            if keepProgress == true { return }
             priority.merge(nextPriority) { _, new in new }
-            priority.merge(retries) { _, new in new }
+            priority.merge(retries.mapValues(\.direction)) { _, new in new }
             nextPriority.removeAll()
             retries.removeAll()
             index = 0
         case .opened(let id, let date):
+            hasLookupHistory = true
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
             remember(.exposure(id, date))
-            if let word = entries[id] {
-                recent.removeAll { $0.id == id }
-                recent.insert(word, at: 0)
-            }
-        case .added(let ids, let day, let count):
+            moveToRecent(id)
+        case .added(let ids, let day, let count, let undoable):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
+            undoableIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
             enroll(ids)
             if let day { setTarget(count, on: day) }
+        case .undidAddition(let ids):
+            let removed = undoableIDs.intersection(ids)
+            undoableIDs.removeAll()
+            enrolled.subtract(removed)
+            enrolledWords.removeAll { removed.contains($0.id) }
+            index -= queue.prefix(index).filter { removed.contains($0.id) }.count
+            queue.removeAll { removed.contains($0.id) }
+            respacePendingRetries()
+            if enrolledWords.isEmpty {
+                target = nil
+                insights.undoPlans()
+            }
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(let shown):
+            if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
             step += 1
             let id = shown.exercise.entry.id
+            alignShownWord(id)
+            undoableIDs.remove(id)
             firstPresentation = lastRegularStep[id] == nil
             if retries[id] == nil { lastRegularStep[id] = step }
             presentation = shown
@@ -950,6 +1417,7 @@ enum StudyEvent: Codable {
             if reveal.manual { lastInteraction = reveal.date }
             if presentation.exercise.mode == .card {
                 phase = .reading
+                applyCorrections(to: presentation)
                 remember(.exposure(presentation.exercise.entry.id, reveal.date))
             } else {
                 phase = .choosing
@@ -968,16 +1436,18 @@ enum StudyEvent: Codable {
         case .recognized(let id, let optionID, let choice, let date, let evidence):
             guard let presentation, presentation.id == id, let revealInfo, feedback == nil,
                   let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
-            let answer = PracticeAnswer(exercise: presentation.exercise, version: presentation.version,
+            let answer = PracticeAnswer(presentationID: id, exercise: presentation.exercise, version: presentation.version,
                                         reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
+            applyCorrections(to: presentation)
             remember(.answer(answers.count - 1))
             feedback = answer
             phase = answer.correct ? .feedback : .correction
             selection = nil
         case .suspended(let id, _):
-            guard let presentation, presentation.id == id else { return }
-            paused.insert(presentation.exercise.questionID)
+            guard let answer = answers.last(where: { $0.presentationID == id }) else { return }
+            excludedAnswers.insert(id)
+            paused.insert(answer.exercise.questionID)
             if !replaying { rebuildMemory() }
         case .expired(let id, _):
             if presentation?.id == id && feedback == nil { clearPresentation() }

@@ -74,21 +74,45 @@ struct Exercise: Codable, Equatable {
         let offset = hash &+ (UInt64(step) &* 0x9E3779B97F4A7C15) &+ seed
         let start = Int(offset % UInt64(pool.count))
         var options: [StudyWord] = []
+        var needsMatch = direction == .englishToChinese
+        func eligible(_ i: Int) -> Bool {
+            let id = words[i].id
+            let keys = index.keys[i]
+            return id != entry.id && !options.contains(where: { $0.id == id })
+                && !used.excluded.contains(id) && !keys.excluded.contains(entry.id)
+                && !keys.forms.isEmpty && !keys.senses.isEmpty
+                && keys.forms.isDisjoint(with: used.forms) && keys.senses.isDisjoint(with: used.senses)
+        }
         for distance in pool.indices {
             let i = pool[(start + distance) % pool.count]
-            let candidate = words[i]
-            guard candidate.id != entry.id, !options.contains(where: { $0.id == candidate.id }) else { continue }
-            let keys = index.keys[i]
-            guard !keys.forms.isEmpty, !keys.senses.isEmpty,
-                  keys.forms.isDisjoint(with: used.forms), keys.senses.isDisjoint(with: used.senses) else { continue }
-            used.include(keys)
-            options.append(candidate)
-            if options.count == choiceCount - 1 {
+            guard eligible(i) else { continue }
+            if options.count == choiceCount - 2 {
+                // Keep the original last distractor if no compatible format match exists.
+                var last = i
+                if needsMatch, index.keys[i].hasSemicolon != target.hasSemicolon,
+                   let matches = index.byFormat[entry.partOfSpeech]?[target.hasSemicolon] {
+                    let first = Int(offset % UInt64(matches.count))
+                    for delta in matches.indices {
+                        let j = matches[(first + delta) % matches.count]
+                        if eligible(j) {
+                            last = j
+                            break
+                        }
+                    }
+                }
+                options.append(words[last])
+                if last != i {
+                    options.swapAt(options.count - 1, Int((offset >> 16) % UInt64(options.count)))
+                }
                 let position = ((offset >> 32) &+ seed) % UInt64(choiceCount)
                 options.insert(entry, at: Int(position))
                 let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
                 return paused.contains(question.questionID) ? card : question
             }
+            if index.keys[i].hasSemicolon == target.hasSemicolon { needsMatch = false }
+            used.include(index.keys[i])
+            used.excluded.formUnion(index.keys[i].excluded)
+            options.append(words[i])
         }
         return card
     }
@@ -113,8 +137,9 @@ struct Exercise: Codable, Equatable {
 
     fileprivate struct OptionIndex {
         let words: [StudyWord]
-        let keys: [Keys]
+        var keys: [Keys]
         var byPart: [String: [Int]] = [:]
+        var byFormat: [String: [Bool: [Int]]] = [:]
         var positions: [String: Int] = [:]
         var forms: [String: [Int]] = [:]
         var senses: [String: [Int]] = [:]
@@ -124,9 +149,26 @@ struct Exercise: Codable, Equatable {
             keys = words.map(Keys.init)
             for (i, key) in keys.enumerated() {
                 byPart[words[i].partOfSpeech, default: []].append(i)
+                byFormat[words[i].partOfSpeech, default: [:]][key.hasSemicolon, default: []].append(i)
                 positions[words[i].id] = i
                 for form in key.forms { forms[form, default: []].append(i) }
                 for sense in key.senses { senses[sense, default: []].append(i) }
+            }
+            // Either endpoint can appear under another sense of the same form or gloss.
+            func related(_ i: Int) -> Set<Int> {
+                var result: Set<Int> = [i]
+                for form in keys[i].forms { result.formUnion(forms[form] ?? []) }
+                for sense in keys[i].senses { result.formUnion(senses[sense] ?? []) }
+                return result
+            }
+            for (i, word) in words.enumerated() {
+                for id in word.excludedOptionIDs ?? [] {
+                    guard let j = positions[id] else { continue }
+                    let left = related(i), right = related(j)
+                    let leftIDs = left.map { words[$0].id }, rightIDs = right.map { words[$0].id }
+                    for a in left { keys[a].excluded.formUnion(rightIDs) }
+                    for b in right { keys[b].excluded.formUnion(leftIDs) }
+                }
             }
         }
     }
@@ -134,12 +176,16 @@ struct Exercise: Codable, Equatable {
     fileprivate struct Keys {
         var forms: Set<String>
         var senses: Set<String>
+        var excluded: Set<String>
+        let hasSemicolon: Bool
 
         init(_ word: StudyWord) {
             func normalized(_ text: String) -> String {
                 text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             }
             forms = Set(([word.word] + word.aliases).map(normalized)).subtracting([""])
+            excluded = Set(word.excludedOptionIDs ?? [])
+            hasSemicolon = word.meaning.contains { $0 == "；" || $0 == ";" }
             senses = Set(word.meaning.components(separatedBy: CharacterSet(charactersIn: "；;、，,／/\n"))
                 .map(normalized)).subtracting([""])
         }
