@@ -54,7 +54,7 @@ LEARNER_SENSES = {
 }
 
 
-def wordnet(path, words, phrases):
+def wordnet(path, words, phrases, noun_bases):
     with zipfile.ZipFile(path) as archive:
         synsets = {}
         entries = []
@@ -68,6 +68,10 @@ def wordnet(path, words, phrases):
                     synsets[key] = "; ".join(row["definition"])
         for name in entries:
             for word, parts in json.loads(archive.read(name)).items():
+                if word in noun_bases:
+                    for sense in parts.get("n", {}).get("sense", []):
+                        key = sense["synset"]
+                        noun_bases[word]["S16:" + key] = f"{word} · n: {synsets[key]}"
                 if word in words:
                     evidence = words[word]["evidence"]
                 elif phrase_heads(word, words):
@@ -83,6 +87,7 @@ def wordnet(path, words, phrases):
 def wiktionary(path, words, phrases):
     # Gather example text once for ranking, including examples under other titles.
     examples = []
+    noun_links = {}
     with gzip.open(path) as stream:
         for line, raw in enumerate(stream, 1):
             row = json.loads(raw)
@@ -115,12 +120,17 @@ def wiktionary(path, words, phrases):
                 tags = ", ".join([row["pos"], *sense.get("tags", []), *sense.get("topics", [])])
                 key = f"S28:{line}.{number}"
                 if bare:
+                    links = sense.get("form_of", []) + sense.get("alt_of", [])
+                    if row["pos"] == "noun" and len(links) == 1:
+                        base = links[0]["word"]
+                        if re.fullmatch(r"[a-z]+", base) and ("plural" in sense.get("tags", []) or "alt_of" in sense):
+                            noun_links[key] = base
                     example = next(iter(illustrations[number - 1]), "")
                     words[word]["evidence"][key] = f"{tags}: {gloss}" + (f" | {example}" if example else "")
                 elif (not SKIP.intersection(tags.split(", "))
                       and not gloss.startswith("Used other than figuratively")):
                     phrases[word][key] = f"{tags}: {gloss}"
-    return examples
+    return examples, noun_links
 
 
 def phrase_evidence(words, phrases, examples):
@@ -197,8 +207,9 @@ def main():
             if "’" in word:
                 words[word.replace("’", "'")] = words[word]
     phrases = defaultdict(dict)
-    wordnet(sources / "originals/S16", words, phrases)
-    examples = wiktionary(sources / "originals/S28", words, phrases)
+    examples, noun_links = wiktionary(sources / "originals/S28", words, phrases)
+    noun_bases = {base: {} for base in noun_links.values()}
+    wordnet(sources / "originals/S16", words, phrases, noun_bases)
     by_head = phrase_evidence(words, phrases, examples)
     entries = {}
     reserved = {spellings(item["term"])[0].casefold() for item in items}
@@ -214,6 +225,14 @@ def main():
             usage.extend(f"{word}: {text}" for text in words[word]["forms"])
         if not evidence:
             raise SystemExit(f"missing lexical evidence: {item['term']}")
+        # Only follow unanimous noun links when no spelling has a definition.
+        # The importer requires the actual source title as a listed variant.
+        bases = {noun_links.get(key) for key in evidence}
+        if len(bases) == 1:
+            base = bases.pop()
+            if noun_bases.get(base) and base not in forms:
+                forms.append(base)
+                evidence.update(noun_bases[base])
         candidates = forms[1:] + [form.split(": ", 1)[1].split(" (")[0] for form in usage]
         heads = first_level if item["level"] == "1" else reserved
         conflicts = sorted({s for s in candidates if s.casefold() in heads and s.casefold() != forms[0].casefold()})
