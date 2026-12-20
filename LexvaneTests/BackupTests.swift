@@ -229,6 +229,35 @@ final class BackupTests: XCTestCase {
         XCTAssertThrowsError(try unrelated.prepare(backup)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
     }
 
+    func testVersionedWithdrawalIsVisibleOnUpgradeAndRestoreEvenBeforeFirstQuestion() throws {
+        let source = store("source")
+        let old = try source.open()
+        let retired = words[0], retained = words[1]
+        try old.add([retired, retained])
+        try old.open(retained)
+        let exam = StudyExam(id: UUID(), name: "期中考", deadline: .distantFuture, timeZoneID: "UTC",
+                             items: [retired, retained].map { ExamItem(term: $0.word, wordID: $0.id) })
+        try old.saveExam(exam)
+        let backup = try StudyBackup(data: source.export())
+        let correction = CatalogCorrection(fromVersion: source.catalog.version, withdrawnQuestions: [],
+                                           affectedSenseIDs: [retired.id], explanation: "已撤回舊義項。")
+        let catalog = Catalog(words: Array(words.dropFirst()), version: "next", corrections: [correction])
+        let target = store("target", catalog: catalog)
+        let foreign = StudyBackup(catalogVersion: "unrelated", events: backup.events)
+        XCTAssertThrowsError(try target.prepare(foreign)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
+        func check(_ session: StudySession) {
+            XCTAssertEqual(session.correctionNotices, [correction.explanation])
+            XCTAssertEqual(session.additionBatches.flatMap(\.words), [retained])
+            XCTAssertEqual(session.enrolled, [retained.id])
+            XCTAssertEqual(session.exams, [exam])
+            XCTAssertEqual(session.exams.first?.progress(memory: session.memory, at: .now,
+                                                        availableIDs: session.enrolled).missing, [exam.items[0]])
+            XCTAssertNotNil(session.memory.status(retained.id, direction: .englishToChinese, at: .now).lastExposure)
+        }
+        check(try store("source", catalog: catalog).open())
+        check(try target.prepare(backup))
+    }
+
     func testClearLookupsKeepsReviewsAndProtectsTheOpenQuestionAcrossBackup() throws {
         let source = store("device")
         let study = try source.open()
