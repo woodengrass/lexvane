@@ -100,6 +100,21 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testUndoOnlyOffersAdditionsInTheCurrentCatalog() throws {
+        let unavailable = words[0]
+        let available = words[1]
+        let study = try session()
+        try study.add([unavailable])
+        let otherCatalog = Catalog(words: [available], version: "updated")
+        let switched = try session(catalog: otherCatalog)
+        XCTAssertTrue(switched.enrolled.isEmpty)
+        XCTAssertTrue(switched.undoableIDs.isEmpty)
+        try switched.undoAddition()
+        let original = try session()
+        XCTAssertEqual(original.enrolled, [unavailable.id])
+        XCTAssertEqual(original.undoableIDs, [unavailable.id])
+    }
+
     func testBudgetReplayCannotRestoreRetryWithoutEnoughInterveningWords() throws {
         let study = try session()
         try study.add(Array(words.prefix(4)))
@@ -532,6 +547,47 @@ final class SessionTests: XCTestCase {
         let replay = try session()
         XCTAssertEqual(replay.feedback?.correct, true)
         XCTAssertNil(replay.memory.status(word.id, direction: question.exercise.direction, at: now).lastReview)
+    }
+
+    func testOpeningADictionaryEntryExposesEverySenseButCountsOnlyTheSelectedLookup() throws {
+        let noun = StudyWord(id: "saw-noun", word: "saw", aliases: [], partOfSpeech: "名詞",
+                             meaning: "鋸子", example: "", translation: "")
+        let verb = StudyWord(id: "saw-verb", word: "saw", aliases: [], partOfSpeech: "動詞",
+                             meaning: "鋸開", example: "", translation: "")
+        let catalog = Catalog(words: [noun, verb] + words, version: "saw")
+        let study = try session(catalog: catalog)
+        try study.add([verb])
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        now.addTimeInterval(601)
+        let choice = try show(study)
+        XCTAssertEqual(choice.exercise.entry, verb)
+        XCTAssertNotEqual(choice.exercise.mode, .card)
+
+        let landing = try XCTUnwrap(catalog.dictionaryMatches(catalog.search("saw")).first)
+        XCTAssertEqual(landing, noun)
+        try study.open(landing)
+        now.addTimeInterval(20)
+        try study.open(landing)
+
+        let resumed = try session(catalog: catalog)
+        XCTAssertEqual(resumed.memory.status(verb.id, direction: choice.exercise.direction, at: now).lastExposure, now)
+        try resumed.answer(verb.id, for: choice.id)
+        XCTAssertEqual(resumed.feedback?.correct, true)
+        XCTAssertEqual(resumed.feedback?.evidence?.eligible, false)
+        XCTAssertNil(resumed.memory.status(verb.id, direction: choice.exercise.direction, at: now).lastReview)
+
+        for _ in 0..<2 {
+            now.addTimeInterval(86_400)
+            XCTAssertFalse(resumed.diagnosticIDs.contains(verb.id))
+            try resumed.open(landing)
+        }
+        let day = resumed.plan.day(containing: now)
+        XCTAssertEqual(resumed.recent, [noun])
+        XCTAssertTrue(resumed.insights.shouldSuggest(noun.id, on: day))
+        XCTAssertFalse(resumed.insights.shouldSuggest(verb.id, on: day))
+        XCTAssertFalse(resumed.diagnosticIDs.contains(verb.id))
     }
 
     func testComparisonUsesFinishedCorrectionTimeWithTheSamePreAnswerPace() throws {
