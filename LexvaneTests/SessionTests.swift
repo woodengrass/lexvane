@@ -27,6 +27,32 @@ final class SessionTests: XCTestCase {
         return try XCTUnwrap(session.presentation)
     }
 
+    func testAdditionHistoryUsesCalendarDatesAndDoesNotClaimAnExactDateForLegacyEvents() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
+        let iso = ISO8601DateFormatter()
+        now = try XCTUnwrap(iso.date(from: "2026-12-21T01:59:00+08:00"))
+        let dec21 = try XCTUnwrap(iso.date(from: "2026-12-21T00:00:00Z"))
+        let extra = StudyWord.additionalPreviewWords
+        let catalog = Catalog(words: words + extra, version: "test")
+        let study = try StudySession(catalog: catalog, url: url, calendar: calendar, now: { self.now })
+        let legacyWords = Array(words.prefix(20))
+        let studyDay = study.plan.savedDay(containing: now)
+        XCTAssertEqual(calendar.component(.day, from: studyDay.start), 20)
+        try study.record(.added(legacyWords.map(\.id), day: studyDay, undoable: true))
+        try study.add(Array(extra[0...1]))
+        try study.addFromDictionary(extra[2])
+        now = try XCTUnwrap(iso.date(from: "2026-12-21T04:01:00+08:00"))
+        try study.addFromDictionary(extra[3])
+
+        let replay = try StudySession(catalog: catalog, url: url, calendar: calendar, now: { self.now })
+        let batches = replay.additionBatches
+        XCTAssertEqual(batches.map(\.words), [Array(extra[2...3]), Array(extra[0...1]), legacyWords])
+        XCTAssertEqual(batches.dropLast().map(\.id.day), [dec21, dec21])
+        let legacy = try XCTUnwrap(batches.last)
+        XCTAssertNil(legacy.id.day, "The old event records a study day, not an exact calendar date.")
+    }
+
     func testRemovedCompletedChoicePreservesAnswerAndExamGapWithoutSkippingNextWord() throws {
         let study = try session()
         let exam = StudyExam(id: UUID(), name: "考試", deadline: now.addingTimeInterval(86400),
