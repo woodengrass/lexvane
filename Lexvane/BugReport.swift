@@ -79,6 +79,10 @@ extension ReportPost {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var showingShakeReport = false
+}
+
 struct ShakeBugReporting: ViewModifier {
     let screen: BugReportScreen
     var presentingOtherSheet = false
@@ -92,6 +96,7 @@ struct ShakeBugReporting: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(\.showingShakeReport, draft != nil)
             .background {
                 ShakeListener { window in
                     guard draft == nil, !presentingOtherSheet else { return }

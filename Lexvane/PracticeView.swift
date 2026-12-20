@@ -531,6 +531,7 @@ private struct QuizView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.showingShakeReport) private var showingShakeReport
     @State private var automaticAdvance: UUID?
     @State private var showingActions = false
     @State private var pauseID: UUID?
@@ -550,7 +551,7 @@ private struct QuizView: View {
     private var finished: Bool { !isExtra && session.presentation == nil && session.todayFinished }
 
     private var studying: Bool {
-        phase == .active && report == nil && !showingActions && pauseID == nil
+        phase == .active && report == nil && !showingShakeReport && !showingActions && pauseID == nil
     }
 
     private struct Report: Identifiable {
@@ -667,8 +668,12 @@ private struct QuizView: View {
         }
         .onChange(of: studying, initial: true) {
             save {
-                if studying { try prepareQuestion() }
-                else { try session.stopActivity() }
+                if studying {
+                    try prepareQuestion()
+                } else {
+                    automaticAdvance = nil
+                    try session.stopActivity()
+                }
             }
         }
         .onDisappear {
