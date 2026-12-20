@@ -1,6 +1,15 @@
 import SwiftUI
 
-enum PracticeMode: Hashable { case today, extra(Date) }
+enum PracticeMode: Hashable {
+    case today, extra(Date)
+
+    func questionNumber(in session: StudySession) -> Int {
+        switch self {
+        case .today: session.regularCompleted + 1
+        case .extra: session.todayExtraCompleted + 1
+        }
+    }
+}
 
 private extension StudySession {
     var regularCompleted: Int { todayCompleted - todayExtraCompleted }
@@ -536,7 +545,7 @@ private struct QuizView: View {
         return optedInDay
     }
     private var isExtra: Bool { extraDay != nil }
-    private var number: Int { (isExtra ? session.todayExtraCompleted : session.regularCompleted) + 1 }
+    private var number: Int { mode.questionNumber(in: session) }
     private var showTotal: Bool { !isExtra && number <= session.todayTarget }
     private var finished: Bool { !isExtra && session.presentation == nil && session.todayFinished }
 

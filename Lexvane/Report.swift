@@ -113,17 +113,23 @@ struct ReportPost {
             fields["mode"] = exercise.mode.rawValue
             fields["direction"] = exercise.direction.rawValue
         }
+        self.init(fields: fields, limit: 8192, retry: retry)
+    }
+
+    init?(fields: [String: Any], limit: Int, retry: ReportPost?) {
+        var fields = fields
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
         if let retry {
             fields["id"] = retry.id
-            if (try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)) == retry.body {
+            if (try? JSONSerialization.data(withJSONObject: fields, options: options)) == retry.body {
                 self = retry
                 return
             }
         }
         id = UUID().uuidString.lowercased()
         fields["id"] = id
-        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys),
-              data.count <= 8192 else { return nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: options),
+               data.count <= limit else { return nil }
         body = data
     }
 
@@ -136,6 +142,10 @@ struct ReportPost {
 
     func send(transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
         guard let url = Self.endpoint else { return .failed }
+        return await send(to: url, transport: transport)
+    }
+
+    func send(to url: URL, transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

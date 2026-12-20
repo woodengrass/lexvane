@@ -43,5 +43,7 @@
 - 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`
 - 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（同時初始化本機正式與 beta 兩個 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
 - 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
+- 模擬器搖晃：`xcrun simctl spawn "$UDID" notifyutil -p com.apple.UIKit.SimulatorShake`
+- 問題回報在非 Debug 直送正式區；合併後的 `node services/reports/deploy.js` 先以 `schema.sql` 遷移兩個 D1，再部署 Worker，`reports-production` 的 Cloudflare 權杖須含帳戶的 D1 Write 權限。
 - 以 OpenRouter 複核詞批（金鑰放 `.agent/openrouter.key`，已 gitignore）：`python3 tools/ContentKit/review_batch.py "$BATCH" --backend openrouter --model google/gemini-4-hydrogen --effort high`（每次呼叫的 token 與 USD 記入 `receipt.json`）
 - 修改 `content/vocabulary/phrase-only-pos.jsonl` 前先取得匯入鎖（`until mkdir .agent/import.lock; do sleep 3; done` … `rmdir .agent/import.lock`），否則並行的匯入會以舊版覆寫

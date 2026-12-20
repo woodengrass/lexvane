@@ -18,6 +18,7 @@ struct DataSettings: View {
     @State private var confirmingDeletion = false
     @State private var busy = false
     @State private var message: String?
+    @State private var reportingBug = false
 
     var body: some View {
         NavigationStack {
@@ -46,6 +47,7 @@ struct DataSettings: View {
                 }
                 deletionSection
                 Section("關於 Lexvane") {
+                    Button("回報問題", systemImage: "ladybug") { reportingBug = true }
                     NavigationLink("隱私與資料") { PrivacyView() }
                     if let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         LabeledContent("App 版本", value: appVersion)
@@ -103,6 +105,7 @@ struct DataSettings: View {
             } message: { Text($0) }
         }
         .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $reportingBug) { BugReportView(screen: .settings) }
     }
 
     private var backupSection: some View {

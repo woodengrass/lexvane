@@ -37,9 +37,11 @@ struct LexvaneApp: App {
             StudyRoot(catalog: .preview, sources: [], wordlist: nil)
             #else
             NoCatalog(damaged: false)
+                .modifier(ShakeBugReporting(screen: .unavailable))
             #endif
         case .failure:
             NoCatalog(damaged: true)
+                .modifier(ShakeBugReporting(screen: .unavailable))
         }
     }
 }
@@ -86,6 +88,7 @@ private struct StudyRoot: View {
                 }
             }
         }
+        .modifier(ShakeBugReporting(screen: bugReportScreen, presentingOtherSheet: settings))
         .onChange(of: scenePhase) { old, new in
             if old == .active {
                 recordDeparture()
@@ -95,6 +98,17 @@ private struct StudyRoot: View {
         }
         .onChange(of: page) { rememberLocation() }
         .onChange(of: practicePath) { rememberLocation() }
+    }
+
+    private var bugReportScreen: BugReportScreen {
+        if catalog.words.isEmpty || loadError != nil { return .unavailable }
+        switch page {
+        case .dictionary: return .dictionary
+        case .exams: return .exams
+        case .study:
+            guard let mode = practicePath.last, let session, session.presentation != nil else { return .study }
+            return .studyQuestion(mode.questionNumber(in: session))
+        }
     }
 
     @ViewBuilder private var content: some View {
