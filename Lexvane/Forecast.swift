@@ -1,5 +1,15 @@
 import Foundation
 
+struct ForecastKey: Hashable {
+    let generation: Int
+    let day: Date
+
+    init(session: StudySession) {
+        generation = session.generation
+        day = session.plan.day(containing: session.now())
+    }
+}
+
 /// Snapshot on the UI thread; the worker never reads or writes a live session.
 struct ExamForecast: Sendable {
     struct Scenario: Sendable {

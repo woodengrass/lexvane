@@ -341,8 +341,7 @@ private struct ExamDetail: View {
                     }
                     if active && progress.available > 0 {
                         ForecastRow(session: session, exam: exam)
-                            .id(ForecastKey(exams: session.exams, step: session.step, minutes: session.dailyMinutes,
-                                            normal: session.normalMinutes, completed: session.todayCompleted))
+                            .id(ForecastKey(session: session))
                     }
                     NavigationLink {
                         breakdown(exam, progress, active: active)
@@ -407,14 +406,6 @@ private struct ExamDetail: View {
             itemLink("還需複習", direction.unchecked)
         }
     }
-}
-
-private struct ForecastKey: Hashable {
-    let exams: [StudyExam]
-    let step: Int
-    let minutes: Int
-    let normal: Int
-    let completed: Int
 }
 
 private struct ForecastRow: View {

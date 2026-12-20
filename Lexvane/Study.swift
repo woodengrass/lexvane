@@ -507,7 +507,7 @@ enum StudyEvent: Codable {
     private let followsSystemCalendar: Bool
     let now: () -> Date
     let planner: LearningPlanner
-    @ObservationIgnored private var generation = 0
+    private(set) var generation = 0
     var memory = MemoryModel()
     var durations = DurationModel()
     var exams: [StudyExam] = []

@@ -175,6 +175,27 @@ final class ExamTests: XCTestCase {
         return try StudySession(catalog: .preview, url: url, calendar: calendar, now: now)
     }
 
+    func testForecastRefreshesWhenEnrollmentOrPlanningChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try forecastSession(url: url, now: { self.date })
+        let word = session.catalog.words[0]
+        try session.saveExam(exam([.init(term: word.word, wordID: word.id)]))
+        try session.prepareToday()
+
+        let before = ForecastKey(session: session)
+        try session.add(Array(session.catalog.words.dropFirst()))
+        let added = ForecastKey(session: session)
+        XCTAssertNotEqual(added, before)
+
+        try session.setTodayMinutes(2)
+        let replanned = ForecastKey(session: session)
+        XCTAssertNotEqual(replanned, added)
+
+        try session.removeAdditions(session.catalog.words.dropFirst().map(\.id))
+        XCTAssertNotEqual(ForecastKey(session: session), replanned)
+    }
+
     private func completeNext(_ session: StudySession, familiar: Bool = true) throws -> Exercise {
         try session.prepareNext()
         try session.present(XCTUnwrap(session.current))
