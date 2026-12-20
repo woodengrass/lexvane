@@ -256,25 +256,23 @@ private struct ExamEditor: View {
         }
     }
 
-    private func senseMenu(_ row: ExamScope.Row) -> some View {
-        Menu {
-            Picker("義項", selection: Binding(get: { row.item.wordID }, set: { id in
+    private func sensePicker(_ row: ExamScope.Row) -> some View {
+        let selectedID = row.choices.first { $0.id == row.item.wordID }?.id
+        return Picker(row.item.term, selection: Binding(get: { selectedID }, set: { id in
+            switch row.source {
+            case .input(let key):
+                selections[key] = id
+            case .saved(let saved):
                 guard let id, let word = scope.entries[id] else { return }
-                switch row.source {
-                case .input(let key):
-                    selections[key] = id
-                case .saved(let saved):
-                    kept = kept.map { $0 == saved ? ExamItem(term: word.word, wordID: id) : $0 }
-                }
-            })) {
-                ImportSenseChoices(words: row.choices)
+                kept = kept.map { $0 == saved ? ExamItem(term: word.word, wordID: id) : $0 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+        })) {
+            if selectedID == nil {
+                Text("請選擇").tag(String?.none)
+            }
+            ImportSenseChoices(words: row.choices)
         }
-        .buttonStyle(.borderless)
+        .pickerStyle(.navigationLink)
         .accessibilityLabel("變更 \(row.item.term) 的義項")
     }
 
@@ -284,11 +282,11 @@ private struct ExamEditor: View {
         let shared = known.filter(enrolled.contains).count
         return Section {
             ForEach(rows) { row in
-                HStack {
-                    itemRow(row.item)
+                Group {
                     if row.choices.count > 1 {
-                        Spacer(minLength: 0)
-                        senseMenu(row)
+                        sensePicker(row)
+                    } else {
+                        itemRow(row.item)
                     }
                 }
                 .swipeActions {
