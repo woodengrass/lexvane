@@ -9,6 +9,7 @@ private struct Policy: Decodable {
 private struct Totals: Encodable {
     var choices = 0
     var cards = [String: Int]()
+    var latinLabels = 0
 }
 
 private struct Result: Encodable {
@@ -83,6 +84,15 @@ private func check(_ path: String) throws {
                               paused: paused, mode: .choice, direction: direction, cache: cache)
             }
             let question = make(paused: paused)
+            let chineseLabels = switch question.direction {
+            case .chineseToEnglish: [question.prompt]
+            case .englishToChinese:
+                question.mode == .card ? [question.label(for: word)] : question.options.map(question.label(for:))
+            }
+            if let label = chineseLabels.first(where: ChineseGloss.hasEnglishAnnotation) {
+                throw GlossFailure(id: word.id, direction: direction, label: label)
+            }
+            totals[direction.rawValue, default: Totals()].latinLabels += chineseLabels.filter(ChineseGloss.containsLatin).count
             let ids = question.options.map(\.id)
             var reason: String?
             if question.mode == .card {
@@ -118,6 +128,15 @@ private struct LookupFailure: Error, CustomStringConvertible {
     let id: String
     let forms: [String]
     var description: String { "\(id) 查不到詞形：\(forms.joined(separator: "、"))" }
+}
+
+private struct GlossFailure: Error, CustomStringConvertible {
+    let id: String
+    let direction: Exercise.Direction
+    let label: String
+    var description: String {
+        "\(id) \(direction.rawValue)：中文題面須去除英文註解：\(label)（content/meanings-without-english-notes.adr.md）"
+    }
 }
 
 guard CommandLine.arguments.count == 2 else {

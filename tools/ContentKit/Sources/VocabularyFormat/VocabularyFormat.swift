@@ -1,6 +1,20 @@
 import CryptoKit
 import Foundation
 
+public enum ChineseGloss {
+    // T is part of the Taiwanese name. In contrast, S 號 already has the equivalent 小號.
+    private static let intrinsicLatin: Set<String> = ["T 恤"]
+    private static let latin = try! NSRegularExpression(pattern: #"\p{Latin}"#)
+
+    public static func containsLatin(_ text: String) -> Bool {
+        latin.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    public static func hasEnglishAnnotation(_ text: String) -> Bool {
+        !intrinsicLatin.contains(text) && containsLatin(text)
+    }
+}
+
 /// The bundled resource is a canonical JSON document. The digest detects damage;
 /// ContentKit verifies the document against the local rights and review records.
 public struct VocabularyPack: Sendable {

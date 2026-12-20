@@ -1,5 +1,6 @@
 import ContentModel
 import Foundation
+import VocabularyFormat
 
 extension VocabularyBatch {
     struct Importer {
@@ -86,6 +87,9 @@ extension VocabularyBatch {
             for (j, definition) in article.senses.enumerated() {
                 let decision = decisions[j]
                 let label = "\(word)#\(j + 1)"
+                guard !ChineseGloss.hasEnglishAnnotation(definition.meaning) else {
+                    throw ContractFailure("latin_in_meaning:\(label):content/meanings-without-english-notes.adr.md")
+                }
                 let checks = ["zh-Hant", "priority", "usage", "exclusions", "sources"]
                 guard decision.verdict == .passed, Set(decision.checks.keys) == Set(checks),
                       decision.checks.values.allSatisfy(ContractRules.present) else {
