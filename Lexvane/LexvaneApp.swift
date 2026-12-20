@@ -31,7 +31,11 @@ private struct StudyRoot: View {
     let catalog: Catalog
     let sources: [VocabularyPack.Source]
     let wordlist: VocabularyPack.Wordlist?
-    private enum Page: Hashable { case dictionary, study, exams }
+    private enum Page: String { case dictionary, study, exams }
+    private static let returnToStudyInterval: TimeInterval = 10 * 60
+    @AppStorage("study.inactiveSince") private var inactiveSince: Double = 0
+    @AppStorage("study.lastPage") private var lastPage: Page?
+    @AppStorage("study.lastPageWasQuiz") private var lastPageWasQuiz = false
     @State private var page = Page.dictionary
     @State private var practicePath: [PracticeMode] = []
     @State private var session: StudySession?
@@ -40,7 +44,9 @@ private struct StudyRoot: View {
     @State private var loadError: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var failed = false
-    @State private var sessionID = UUID()
+    @State private var navigationID = UUID()
+    @State private var restoredNavigation = false
+    @State private var resumeOnFirstLaunch = false
     @State private var interacting = false
     @State private var pendingLookups: [(StudyWord, Date)] = []
 
@@ -53,11 +59,20 @@ private struct StudyRoot: View {
                     failed = false
                     loadError = nil
                     pendingLookups.removeAll()
-                    sessionID = UUID()
+                    navigationID = UUID()
                     session = replacement
                 }
             }
         }
+        .onChange(of: scenePhase) { old, new in
+            if old == .active {
+                recordDeparture()
+            } else if new == .active, let session {
+                resume(session)
+            }
+        }
+        .onChange(of: page) { rememberLocation() }
+        .onChange(of: practicePath) { rememberLocation() }
     }
 
     @ViewBuilder private var content: some View {
@@ -95,11 +110,8 @@ private struct StudyRoot: View {
                     else { ProgressView() }
                 }
             }
-            .id(sessionID)
+            .id(navigationID)
             .task { if session == nil { await load() } }
-            .onChange(of: scenePhase) {
-                if scenePhase == .active { session?.refreshTimeZone() }
-            }
             .onChange(of: page) {
                 interacting = true
                 guard page == .study, let session else { return }
@@ -109,15 +121,74 @@ private struct StudyRoot: View {
         }
     }
 
+    private func recordDeparture() {
+        var timestamp = Date.now.timeIntervalSinceReferenceDate
+        #if DEBUG && targetEnvironment(simulator)
+        if let simulated = ProcessInfo.processInfo.environment["LEXVANE_QA_AWAY_SECONDS"],
+           let seconds = TimeInterval(simulated) {
+            timestamp -= seconds
+        }
+        #endif
+        inactiveSince = timestamp
+        rememberLocation()
+    }
+
+    private func rememberLocation() {
+        guard restoredNavigation else { return }
+        lastPage = page
+        lastPageWasQuiz = page == .study && !practicePath.isEmpty
+    }
+
+    private func resume(_ session: StudySession) {
+        let longAbsence = inactiveSince != 0 &&
+            Date.now.timeIntervalSinceReferenceDate - inactiveSince >= Self.returnToStudyInterval
+        inactiveSince = 0
+        session.refreshTimeZone()
+        defer {
+            restoredNavigation = true
+            rememberLocation()
+        }
+        if longAbsence {
+            do { try session.prepareNext() } catch {
+                failed = true
+                return
+            }
+            settings = false
+            // A long absence starts fresh navigation, including any presented sheets.
+            navigationID = UUID()
+            if session.todayFinished {
+                page = .dictionary
+                practicePath = []
+            } else {
+                page = .study
+                practicePath = session.current == nil ? [] : [restoredMode(in: session)]
+            }
+        } else if !restoredNavigation && !interacting {
+            if let lastPage {
+                page = lastPage
+                if lastPage == .study && lastPageWasQuiz { practicePath = [restoredMode(in: session)] }
+            } else if resumeOnFirstLaunch {
+                page = .study
+                practicePath = [.today]
+            }
+        }
+    }
+
+    private func restoredMode(in session: StudySession) -> PracticeMode {
+        guard let shown = session.presentation, shown.extra == true else { return .today }
+        let day = shown.day.map(session.plan.localStart) ?? session.plan.day(containing: shown.date)
+        return .extra(day)
+    }
+
     @concurrent
-    nonisolated private static func restore(_ store: StudyStore) async throws -> sending (StudySession, Bool) {
+    nonisolated private static func restore(_ store: StudyStore, firstLaunch: Bool) async throws -> sending (StudySession, Bool) {
         let loaded = try store.open(history: .recent)
         let wasExtra = loaded.presentation?.extra == true
-        if loaded.feedback?.correct == true, let shown = loaded.presentation {
+        if firstLaunch, loaded.feedback?.correct == true, let shown = loaded.presentation {
             try loaded.next(shown.id)
         }
         try loaded.prepareNext()
-        let resume = !wasExtra && !loaded.enrolledWords.isEmpty && loaded.current != nil &&
+        let resume = firstLaunch && !wasExtra && !loaded.enrolledWords.isEmpty && loaded.current != nil &&
             (loaded.presentation != nil || !loaded.todayFinished)
         return (loaded, resume)
     }
@@ -126,16 +197,14 @@ private struct StudyRoot: View {
         do {
             let store = StudyStore(folder: .applicationSupportDirectory, catalog: catalog, policy: try .bundled())
             self.store = store
-            let (loaded, resume) = try await Self.restore(store)
+            let (loaded, resumeOnFirstLaunch) = try await Self.restore(store, firstLaunch: lastPage == nil)
             while let (word, date) = pendingLookups.first {
                 try loaded.open(word, at: date)
                 pendingLookups.removeFirst()
             }
-            if resume && !interacting {
-                page = .study
-                practicePath = [.today]
-            }
+            self.resumeOnFirstLaunch = resumeOnFirstLaunch
             session = loaded
+            if scenePhase == .active { resume(loaded) }
         } catch SQLiteFile.Failure.unsupportedSchema {
             loadError = "這個版本無法讀取裝置上的資料。請先更新 App，再試一次。"
         } catch {
