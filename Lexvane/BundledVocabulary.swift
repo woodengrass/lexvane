@@ -27,7 +27,7 @@ struct BundledVocabulary {
                                   firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
             return DictionarySense(study, entryID: word.entryID,
                                    additionalExamples: word.examples.map(pair),
-                                   collocations: word.collocations.map(pair))
+                                   collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair))
         }
         catalog = try Catalog(senses: senses, version: index.version, corrections: Self.corrections(index.corrections))
     }

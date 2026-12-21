@@ -12,7 +12,11 @@ build_index() {
     if [ ! -x "$indexer" ] || [ "$SCRIPT_INPUT_FILE_2" -nt "$indexer" ] || [ "$SCRIPT_INPUT_FILE_3" -nt "$indexer" ]; then
         xcrun --sdk macosx swiftc "$SCRIPT_INPUT_FILE_2" "$SCRIPT_INPUT_FILE_3" -o "$indexer"
     fi
-    fingerprint=$("$indexer" "$destination" "$SCRIPT_OUTPUT_FILE_3")
+    if ! fingerprint=$("$indexer" "$destination" "$SCRIPT_OUTPUT_FILE_3"); then
+        # A damaged local pack must still reach the Debug app's error screen.
+        [ "$CONFIGURATION" = Debug ] || exit 1
+        return
+    fi
     plutil -insert LexvaneIndexSHA256 -string "$fingerprint" "$info"
 }
 
