@@ -2,9 +2,9 @@
 
 **版本：** 1.0
 
-**生效日：** {{effectiveDate}}
+**生效日：** 本版首次於 TestFlight 提供時生效。
 
-**蒐集者：** {{collectorName}}
+**蒐集者：** Lexvane 開發者
 
 ## 在 iPhone 上使用 Lexvane
 
@@ -26,9 +26,9 @@
 
 每筆回報有一個隨機編號，用來確認收件和避免重複收件，不用來辨識使用者。Cloudflare 用來源 IP 位址限制提交頻率、防止濫用；回報資料表不另存 IP 位址。收件滿 **90 天**的回報由每日排程刪除。這一期限適用於回報資料表；Cloudflare 可能依其政策另行處理連線或安全紀錄。
 
-<h2 id="contact">聯絡與資料權利</h2>
+## 聯絡與資料權利
 
-**隱私與支援信箱：** [{{contactEmail}}](mailto:{{contactEmail}})
+**隱私與支援信箱：** [service@lexvane.app](mailto:service@lexvane.app)
 
 若 App 使用上遇到問題，或有意見與功能建議，也可以寄信到這個信箱。
 

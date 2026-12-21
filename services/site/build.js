@@ -5,11 +5,6 @@ import { marked } from "marked";
 
 const site = new URL("./", import.meta.url);
 const origin = "https://lexvane.app";
-const previewDetails = {
-  collectorName: "Lexvane（預覽用）",
-  contactEmail: "support@example.com",
-  effectiveDate: "2026-12-21",
-};
 
 function read(path) {
   return readFileSync(new URL(path, site), "utf8");
@@ -20,9 +15,9 @@ function escapeHTML(text) {
     .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-function releaseDetails(preview) {
+function releaseDetails() {
   const release = JSON.parse(read("release.json"));
-  for (const key of Object.keys(previewDetails)) {
+  for (const key of ["collectorName", "contactEmail", "effectiveDate"]) {
     release[key] = typeof release[key] === "string" ? release[key].trim() : "";
   }
   const { collectorName, contactEmail, effectiveDate } = release;
@@ -30,20 +25,32 @@ function releaseDetails(preview) {
   const email = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
   const reservedDomain = /@(?:example\.(?:com|net|org)|[^@]+\.(?:invalid|test|example|localhost))$/i;
   const invalid = [];
-  if (!collectorName || collectorName.includes("【")) invalid.push("collectorName");
+  if (!collectorName || collectorName === "Lexvane 開發者" || collectorName.includes("【")) invalid.push("collectorName");
   if (!email.test(contactEmail) || reservedDomain.test(contactEmail)) invalid.push("contactEmail");
   if (Number.isNaN(+date) || date.toISOString().slice(0, 10) !== effectiveDate) invalid.push("effectiveDate");
-  if (invalid.length && !preview) {
+  if (invalid.length) {
     throw new Error(`請先填寫 services/site/release.json：${invalid.join("、")}`);
   }
-  for (const key of invalid) release[key] = previewDetails[key];
   return release;
 }
 
-function renderPolicy(release) {
-  const source = read("../../docs/privacy.md")
-    .replaceAll("{{contactEmail}}", () => release.contactEmail);
-  return marked.parse(source).replaceAll(/\{\{(\w+)\}\}/g, (_, key) => escapeHTML(release[key]));
+function renderPolicy(preview) {
+  let html = marked.parse(read("../../docs/privacy.md"))
+    .replace("<h2>聯絡與資料權利</h2>", '<h2 id="contact">聯絡與資料權利</h2>');
+  if (preview) return html;
+
+  const release = releaseDetails();
+  const fields = [
+    ["生效日", escapeHTML(release.effectiveDate)],
+    ["蒐集者", escapeHTML(release.collectorName)],
+    ["隱私與支援信箱", `<a href="mailto:${encodeURIComponent(release.contactEmail).replace("%40", "@")}">${escapeHTML(release.contactEmail)}</a>`],
+  ];
+  for (const [label, value] of fields) {
+    const field = new RegExp(`(<p><strong>${label}：</strong>) [^\\n]+(?=</p>)`);
+    if (!field.test(html)) throw new Error(`docs/privacy.md：找不到「${label}」欄位`);
+    html = html.replace(field, (_, prefix) => `${prefix} ${value}`);
+  }
+  return html;
 }
 
 function page({ path, title, body, preview }) {
@@ -68,7 +75,7 @@ function page({ path, title, body, preview }) {
     </div>
   </header>
   <main class="shell" id="main" tabindex="-1">
-    ${preview ? '<p class="preview-note">本機預覽 · 可能顯示示範資料</p>' : ""}
+    ${preview ? '<p class="preview-note">本機預覽</p>' : ""}
     ${body}
   </main>
 </body>
@@ -76,7 +83,7 @@ function page({ path, title, body, preview }) {
 }
 
 export function buildSite({ preview = false, directory } = {}) {
-  const policy = renderPolicy(releaseDetails(preview));
+  const policy = renderPolicy(preview);
   const files = new Map([
     ["/", page({
       path: "/", title: "Lexvane", preview,
