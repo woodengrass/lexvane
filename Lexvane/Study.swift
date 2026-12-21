@@ -122,8 +122,13 @@ struct DictionarySense: Identifiable {
     init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil) {
         self.study = study
         self.entryID = entryID ?? Catalog.key(study.word)
-        let primary = Pair(english: study.example, translation: study.translation)
-        examples = (study.example.isEmpty ? [] : [primary]) + additionalExamples
+        if study.example.isEmpty {
+            examples = additionalExamples
+        } else {
+            var examples = [Pair(english: study.example, translation: study.translation)]
+            examples.append(contentsOf: additionalExamples)
+            self.examples = examples
+        }
         if let collocations {
             self.collocations = collocations
         } else if case let .phrase(text, translation) = study.firstUsage {
@@ -146,6 +151,10 @@ struct DictionaryEntry: Identifiable {
     init(id: String, senses: [DictionarySense]) {
         self.id = id
         self.senses = senses
+        if let first = senses.first, senses.dropFirst().allSatisfy({ $0.study.partOfSpeech == first.study.partOfSpeech }) {
+            parts = [Part(id: first.study.partOfSpeech, senses: senses)]
+            return
+        }
         var seen = Set<String>()
         parts = senses.compactMap { sense in
             let label = sense.study.partOfSpeech
@@ -156,16 +165,59 @@ struct DictionaryEntry: Identifiable {
 }
 
 struct Catalog {
+    // The ASCII index packs one byte per character.
+    private static let prefixLength = 5
+    private enum Prefix: Hashable {
+        case ascii(UInt64)
+        case text(String)
+
+        init(_ prefix: some StringProtocol) {
+            var code: UInt64 = 0
+            for byte in prefix.utf8 {
+                guard byte < 128, byte != 13 else {
+                    self = .text(String(prefix))
+                    return
+                }
+                code = Self.appending(byte, to: code)
+            }
+            self = .ascii(code)
+        }
+
+        static func appending(_ byte: UInt8, to code: UInt64) -> UInt64 {
+            (code << 8) | (UInt64(byte) + 1)
+        }
+    }
+
+    private struct SpellingPositions {
+        let first: Int
+        var others: [Int] = []
+
+        mutating func append(_ position: Int) -> Bool {
+            if (others.last ?? first) != position { others.append(position) }
+            return first == position
+        }
+    }
+
+    private struct AliasMatches {
+        private var lastPosition: Int?
+        var words: [StudyWord] = []
+
+        mutating func append(_ word: StudyWord, at position: Int) {
+            guard lastPosition != position else { return }
+            words.append(word)
+            lastPosition = position
+        }
+    }
+
     let optionCache = Exercise.OptionCache()
-    private let prefixes: [String: [Int]]
-    private let spellings: [String: [Int]]
+    private let prefixes: [Prefix: [Int]]
+    private let spellings: [String: SpellingPositions]
     private let spellingAlphabet: [UInt8]
     private let spellingFallback: Set<Int>
     let words: [StudyWord]
     let version: String
     let corrections: [CatalogCorrection]
-    private let headwords: [String: [StudyWord]]
-    private let aliases: [String: [StudyWord]]
+    private let overlappingAliases: [String: [StudyWord]]
     let candidates: [String: [StudyWord]]
     let dictionary: [String: DictionaryEntry]
 
@@ -179,7 +231,7 @@ struct Catalog {
     }
 
     init(senses: [DictionarySense], version: String, corrections: [CatalogCorrection] = []) {
-        var bySense = [String: DictionaryEntry]()
+        var bySense = [String: DictionaryEntry](minimumCapacity: senses.count)
         for (id, group) in Dictionary(grouping: senses, by: \.entryID) {
             let entry = DictionaryEntry(id: id, senses: group)
             for sense in group { bySense[sense.id] = entry }
@@ -188,34 +240,65 @@ struct Catalog {
         words = senses.map(\.study)
         self.version = version
         self.corrections = corrections
-        headwords = Dictionary(grouping: words) { Self.key($0.word) }
-        var forms = [String: [StudyWord]]()
-        var prefixIndex = [String: [Int]]()
-        var spellingIndex = [String: [Int]]()
-        var alphabet = Set<UInt8>()
+        var exact = [String: [StudyWord]](minimumCapacity: words.count / 2)
+        var forms = [String: AliasMatches](minimumCapacity: words.count / 2)
+        var prefixIndex = [Prefix: [Int]]()
+        var spellingIndex = [String: SpellingPositions](minimumCapacity: words.count)
+        var alphabet = [Bool](repeating: false, count: 128)
         var fallback = Set<Int>()
-        for (position, word) in words.enumerated() {
-            for alias in Set(word.aliases.map(Self.key)) where !alias.isEmpty {
-                forms[alias, default: []].append(word)
-            }
-            for form in [word.word] + word.aliases {
-                let lower = form.lowercased()
-                var prefix = ""
-                for character in lower.prefix(10) {
-                    prefix.append(character)
-                    if prefixIndex[prefix]?.last != position { prefixIndex[prefix, default: []].append(position) }
+        func append(_ position: Int, to positions: inout [Int]) {
+            if positions.last != position { positions.append(position) }
+        }
+        func index(_ text: String, at position: Int) -> String {
+            let plain = text.utf8.allSatisfy { (32...126).contains($0) && !(65...90).contains($0) }
+            let lower = plain ? text : text.lowercased()
+            let bytes = lower.utf8
+            let first = spellingIndex[lower, default: SpellingPositions(first: position)].append(position)
+            if plain || bytes.allSatisfy({ $0 < 128 && $0 != 13 }) {
+                var code: UInt64 = 0
+                for byte in bytes.prefix(Self.prefixLength) {
+                    code = Prefix.appending(byte, to: code)
+                    append(position, to: &prefixIndex[.ascii(code), default: []])
                 }
-                if lower.utf8.allSatisfy({ $0 < 128 && $0 != 13 }) { alphabet.formUnion(lower.utf8) }
-                else { fallback.insert(position) }
-                spellingIndex[lower, default: []].append(position)
+                if first {
+                    for byte in bytes { alphabet[Int(byte)] = true }
+                }
+            } else {
+                var prefix = ""
+                for character in lower.prefix(Self.prefixLength) {
+                    prefix.append(character)
+                    let key = Prefix(prefix.precomposedStringWithCanonicalMapping)
+                    append(position, to: &prefixIndex[key, default: []])
+                }
+                fallback.insert(position)
+            }
+            if plain, bytes.first != 32, bytes.last != 32 { return lower }
+            return Self.key(text)
+        }
+        for (position, word) in words.enumerated() {
+            let headword = index(word.word, at: position)
+            exact[headword, default: []].append(word)
+            for alias in word.aliases {
+                let key = index(alias, at: position)
+                if !key.isEmpty {
+                    forms[key, default: AliasMatches()].append(word, at: position)
+                }
             }
         }
         prefixes = prefixIndex
         spellings = spellingIndex
-        spellingAlphabet = Array(alphabet)
+        spellingAlphabet = alphabet.indices.compactMap { alphabet[$0] ? UInt8($0) : nil }
         spellingFallback = fallback
-        aliases = forms
-        candidates = headwords.merging(forms) { exact, _ in exact }
+        var overlaps = [String: [StudyWord]]()
+        for (key, group) in forms {
+            if exact[key] != nil {
+                overlaps[key] = group.words
+            } else {
+                exact[key] = group.words
+            }
+        }
+        overlappingAliases = overlaps
+        candidates = exact
     }
 
     // Keep the first matching sense for navigation, including inflected and recent lookups.
@@ -234,15 +317,25 @@ struct Catalog {
     func search(_ text: String) -> [StudyWord] {
         let key = Self.key(text)
         if key.isEmpty { return words }
-        var result = headwords[key] ?? []
-        var seen = Set(result.map(\.id))
-        for word in aliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
-        let prefix = String(key.prefix(10))
-        let positions = prefixes[prefix] ?? []
+        let exact = candidates[key] ?? []
+        var result: [StudyWord] = []
+        var seen = Set<String>()
+        if let first = exact.first, Self.key(first.word) == key {
+            result = exact
+            seen = Set(exact.map(\.id))
+            for word in overlappingAliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
+        } else {
+            for word in exact where seen.insert(word.id).inserted { result.append(word) }
+        }
+        let prefix = key.prefix(Self.prefixLength)
+        let positions = prefixes[Prefix(prefix)] ?? []
+        let shortQuery = prefix.endIndex == key.endIndex
+        if shortQuery && seen.isEmpty { return positions.map { words[$0] } }
+        if shortQuery { result.reserveCapacity(result.count + positions.count) }
         for position in positions {
             let word = words[position]
             guard !seen.contains(word.id) else { continue }
-            if key == prefix || word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
+            if shortQuery || word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
                 result.append(word)
             }
         }
@@ -265,30 +358,33 @@ struct Catalog {
         if key.utf8.count <= 32, key.utf8.allSatisfy({ $0 < 128 && $0 != 13 }) {
             let bytes = Array(key.utf8)
             var positions = Set(spellingFallback)
-            positions.formUnion(spellings[key] ?? [])
-            func include(_ value: [UInt8]) {
-                if let hits = spellings[String(decoding: value, as: UTF8.self)] { positions.formUnion(hits) }
+            func include(_ spelling: String) {
+                if let hits = spellings[spelling] {
+                    positions.insert(hits.first)
+                    positions.formUnion(hits.others)
+                }
             }
+            include(key)
             for i in 0...bytes.count {
                 var longer = bytes
                 longer.insert(0, at: i)
                 for byte in spellingAlphabet {
                     longer[i] = byte
-                    include(longer)
+                    include(String(decoding: longer, as: UTF8.self))
                 }
                 guard i < bytes.count else { break }
                 var changed = bytes
                 changed.remove(at: i)
-                include(changed)
+                include(String(decoding: changed, as: UTF8.self))
                 changed = bytes
                 if i + 1 < bytes.count {
                     changed.swapAt(i, i + 1)
-                    include(changed)
+                    include(String(decoding: changed, as: UTF8.self))
                     changed.swapAt(i, i + 1)
                 }
                 for byte in spellingAlphabet {
                     changed[i] = byte
-                    include(changed)
+                    include(String(decoding: changed, as: UTF8.self))
                 }
             }
             return dictionaryMatches(positions.sorted().lazy.map { words[$0] }.filter {
@@ -828,24 +924,29 @@ enum StudyEvent: Codable {
     // The session is already restored. Only the optional acceleration of the next launch can fail here.
     private func saveCheckpoint(_ state: Checkpoint, through event: Int64) {
         do {
-            let data = try JSONEncoder().encode(state)
-            let digest = checkpointDigest(event: event, state: data)
+            let (core, memory, durations) = try Self.checkpointWork(
+                { try JSONEncoder().encode(state.core) },
+                { try JSONEncoder().encode(state.memory) },
+                { try JSONEncoder().encode(state.durations) }
+            )
+            // One write and one digest keep the independently encoded rows tied to the same event.
+            let digest = Self.checkpointDigest(event: event, segments: [core, memory, durations])
             try file.withDatabase { db in
                 try withStatement(db, sql: """
                     INSERT OR REPLACE INTO study_checkpoint (id, event, state, digest)
-                    SELECT 1, ?2, ?1, ?3 WHERE (SELECT max(id) FROM events) = ?2
+                    SELECT 1, ?1, ?2, ?5 WHERE (SELECT max(id) FROM events) = ?1
+                    UNION ALL SELECT 2, ?1, ?3, NULL WHERE (SELECT max(id) FROM events) = ?1
+                    UNION ALL SELECT 3, ?1, ?4, NULL WHERE (SELECT max(id) FROM events) = ?1
                     """) { statement in
-                    try check(sqlite3_bind_int64(statement, 2, event), expected: SQLITE_OK, database: db)
-                    try data.withUnsafeBytes { bytes in
-                        defer { sqlite3_clear_bindings(statement) }
-                        try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
-                                  expected: SQLITE_OK, database: db)
-                        try digest.withUnsafeBytes { hash in
-                            try check(sqlite3_bind_blob(statement, 3, hash.baseAddress, Int32(hash.count), nil),
+                    try check(sqlite3_bind_int64(statement, 1, event), expected: SQLITE_OK, database: db)
+                    for (index, segment) in [core, memory, durations, Data(digest)].enumerated() {
+                        try segment.withUnsafeBytes { bytes in
+                            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                            try check(sqlite3_bind_blob64(statement, Int32(index + 2), bytes.baseAddress, UInt64(bytes.count), transient),
                                       expected: SQLITE_OK, database: db)
-                            try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
                         }
                     }
+                    try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
                 }
             }
         } catch {
@@ -889,11 +990,30 @@ enum StudyEvent: Codable {
         let sequences: [String: Int]
     }
 
-    private struct Checkpoint: Codable {
+    private struct Checkpoint {
+        let core: CheckpointState
+        let memory: MemoryModel
+        let durations: DurationModel
+    }
+
+    private struct LegacyCheckpoint: Decodable {
+        private enum CodingKeys: String, CodingKey { case memory, durations }
+        let checkpoint: Checkpoint
+
+        init(from decoder: Decoder) throws {
+            let core = try CheckpointState(from: decoder)
+            let models = try decoder.container(keyedBy: CodingKeys.self)
+            checkpoint = Checkpoint(core: core, memory: try models.decode(MemoryModel.self, forKey: .memory),
+                                    durations: try models.decode(DurationModel.self, forKey: .durations))
+        }
+    }
+
+    private struct CheckpointState: Codable, Sendable {
         let revision: Int
         let zone: String
         let catalogVersion: String
-        let catalogIDs: [String]
+        let catalogFingerprint: Data?
+        let catalogIDs: [String]?
         let retryGap: Int
         let enrollment: [String]
         let queue: [String]
@@ -917,8 +1037,6 @@ enum StudyEvent: Codable {
         let feedback: Bool
         let selection: String?
         let paused: Set<Exercise.QuestionID>
-        let memory: MemoryModel
-        let durations: DurationModel
         let exams: [StudyExam]
         let insights: StudyInsights
         let plannedDay: Date?
@@ -951,10 +1069,50 @@ enum StudyEvent: Codable {
 
     private var restoredCheckpoint = false
 
-    private func checkpointDigest(event: Int64, state: Data) -> SHA256.Digest {
+    // Match Swift String equality and frame each ID so different orders and boundaries hash differently.
+    @ObservationIgnored private lazy var checkpointCatalogFingerprint: Data = {
+        var data = Data()
+        for word in catalog.words {
+            let id = word.id
+            let normalized = id.utf8.allSatisfy { $0 < 128 } ? id : id.precomposedStringWithCanonicalMapping
+            withUnsafeBytes(of: UInt64(normalized.utf8.count).bigEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: normalized.utf8)
+        }
+        return Data(SHA256.hash(data: data))
+    }()
+
+    private static func checkpointWork<A: Sendable, B: Sendable, C: Sendable>(
+        _ first: @Sendable () throws -> A, _ second: @Sendable () throws -> B, _ third: @Sendable () throws -> C
+    ) throws -> (A, B, C) {
+        let a = Mutex<Result<A, Error>?>(nil)
+        let b = Mutex<Result<B, Error>?>(nil)
+        let c = Mutex<Result<C, Error>?>(nil)
+        DispatchQueue.concurrentPerform(iterations: 3) { index in
+            switch index {
+            case 0:
+                let result = Result(catching: first)
+                a.withLock { $0 = result }
+            case 1:
+                let result = Result(catching: second)
+                b.withLock { $0 = result }
+            default:
+                let result = Result(catching: third)
+                c.withLock { $0 = result }
+            }
+        }
+        return try (a.withLock { try $0!.get() }, b.withLock { try $0!.get() }, c.withLock { try $0!.get() })
+    }
+
+    private static func checkpointDigest(event: Int64, segments: [Data]) -> SHA256.Digest {
         var hash = SHA256()
         withUnsafeBytes(of: event.bigEndian) { hash.update(bufferPointer: $0) }
-        hash.update(data: state)
+        for segment in segments {
+            // Revision 4 hashed a single unframed JSON blob.
+            if segments.count != 1 {
+                withUnsafeBytes(of: UInt64(segment.count).bigEndian) { hash.update(bufferPointer: $0) }
+            }
+            hash.update(data: segment)
+        }
         return hash.finalize()
     }
 
@@ -967,8 +1125,8 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
-        return Checkpoint(revision: 4, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
-                   catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
+        let state = CheckpointState(revision: 5, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+                   catalogFingerprint: checkpointCatalogFingerprint, catalogIDs: nil, retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
@@ -978,7 +1136,7 @@ enum StudyEvent: Codable {
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
                    answers: Array(answers.suffix(2)), feedback: feedback != nil, selection: selection, paused: paused,
-                   memory: memory, durations: durations, exams: exams, insights: insights,
+                   exams: exams, insights: insights,
                    plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
                    reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
                    completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, extraRound: extraRound,
@@ -988,21 +1146,44 @@ enum StudyEvent: Codable {
                    slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: presentation,
                    lastSnapshot: lastSnapshot, reveal: revealInfo, firstPresentation: firstPresentation,
                    familiarSince: familiarSince, mistakes: mistakes)
+        return Checkpoint(core: state, memory: memory, durations: durations)
     }
 
     private func restoreCheckpoint(_ db: OpaquePointer, calendar: Calendar) throws -> Int64 {
-        try withStatement(db, sql: "SELECT event, state, digest FROM study_checkpoint WHERE id = 1") { statement in
+        try withStatement(db, sql: """
+            SELECT c.event, c.state, m.state, d.state, c.digest FROM study_checkpoint c
+            LEFT JOIN study_checkpoint m ON m.id = 2 AND m.event = c.event
+            LEFT JOIN study_checkpoint d ON d.id = 3 AND d.event = c.event
+            WHERE c.id = 1
+            """) { statement in
             let code = sqlite3_step(statement)
             if code == SQLITE_DONE { return 0 }
             try check(code, expected: SQLITE_ROW, database: db)
             let event = sqlite3_column_int64(statement, 0)
-            guard let bytes = sqlite3_column_blob(statement, 1),
-                  let digest = sqlite3_column_blob(statement, 2) else { return 0 }
-            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
-            guard checkpointDigest(event: event, state: data) == Data(bytes: digest, count: Int(sqlite3_column_bytes(statement, 2))),
-                  let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
-                  saved.revision == 4, saved.zone == calendar.timeZone.identifier,
-                  saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
+            func data(_ index: Int32) -> Data? {
+                sqlite3_column_blob(statement, index).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, index))) }
+            }
+            guard let core = data(1), let digest = data(4) else { return 0 }
+            let checkpoint: Checkpoint
+            if let memoryData = data(2), let durationData = data(3),
+               Self.checkpointDigest(event: event, segments: [core, memoryData, durationData]) == digest,
+               let (saved, memory, durations) = try? Self.checkpointWork(
+                { try JSONDecoder().decode(CheckpointState.self, from: core) },
+                { try JSONDecoder().decode(MemoryModel.self, from: memoryData) },
+                { try JSONDecoder().decode(DurationModel.self, from: durationData) }
+               ),
+               saved.revision == 5, saved.catalogFingerprint == checkpointCatalogFingerprint {
+                checkpoint = Checkpoint(core: saved, memory: memory, durations: durations)
+            } else if Self.checkpointDigest(event: event, segments: [core]) == digest,
+                      let legacy = try? JSONDecoder().decode(LegacyCheckpoint.self, from: core),
+                      legacy.checkpoint.core.revision == 4,
+                      legacy.checkpoint.core.catalogIDs == catalog.words.map(\.id) {
+                checkpoint = legacy.checkpoint
+            } else {
+                return 0
+            }
+            let saved = checkpoint.core
+            guard saved.zone == calendar.timeZone.identifier, saved.catalogVersion == catalog.version,
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
             enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
@@ -1031,8 +1212,8 @@ enum StudyEvent: Codable {
             feedback = saved.feedback ? answers.last : nil
             selection = saved.selection
             paused = saved.paused
-            memory = saved.memory
-            durations = saved.durations
+            memory = checkpoint.memory
+            durations = checkpoint.durations
             exams = saved.exams
             insights = saved.insights
             plannedDay = saved.plannedDay
