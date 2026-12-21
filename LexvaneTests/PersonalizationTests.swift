@@ -546,4 +546,38 @@ final class ChoiceDelayExperimentTests: XCTestCase {
         XCTAssertEqual(result(seconds: faster) { $0.delay != 2 || $0.block < 24 }, 3)
         XCTAssertEqual(result(seconds: faster) { $0.block < 8 }, 3)
     }
+
+    func testEqualFollowUpRatesCannotRuleOutOppositeOutcomesAmongMissingProbes() {
+        var experiment = warmUp()
+        for n in [0, 16] {
+            let trials = enroll(&experiment, on: n) { Double($0 + 3) }
+            // Per batch: 32/32 out of 48 vs 216/256 out of 384. If all missing
+            // short probes fail and all missing controls pass, the lead reverses.
+            probe(&experiment, trials.filter { $0.block < 32 }, at: day(n + 1), correct: {
+                $0.delay == 2 || ($0.delay == 3 && $0.block < 27)
+            })
+            probe(&experiment, trials.filter { $0.block >= 32 }, at: day(n + 15))
+        }
+        XCTAssertEqual(experiment.preferred(at: day(31)), 3)
+    }
+
+    func testStrongEvidenceSurvivesOneMissingProbePer480AtBothStudyVolumes() {
+        for daily in [12, 80] {
+            var experiment = warmUp()
+            var yesterday: [Trial] = []
+            for n in 0..<100 {
+                probe(&experiment, yesterday, at: day(n), correct: {
+                    $0.delay == 2 || ($0.delay == 3 && !$0.block.isMultiple(of: 4))
+                })
+                yesterday.removeAll()
+                for i in (daily * n)..<(daily * (n + 1)) {
+                    let delay = experiment.assigned(at: day(n), id: presentation(i))
+                    experiment.observe(id: String(i), direction: direction, at: day(n), assigned: delay,
+                                       correct: true, choices: 4, seconds: Double(delay + 3), early: false, eligible: true)
+                    if !(i + 1).isMultiple(of: 480) { yesterday.append((String(i), delay, i / 10)) }
+                }
+            }
+            XCTAssertEqual(experiment.preferred(at: day(100)), 2, "\(daily) delayed choices per day")
+        }
+    }
 }
