@@ -34,7 +34,6 @@ final class PlanningCosts {
 struct LearningPlanner: Sendable {
     var fixedTarget = false
     var candidateTarget = false
-    private let options = Exercise.OptionCache()
 
     struct Decision {
         let id: String
@@ -103,7 +102,7 @@ struct LearningPlanner: Sendable {
             }
         }
         return Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
-                             paused: paused, mode: mode, direction: direction, cache: options)
+                             paused: paused, mode: mode, direction: direction, cache: catalog.optionCache)
     }
 
     private enum Goal: Int, CaseIterable {

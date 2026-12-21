@@ -156,6 +156,11 @@ struct DictionaryEntry: Identifiable {
 }
 
 struct Catalog {
+    let optionCache = Exercise.OptionCache()
+    private let prefixes: [String: [Int]]
+    private let spellings: [String: [Int]]
+    private let spellingAlphabet: [UInt8]
+    private let spellingFallback: Set<Int>
     let words: [StudyWord]
     let version: String
     let corrections: [CatalogCorrection]
@@ -184,11 +189,30 @@ struct Catalog {
         self.corrections = corrections
         headwords = Dictionary(grouping: words) { Self.key($0.word) }
         var forms = [String: [StudyWord]]()
-        for word in words {
+        var prefixIndex = [String: [Int]]()
+        var spellingIndex = [String: [Int]]()
+        var alphabet = Set<UInt8>()
+        var fallback = Set<Int>()
+        for (position, word) in words.enumerated() {
             for alias in Set(word.aliases.map(Self.key)) where !alias.isEmpty {
                 forms[alias, default: []].append(word)
             }
+            for form in [word.word] + word.aliases {
+                let lower = form.lowercased()
+                var prefix = ""
+                for character in lower.prefix(3) {
+                    prefix.append(character)
+                    if prefixIndex[prefix]?.last != position { prefixIndex[prefix, default: []].append(position) }
+                }
+                if lower.utf8.allSatisfy({ $0 < 128 && $0 != 13 }) { alphabet.formUnion(lower.utf8) }
+                else { fallback.insert(position) }
+                spellingIndex[lower, default: []].append(position)
+            }
         }
+        prefixes = prefixIndex
+        spellings = spellingIndex
+        spellingAlphabet = Array(alphabet)
+        spellingFallback = fallback
         aliases = forms
         candidates = headwords.merging(forms) { exact, _ in exact }
     }
@@ -212,7 +236,11 @@ struct Catalog {
         var result = headwords[key] ?? []
         var seen = Set(result.map(\.id))
         for word in aliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
-        for word in words where !seen.contains(word.id) {
+        let prefix = String(key.prefix(3))
+        let positions = prefixes[prefix] ?? []
+        for position in positions {
+            let word = words[position]
+            guard !seen.contains(word.id) else { continue }
             if word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
                 result.append(word)
             }
@@ -230,6 +258,41 @@ struct Catalog {
             let b = candidate.dropFirst(common)
             return a.dropFirst() == b || a == b.dropFirst() || a.dropFirst() == b.dropFirst() ||
                 (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+        }
+        // Enumerate one-edit ASCII neighbors; keep the original Unicode comparison
+        // for non-ASCII spellings and queries where enumeration would be expensive.
+        if key.utf8.count <= 32, key.utf8.allSatisfy({ $0 < 128 && $0 != 13 }) {
+            let bytes = Array(key.utf8)
+            var positions = Set(spellingFallback)
+            positions.formUnion(spellings[key] ?? [])
+            func include(_ value: [UInt8]) {
+                if let hits = spellings[String(decoding: value, as: UTF8.self)] { positions.formUnion(hits) }
+            }
+            for i in 0...bytes.count {
+                var longer = bytes
+                longer.insert(0, at: i)
+                for byte in spellingAlphabet {
+                    longer[i] = byte
+                    include(longer)
+                }
+                guard i < bytes.count else { break }
+                var changed = bytes
+                changed.remove(at: i)
+                include(changed)
+                changed = bytes
+                if i + 1 < bytes.count {
+                    changed.swapAt(i, i + 1)
+                    include(changed)
+                    changed.swapAt(i, i + 1)
+                }
+                for byte in spellingAlphabet {
+                    changed[i] = byte
+                    include(changed)
+                }
+            }
+            return dictionaryMatches(positions.sorted().lazy.map { words[$0] }.filter {
+                nearby($0.word) || $0.aliases.contains(where: nearby)
+            }, limit: 3)
         }
         return dictionaryMatches(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }, limit: 3)
     }
