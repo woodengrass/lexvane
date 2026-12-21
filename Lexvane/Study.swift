@@ -466,6 +466,7 @@ struct Presentation: Codable, Identifiable {
     let delaySeconds: Int
     var delayExperimentVersion: Int?
     var delayObservationClosed: Bool?
+    var nextPresentationID: UUID?
     var day: StudyDay?
     var duration: DurationEstimate?
     var probability: Double?
@@ -752,13 +753,16 @@ enum StudyEvent: Codable {
         let next = presentation == nil ? index : index + 1
         guard queue.indices.contains(next) else { return false }
         let entry = queue[next]
-        let question = exercise(entry, step: step, at: now(), diagnostics: diagnosticIDs)
-        return !plan.canBegin(remainingSeconds: remainingSeconds,
-                              estimatedSeconds: estimate(question, first: lastRegularStep[entry.id] == nil).seconds)
+        let date = now()
+        let question = exercise(entry, step: step, at: date, diagnostics: diagnosticIDs)
+        let estimate = presentationEstimate(question, at: date, extra: false)
+        return !plan.canBegin(remainingSeconds: remainingSeconds, estimatedSeconds: estimate.duration.seconds)
     }
     private(set) var step = 0
     private(set) var lastRegularStep: [String: Int] = [:]
     private(set) var presentation: Presentation?
+    // Reserve one draw for the next question across budget checks, retries and relaunches.
+    private var nextPresentationID = UUID()
     private var lastSnapshot: MemorySnapshot?
     private var revealInfo: Reveal?
     var revealed: Bool { revealInfo != nil }
@@ -906,7 +910,7 @@ enum StudyEvent: Codable {
                     let id = String(cString: sqlite3_column_text(statement, 0))
                     let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
                     hasLookupHistory = true
-                    remember(.exposure(id, date))
+                    rememberExposure(id, at: date)
                     if date > latestLookup[id, default: .distantPast] {
                         if latestLookup[id] == nil, let word = entries[id] { recent.append(word) }
                         latestLookup[id] = date
@@ -1070,6 +1074,7 @@ enum StudyEvent: Codable {
         let step: Int
         let lastRegularStep: [String: Int]
         let presentation: Presentation?
+        let nextPresentationID: UUID?
         let lastSnapshot: MemorySnapshot?
         let reveal: Reveal?
         let firstPresentation: Bool
@@ -1154,6 +1159,7 @@ enum StudyEvent: Codable {
                    normalMinutes: normalMinutes, overrideDay: override?.day, overrideMinutes: override?.minutes,
                    targetDay: target?.day, targetCount: target?.count, phase: phase, lastInteraction: lastInteraction,
                    slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: presentation,
+                   nextPresentationID: nextPresentationID,
                    lastSnapshot: lastSnapshot, reveal: revealInfo, firstPresentation: firstPresentation,
                    familiarSince: familiarSince, mistakes: mistakes)
         return Checkpoint(core: state, memory: memory, durations: durations)
@@ -1193,6 +1199,8 @@ enum StudyEvent: Codable {
                 return 0
             }
             let saved = checkpoint.core
+            // Rebuild early experiment checkpoints that discarded probes on feedback resume.
+            guard saved.delayExperiment == nil || saved.nextPresentationID != nil else { return 0 }
             guard saved.zone == calendar.timeZone.identifier, saved.catalogVersion == catalog.version,
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
@@ -1248,6 +1256,7 @@ enum StudyEvent: Codable {
             step = saved.step
             lastRegularStep = saved.lastRegularStep
             presentation = saved.presentation
+            if let nextID = saved.nextPresentationID { nextPresentationID = nextID }
             lastSnapshot = saved.lastSnapshot
             revealInfo = saved.reveal
             firstPresentation = saved.firstPresentation
@@ -1304,6 +1313,7 @@ enum StudyEvent: Codable {
         copy.lastRegularStep = lastRegularStep
         copy.newWordCosts = newWordCosts
         copy.presentation = presentation
+        copy.nextPresentationID = nextPresentationID
         copy.extraRound = extraRound
         copy.feedback = feedback
         copy.familiarSince = familiarSince
@@ -1768,8 +1778,8 @@ enum StudyEvent: Codable {
                 }
                 if !otherSenses.isEmpty { try Self.insert(.exposed(otherSenses, date), into: db) }
             }
-            for id in otherSenses { remember(.exposure(id, date)) }
-            remember(.exposure(entry.id, date))
+            for id in otherSenses { rememberExposure(id, at: date) }
+            rememberExposure(entry.id, at: date)
             moveToRecent(entry.id)
             generation += 1
             return
@@ -1915,13 +1925,26 @@ enum StudyEvent: Codable {
         return (enrolled.count + missing.count, days)
     }
 
-    func present(_ entry: StudyWord, id: UUID = UUID()) throws {
+    private func presentationEstimate(_ exercise: Exercise, at date: Date, extra: Bool)
+        -> (duration: DurationEstimate, version: Int?) {
+        let experimental = policy.choiceDelaySeconds == 3 && exercise.mode == .delayed && !extra
+        let delay = experimental ? delayExperiment.assigned(at: date, id: nextPresentationID)
+            : planningPolicy(at: date).choiceDelaySeconds
+        let duration = estimate(exercise, first: lastRegularStep[exercise.entry.id] == nil, delay: delay)
+        return (duration, experimental ? ChoiceDelayExperiment.version : nil)
+    }
+
+    func present(_ entry: StudyWord, id: UUID? = nil) throws {
         guard current == entry, feedback == nil, presentation == nil else { return }
+        if let id { nextPresentationID = id }
         let date = now()
         let exercise = exercise(entry, step: step, at: date, diagnostics: diagnosticIDs)
-        let experimental = policy.choiceDelaySeconds == 3 && exercise.mode == .delayed && !nextExtra
-        let delay = experimental ? delayExperiment.assigned(at: date, id: id) : planningPolicy(at: date).choiceDelaySeconds
-        let duration = estimate(exercise, first: lastRegularStep[entry.id] == nil, delay: delay)
+        let (duration, version) = presentationEstimate(exercise, at: date, extra: nextExtra)
+        if version != nil, !plan.canBegin(remainingSeconds: remainingSeconds, estimatedSeconds: duration.seconds) {
+            stoppedForToday = true
+            try stopActivity()
+            return
+        }
         let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
         let scope = scope(for: entry.id, at: date)
         var reason = nextExtra && extraRound != nil ? "額外複習" : reasons[entry.id] ?? "加入學習"
@@ -1935,8 +1958,8 @@ enum StudyEvent: Codable {
         // Shown events never expire. An explicit reference distinguishes reuse from legacy missing evidence.
         let snapshot = memory.snapshot(at: date)
         let reuse = snapshot == lastSnapshot
-        try record(.shown(Presentation(id: id, exercise: exercise, version: catalog.version, date: date,
-                                       delaySeconds: delay, delayExperimentVersion: experimental ? ChoiceDelayExperiment.version : nil,
+        try record(.shown(Presentation(id: nextPresentationID, exercise: exercise, version: catalog.version, date: date,
+                                       delaySeconds: duration.delay, delayExperimentVersion: version, nextPresentationID: UUID(),
                                        day: plan.savedDay(containing: date),
                                        duration: duration, probability: probability, snapshot: reuse ? nil : snapshot,
                                        inheritsSnapshot: reuse ? true : nil,
@@ -2294,7 +2317,7 @@ enum StudyEvent: Codable {
 
     private enum Evidence {
         case correction(String)
-        case exposure(String, Date)
+        case exposure(String, Date, afterSubmission: Bool)
         case answer(Int)
         case delayObservation(Int, assigned: Int?, seconds: Double?)
         case endDelayObservation(String)
@@ -2311,6 +2334,11 @@ enum StudyEvent: Codable {
         if !replaying { learn(evidence) }
     }
 
+    private func rememberExposure(_ id: String, at date: Date) {
+        // Feedback can be resumed before advance records the already submitted probe.
+        remember(.exposure(id, date, afterSubmission: feedback?.exercise.entry.id == id))
+    }
+
     private func rebuildMemory() {
         memory = MemoryModel()
         durations = DurationModel()
@@ -2324,9 +2352,9 @@ enum StudyEvent: Codable {
         switch event {
         case .correction(let id):
             pendingCorrections.insert(id)
-        case .exposure(let id, let date):
+        case .exposure(let id, let date, let afterSubmission):
             // Repeat lookups replay after the event log, sometimes before the latest trial in wall time.
-            if date >= (memory.lastExposure(id) ?? .distantPast) { delayExperiment.expose(id) }
+            if !afterSubmission, date >= (memory.lastExposure(id) ?? .distantPast) { delayExperiment.expose(id) }
             memory.expose(id, at: date)
         case .endDelayObservation(let id):
             delayExperiment.expose(id)
@@ -2497,12 +2525,12 @@ enum StudyEvent: Codable {
             hasLookupHistory = true
             lastOpened[id] = date
             insights.open(id, at: date, day: plan.day(containing: date), enrolled: enrolled.contains(id))
-            for other in displaying ?? [] { remember(.exposure(other, date)) }
-            remember(.exposure(id, date))
+            for other in displaying ?? [] { rememberExposure(other, at: date) }
+            rememberExposure(id, at: date)
             moveToRecent(id)
         case .exposed(let ids, let date):
             hasLookupHistory = true
-            for id in ids { remember(.exposure(id, date)) }
+            for id in ids { rememberExposure(id, at: date) }
         case .added(let ids, let day, let count, let undoable, let batch):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
             lastAdditionIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
@@ -2525,6 +2553,7 @@ enum StudyEvent: Codable {
         case .presented, .selected, .answered, .paused, .next, .restart:
             break
         case .shown(var shown):
+            if let nextID = shown.nextPresentationID { nextPresentationID = nextID }
             if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
             if shown.inheritsSnapshot == true { shown.snapshot = lastSnapshot }
             lastSnapshot = shown.snapshot
@@ -2547,7 +2576,7 @@ enum StudyEvent: Codable {
             revealInfo = shown.exercise.mode == .choice ? Reveal(date: shown.date, manual: false) : nil
         case .resumedAnswer(let id, let date):
             guard let presentation, presentation.id == id else { return }
-            remember(.exposure(presentation.exercise.entry.id, date))
+            rememberExposure(presentation.exercise.entry.id, at: date)
         case .revealed(let id, let reveal):
             guard let presentation, presentation.id == id else { return }
             revealInfo = reveal
@@ -2555,14 +2584,14 @@ enum StudyEvent: Codable {
             if presentation.exercise.mode == .card {
                 phase = .reading
                 applyCorrections(to: presentation)
-                remember(.exposure(presentation.exercise.entry.id, reveal.date))
+                rememberExposure(presentation.exercise.entry.id, at: reveal.date)
             } else {
                 phase = .choosing
             }
         case .phase(let id, let newPhase, let date):
             guard let presentation, presentation.id == id else { return }
             if phase == .recall && newPhase == .reading {
-                remember(.exposure(presentation.exercise.entry.id, date))
+                rememberExposure(presentation.exercise.entry.id, at: date)
             }
             phase = newPhase
             lastInteraction = date
