@@ -48,10 +48,38 @@ struct Exercise: Codable, Equatable {
         let mode = mode ?? initialMix(step: step).mode
         let direction = direction ?? initialMix(step: step).direction
         let card = Exercise(entry: entry, mode: .card, direction: direction, options: [])
-        guard mode != .card, choiceCount >= 2, words.count >= choiceCount - 1 else { return card }
+        guard mode != .card, let selection = select(entry: entry, words: words, step: step, seed: seed,
+            choiceCount: choiceCount, direction: direction, cache: cache) else { return card }
+        var options = [StudyWord]()
+        options.reserveCapacity(choiceCount)
+        for slot in 0..<choiceCount {
+            if slot == selection.position { options.append(entry) }
+            else { options.append(words[selection.indices[slot < selection.position ? slot : slot - 1]]) }
+        }
+        let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
+        return !paused.isEmpty && paused.contains(question.questionID) ? card : question
+    }
+
+    // Scheduling needs the exact same distractors but only their combined length.
+    static func choiceLength(entry: StudyWord, words: [StudyWord], step: Int, choiceCount: Int,
+                             direction: Direction, cache: OptionCache) -> Int? {
+        guard let selection = select(entry: entry, words: words, step: step, seed: 0,
+                                     choiceCount: choiceCount, direction: direction, cache: cache) else { return nil }
+        let english = direction == .chineseToEnglish
+        var length = english ? entry.word.count : entry.meaning.count
+        for i in selection.indices {
+            length += english ? selection.index.keys[i].englishLength : selection.index.keys[i].chineseLength
+        }
+        return length
+    }
+
+    private static func select(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64,
+                               choiceCount: Int, direction: Direction, cache: OptionCache?)
+        -> (indices: [Int], position: Int, index: OptionIndex)? {
+        guard choiceCount >= 2, words.count >= choiceCount - 1 else { return nil }
 
         let index = cache?.index(for: words) ?? OptionIndex(words)
-        guard let pool = index.byPart[entry.partOfSpeech], pool.count >= choiceCount - 1 else { return card }
+        guard let pool = index.byPart[entry.partOfSpeech], pool.count >= choiceCount - 1 else { return nil }
         let target: Keys
         let related: [Int]
         if let i = index.positions[entry.id], words[i] == entry {
@@ -59,9 +87,9 @@ struct Exercise: Codable, Equatable {
             related = index.related[i]
         } else {
             target = Keys(entry)
-            related = index.related(to: target)
+            related = OptionIndex.related(to: target, forms: index.forms, senses: index.senses)
         }
-        guard !target.forms.isEmpty, !target.senses.isEmpty else { return card }
+        guard !target.forms.isEmpty, !target.senses.isEmpty else { return nil }
 
         // Swift's hashValue changes between launches. Use a stable offset into the catalog.
         let hash = entry.id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
@@ -104,19 +132,12 @@ struct Exercise: Codable, Equatable {
                     selected.swapAt(selected.count - 1, Int((offset >> 16) % UInt64(selected.count)))
                 }
                 let position = ((offset >> 32) &+ seed) % UInt64(choiceCount)
-                var options = [StudyWord]()
-                options.reserveCapacity(choiceCount)
-                for slot in 0..<choiceCount {
-                    if slot == Int(position) { options.append(entry) }
-                    else { options.append(words[selected[slot < Int(position) ? slot : slot - 1]]) }
-                }
-                let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
-                return !paused.isEmpty && paused.contains(question.questionID) ? card : question
+                return (selected, Int(position), index)
             }
             if index.keys[i].hasSemicolon == target.hasSemicolon { needsMatch = false }
             selected.append(i)
         }
-        return card
+        return nil
     }
 
     // Retain the immutable array so a shared buffer identifies the exact catalog,
@@ -137,17 +158,15 @@ struct Exercise: Codable, Equatable {
         }
     }
 
-    fileprivate struct OptionIndex {
+    fileprivate final class OptionIndex: Sendable {
         let words: [StudyWord]
-        var keys: [Keys]
-        var byPart: [String: [Int]] = [:]
-        var byFormat: [String: [Bool: [Int]]] = [:]
-        var positions: [String: Int] = [:]
-        var forms: [String: [Int]] = [:]
-        var senses: [String: [Int]] = [:]
-        var related = [[Int]]()
+        let keys: [Keys]
+        let byPart, forms, senses: [String: [Int]]
+        let byFormat: [String: [Bool: [Int]]]
+        let positions: [String: Int]
+        let related: [[Int]]
 
-        func related(to key: Keys) -> [Int] {
+        static func related(to key: Keys, forms: [String: [Int]], senses: [String: [Int]]) -> [Int] {
             var result = Set<Int>()
             for form in key.forms { result.formUnion(forms[form] ?? []) }
             for sense in key.senses { result.formUnion(senses[sense] ?? []) }
@@ -156,7 +175,10 @@ struct Exercise: Codable, Equatable {
 
         init(_ words: [StudyWord]) {
             self.words = words
-            keys = words.map(Keys.init)
+            var keys = words.map(Keys.init)
+            var byPart: [String: [Int]] = [:], forms: [String: [Int]] = [:], senses: [String: [Int]] = [:]
+            var byFormat: [String: [Bool: [Int]]] = [:]
+            var positions: [String: Int] = [:]
             for (i, key) in keys.enumerated() {
                 byPart[words[i].partOfSpeech, default: []].append(i)
                 byFormat[words[i].partOfSpeech, default: [:]][key.hasSemicolon, default: []].append(i)
@@ -165,8 +187,7 @@ struct Exercise: Codable, Equatable {
                 for sense in key.senses { senses[sense, default: []].append(i) }
             }
             // Either endpoint can appear under another sense of the same form or gloss.
-            related.reserveCapacity(keys.count)
-            for key in keys { related.append(related(to: key)) }
+            let related = keys.map { Self.related(to: $0, forms: forms, senses: senses) }
             for (i, word) in words.enumerated() {
                 for id in word.excludedOptionIDs ?? [] {
                     guard let j = positions[id] else { continue }
@@ -176,6 +197,13 @@ struct Exercise: Codable, Equatable {
                     for b in right { keys[b].excluded.formUnion(leftIDs) }
                 }
             }
+            self.keys = keys
+            self.byPart = byPart
+            self.byFormat = byFormat
+            self.positions = positions
+            self.forms = forms
+            self.senses = senses
+            self.related = related
         }
     }
 
@@ -184,10 +212,15 @@ struct Exercise: Codable, Equatable {
         var senses: Set<String>
         var excluded: Set<String>
         let hasSemicolon: Bool
+        let englishLength: Int
+        let chineseLength: Int
 
         init(_ word: StudyWord) {
+            englishLength = word.word.count
+            chineseLength = word.meaning.count
             func normalized(_ text: String) -> String {
-                text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if text.utf8.allSatisfy({ (33...126).contains($0) }) { return text.lowercased() }
+                return text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             }
             forms = Set(([word.word] + word.aliases).map(normalized)).subtracting([""])
             excluded = Set(word.excludedOptionIDs ?? [])

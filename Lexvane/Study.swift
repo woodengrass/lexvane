@@ -1095,6 +1095,7 @@ enum StudyEvent: Codable {
         copy.nextExtra = nextExtra
         copy.step = step
         copy.lastRegularStep = lastRegularStep
+        copy.newWordCosts = newWordCosts
         copy.presentation = presentation
         copy.extraRound = extraRound
         copy.feedback = feedback
@@ -1345,11 +1346,17 @@ enum StudyEvent: Codable {
                              estimatedSeconds: estimate(question, first: false).seconds) ? word : nil
     }
 
+    // Before first exposure a word's question mix depends on its position,
+    // not wall time. Only consecutive budget edits can reuse these costs.
+    @ObservationIgnored private var newWordCosts: [String: Double] = [:]
+
     private struct Schedule {
         let event: StudyEvent
         let queue: [StudyWord]
         let reasons: [String: String]
         let ranking: Data
+        let hasLookup: Bool
+        let newWordCosts: [String: Double]
     }
 
     private func schedule(at date: Date, continuing: Bool = false, extraPractice: Bool = false,
@@ -1359,9 +1366,24 @@ enum StudyEvent: Codable {
         let diagnostics = diagnosticIDs
         let seen = lastRegularStep.mapValues { step - $0 }
         let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
-        let costs = PlanningCosts(words: enrolledWords, minimum: durations.minimumSeconds) { [self] offset, word in
-            let question = exercise(word, step: step + offset, at: date, diagnostics: diagnostics)
-            return estimate(question, first: lastRegularStep[word.id] == nil).seconds
+        let history = cardHistory
+        var reusable = newWordCosts
+        let costs = PlanningCosts(words: enrolledWords, minimum: durations.minimumSeconds) {
+            [step, lastRegularStep, planner, catalog, policy, paused, memory, durations, retries, priority, nextPriority] offset, word in
+            let first = lastRegularStep[word.id] == nil
+            if let value = reusable[word.id] { return value }
+            if let direction = retries[word.id]?.direction ?? priority[word.id] ?? nextPriority[word.id] {
+                let card = Exercise(entry: word, mode: .card, direction: direction, options: [])
+                return durations.predict(card, first: first, detail: history.detail(word, first: first),
+                    delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds).seconds
+            }
+            let seconds = planner.estimatedSeconds(entry: word, catalog: catalog, step: step + offset,
+                policy: policy, paused: paused, memory: memory, at: date, diagnostic: diagnostics.contains(word.id),
+                durations: durations, first: first, cardDetail: history.detail(word, first: first))
+            if first && memory.lastExposure(word.id) == nil && !diagnostics.contains(word.id) {
+                reusable[word.id] = seconds
+            }
+            return seconds
         }
         let decisions = planner.decisions(words: enrolledWords, memory: memory, exams: exams, diagnostics: diagnostics,
                                           seen: seen, at: date, budget: budget, estimates: costs)
@@ -1395,7 +1417,8 @@ enum StudyEvent: Codable {
         let ranking = try PlanOrder(ids: order, enrollment: enrollmentIndex, explanations: reasons)
         let event = StudyEvent.planned(day: plan.savedDay(day), order: nil, target: count, load: decisions.first?.load,
                                        comparison: comparison, keepProgress: keepProgress)
-        return Schedule(event: event, queue: ranked, reasons: reasons, ranking: try JSONEncoder().encode(ranking))
+        return Schedule(event: event, queue: ranked, reasons: reasons, ranking: try JSONEncoder().encode(ranking),
+                        hasLookup: ranking.labels.contains { $0.contains("查詢") }, newWordCosts: reusable)
     }
 
     private(set) var hasLookupHistory = false
@@ -1837,11 +1860,12 @@ enum StudyEvent: Codable {
         }
         needsExamEnrollmentMigration = false
         events.forEach(apply)
+        newWordCosts = revision?.newWordCosts ?? [:]
         generation += 1
         if let revision {
             queue = revision.queue
             reasons = revision.reasons
-            if reasons.values.contains(where: { $0.contains("查詢") }) { hasLookupHistory = true }
+            if revision.hasLookup { hasLookupHistory = true }
             awaitingOrder = false
         }
         if activityStart != nil { activityStart = end }

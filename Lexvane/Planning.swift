@@ -2,31 +2,51 @@ import Foundation
 
 // The live plan and its two comparisons use the same step and cost for each word.
 final class PlanningCosts {
-    private var values: [String: Double]
-    private let estimate: (String) -> Double
+    struct Scope {
+        let ids: [String]
+        let positions: [String: Int]
+
+        init(_ words: [StudyWord]) {
+            var ids = [String]()
+            var positions = Dictionary<String, Int>(minimumCapacity: words.count)
+            ids.reserveCapacity(words.count)
+            for word in words where positions[word.id] == nil {
+                positions[word.id] = ids.count
+                ids.append(word.id)
+            }
+            self.ids = ids
+            self.positions = positions
+        }
+    }
+    let scope: Scope
+    private var values: [Double?]
+    private let estimate: (Int) -> Double
     let minimum: Double
 
-    init(_ costs: [String: Double], budget: Double, count: Int) {
-        values = costs
+    init(_ costs: [String: Double], budget: Double, words: [StudyWord]) {
+        scope = Scope(words)
+        values = scope.ids.map { costs[$0] }
         minimum = 0
-        let fallback = costs.values.max() ?? budget / Double(max(count, 1))
+        let fallback = costs.values.max() ?? budget / Double(max(words.count, 1))
         estimate = { _ in fallback }
     }
 
-    init(words: [StudyWord], minimum: Double, predict: @escaping (Int, StudyWord) -> Double) {
+    init(words: [StudyWord], scope: Scope? = nil, minimum: Double, predict: @escaping (Int, StudyWord) -> Double) {
         self.minimum = minimum
-        values = [:]
-        let positions = Dictionary(uniqueKeysWithValues: words.indices.map { (words[$0].id, $0) })
-        estimate = { id in
-            let position = positions[id]!
-            return predict(position, words[position])
-        }
+        self.scope = scope ?? Scope(words)
+        precondition(self.scope.ids.count == words.count)
+        values = Array(repeating: nil, count: words.count)
+        estimate = { predict($0, words[$0]) }
     }
 
     func cost(_ id: String) -> Double {
-        if let value = values[id] { return value }
-        let value = estimate(id)
-        values[id] = value
+        cost(at: scope.positions[id]!)
+    }
+
+    func cost(at position: Int) -> Double {
+        if let value = values[position] { return value }
+        let value = estimate(position)
+        values[position] = value
         return value
     }
 }
@@ -34,6 +54,7 @@ final class PlanningCosts {
 struct LearningPlanner: Sendable {
     var fixedTarget = false
     var candidateTarget = false
+    var explain = true
 
     struct Decision {
         let id: String
@@ -83,11 +104,19 @@ struct LearningPlanner: Sendable {
     func exercise(entry: StudyWord, catalog: Catalog, step: Int, policy: PracticePolicy,
                   paused: Set<Exercise.QuestionID>, memory: MemoryModel, at date: Date,
                   diagnostic: Bool) -> Exercise {
-        let recall = Recall(entry.id, memory: memory, at: date)
+        let (mode, direction) = mix(entry: entry, step: step, memory: memory, at: date, diagnostic: diagnostic)
+        return Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
+                             paused: paused, mode: mode, direction: direction, cache: catalog.optionCache)
+    }
+
+    private func mix(entry: StudyWord, step: Int, memory: MemoryModel, at date: Date,
+                     diagnostic: Bool) -> (Exercise.Mode, Exercise.Direction) {
         var (mode, direction) = Exercise.initialMix(step: step)
-        if recall.recent(at: date) {
+        let exposure = memory.lastExposure(entry.id)
+        if let exposure, date.timeIntervalSince(exposure) < 86400 {
             if diagnostic { mode = .card }
-        } else if diagnostic || recall.forward.lastExposure != nil {
+        } else if diagnostic || exposure != nil {
+            let recall = Recall(entry.id, memory: memory, at: date)
             direction = recall.weaker(tie: direction)
             let status = direction == .englishToChinese ? recall.forward : recall.reverse
             if diagnostic || status.probability == nil {
@@ -101,8 +130,28 @@ struct LearningPlanner: Sendable {
                 mode = mode == .delayed ? .delayed : .choice
             }
         }
-        return Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
-                             paused: paused, mode: mode, direction: direction, cache: catalog.optionCache)
+        return (mode, direction)
+    }
+
+    func estimatedSeconds(entry: StudyWord, catalog: Catalog, step: Int, policy: PracticePolicy,
+                          paused: Set<Exercise.QuestionID>, memory: MemoryModel, at date: Date,
+                          diagnostic: Bool, durations: DurationModel, first: Bool,
+                          cardDetail: @autoclosure () -> CardDetail) -> Double {
+        if !paused.isEmpty {
+            let question = exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
+                                    memory: memory, at: date, diagnostic: diagnostic)
+            return durations.predict(question, first: first, detail: question.mode == .card ? cardDetail() : .standard,
+                                     delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds).seconds
+        }
+        let (mode, direction) = mix(entry: entry, step: step, memory: memory, at: date, diagnostic: diagnostic)
+        let answer = mode == .card ? nil : Exercise.choiceLength(entry: entry, words: catalog.words, step: step,
+            choiceCount: policy.choiceCount, direction: direction, cache: catalog.optionCache)
+        let forward = direction == .englishToChinese
+        return durations.predict(entryID: entry.id, mode: answer == nil ? .card : mode, direction: direction,
+            prompt: forward ? entry.word.count : entry.meaning.count,
+            answer: answer ?? (forward ? entry.meaning.count : entry.word.count), first: first,
+            detail: answer == nil ? cardDetail() : .standard, delay: policy.choiceDelaySeconds,
+            feedbackMS: policy.correctFeedbackMilliseconds).seconds
     }
 
     private enum Goal: Int, CaseIterable {
@@ -131,53 +180,67 @@ struct LearningPlanner: Sendable {
     func decisions(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                    seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> [Decision] {
         decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics, seen: seen, at: date,
-                  budget: budget, estimates: PlanningCosts(costs, budget: budget, count: words.count))
+                  budget: budget, estimates: PlanningCosts(costs, budget: budget, words: words))
     }
 
     func decisions(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                    seen: [String: Int], at date: Date, budget: Double, estimates: PlanningCosts) -> [Decision] {
         let active = exams.filter { $0.deadline > date }
-        var recall: [String: Recall] = [:]
+        var recall = [Recall?]()
+        var totalCost = 0.0, reviewed = 0, failures = 0
         var load = Array(repeating: 0.0, count: 15)
-        var ids: [String] = []
-        var unique = Set<String>()
-        func cost(_ id: String) -> Double { estimates.cost(id) }
-        for word in words where unique.insert(word.id).inserted {
-            let id = word.id
-            ids.append(id)
+        let ids = estimates.scope.ids
+        let unique = estimates.scope.positions
+        var secondsByPosition = [Double]()
+        recall.reserveCapacity(words.count)
+        secondsByPosition.reserveCapacity(words.count)
+        for (i, id) in ids.enumerated() {
+            guard seen[id] != nil || memory.lastExposure(id) != nil || diagnostics.contains(id) else {
+                recall.append(nil)
+                secondsByPosition.append(0)
+                continue
+            }
             let state = Recall(id, memory: memory, at: date)
-            guard seen[id] != nil || state.forward.lastExposure != nil || diagnostics.contains(id) else { continue }
-            recall[id] = state
+            recall.append(state)
+            if state.forward.lastDelayedCorrect == false || state.reverse.lastDelayedCorrect == false { failures += 1 }
+            reviewed += 1
+            let duration = estimates.cost(at: i)
+            totalCost += duration
+            secondsByPosition.append(duration)
             // Count one presentation per direction, not one per presentation mode.
             for status in [state.forward, state.reverse] {
                 let due = status.due ?? status.lastExposure?.addingTimeInterval(86400) ?? date
                 let day = max(0, ceil(due.timeIntervalSince(date) / 86400))
-                if day < Double(load.count) { load[Int(day)] += cost(id) }
+                if day < Double(load.count) { load[Int(day)] += duration }
             }
         }
         // Moving a cheaper later word into the first pass would change its mode
         // and invalidate the cost that made it fit.
-        if active.isEmpty && recall.isEmpty {
+        if active.isEmpty && reviewed == 0 {
             var remaining = budget
-            return ids.map { id in
-                if remaining >= 0 { remaining -= cost(id) }
+            return ids.enumerated().map { i, id in
+                if remaining >= 0 { remaining -= estimates.cost(at: i) }
                 return Decision(id: id, reason: remaining >= 0 ? "依加入順序學新字" : "時間不足，延後新字", load: 0)
             }
         }
 
-        var deadlines: [String: Int] = [:]
-        var pressure: [String: Double] = [:]
-        var important = Set<String>()
+        var deadlines = [Int?](repeating: nil, count: ids.count)
+        var pressure = [Double](repeating: 0, count: ids.count)
+        var important = [Bool](repeating: false, count: ids.count)
         let capacity = max(budget, 1)
         for exam in active {
             let days = Int(ceil(exam.deadline.timeIntervalSince(date) / 86400))
-            let scope = exam.items.compactMap(\.wordID).filter { unique.contains($0) }
-            let gap = scope.reduce(0.0) { $0 + Double(recall[$1]?.gaps ?? 2) * cost($1) }
+            let scope = exam.items.compactMap { $0.wordID.flatMap { unique[$0] } }
+            var gap = 0.0
+            for i in scope {
+                if secondsByPosition[i] == 0 { secondsByPosition[i] = estimates.cost(at: i) }
+                gap += Double(recall[i]?.gaps ?? 2) * secondsByPosition[i]
+            }
             let urgency = 1 / Double(days) + min(1, gap / (Double(days) * capacity))
-            for id in scope {
-                if exam.important == true { important.insert(id) }
-                deadlines[id] = min(days, deadlines[id] ?? days)
-                pressure[id] = max(pressure[id] ?? 0, urgency)
+            for i in scope {
+                if exam.important == true { important[i] = true }
+                deadlines[i] = min(days, deadlines[i] ?? days)
+                pressure[i] = max(pressure[i], urgency)
             }
         }
 
@@ -186,7 +249,7 @@ struct LearningPlanner: Sendable {
         let bounded = candidateTarget ? memory.canCompareBoundedTargets : !fixedTarget && memory.useBoundedTargets(at: date)
         // Reserve time for both directions of each admission and their subsequent
         // checks. Use observed question costs and FSRS intervals over two weeks.
-        let typical = recall.isEmpty ? 10 : ids.reduce(0.0) { $0 + (recall[$1] == nil ? 0 : cost($1)) } / Double(recall.count)
+        let typical = reviewed == 0 ? 10 : totalCost / Double(reviewed)
         let model = FSRS6.baseline
         var projected = load
         for day in load.indices {
@@ -196,15 +259,14 @@ struct LearningPlanner: Sendable {
         let futurePressure = projected.dropFirst().reduce(0, +) / (14 * capacity)
         var queues: [Goal: [Candidate]] = [:]
         var examPace = 0.0
-        for id in ids {
-            let days = deadlines[id]
-            // Ordinary new words have no cost-based ordering, load or exam pressure.
-            let seconds = days == nil && recall[id] == nil ? 0 : cost(id)
-            let urgency = pressure[id] ?? 0
+        for (i, id) in ids.enumerated() {
+            let days = deadlines[i]
+            let seconds = secondsByPosition[i]
+            let urgency = pressure[i]
             var goal: Goal
             var reason: String
             var score = urgency
-            if let state = recall[id] {
+            if let state = recall[i] {
                 let direction = state.weaker(tie: .englishToChinese)
                 let weak = direction == .englishToChinese ? state.forward : state.reverse
                 let target: Double
@@ -253,9 +315,9 @@ struct LearningPlanner: Sendable {
                     if state.gaps > 0 && wait > 0.5 {
                         score += min(2, wait - 0.5)
                     }
-                    if wait >= 2 { reason += "，久未練習" }
+                    if explain && wait >= 2 { reason += "，久未練習" }
                 }
-                if let p = weak.probability, goal != .later {
+                if explain, let p = weak.probability, goal != .later {
                     reason += "（估計 \(Int(p * 100))%，目標 \(Int(target * 100))%）"
                 }
             } else {
@@ -263,11 +325,11 @@ struct LearningPlanner: Sendable {
                 reason = "新字"
                 if let days { examPace += seconds / Double(days) }
             }
-            if important.contains(id) {
+            if important[i] {
                 score += 1
                 reason = "重要考試，" + reason
             }
-            if let days { reason = "考前剩 \(days) 天：" + reason }
+            if explain, let days { reason = "考前剩 \(days) 天：" + reason }
             queues[goal, default: []].append(Candidate(id: id, cost: seconds, score: score, reason: reason))
         }
 
@@ -281,8 +343,7 @@ struct LearningPlanner: Sendable {
         // At several days of overdue work, protect a first admission but
         // reserve the remaining capacity for stabilizing the existing scope.
         let backlog = load[0] / capacity
-        let failures = recall.values.filter { $0.forward.lastDelayedCorrect == false || $0.reverse.lastDelayedCorrect == false }.count
-        let failureRate = Double(failures) / Double(max(1, recall.count))
+        let failureRate = Double(failures) / Double(max(1, reviewed))
         let admissionShare = newShare / max(1, backlog * failureRate)
         let weights: [Goal: Double] = [
             .examReview: 1 - admissionShare, .examNew: admissionShare,
@@ -329,7 +390,7 @@ struct LearningPlanner: Sendable {
             var item = queues[goal]![positions[goal.rawValue]]
             var seconds = item.cost
             if goal == .new {
-                seconds = remaining < estimates.minimum ? .infinity : cost(item.id)
+                seconds = remaining < estimates.minimum ? .infinity : estimates.cost(item.id)
             }
             if reserve > 0, spent[Goal.diagnostic.rawValue] == 0, remaining - seconds < reserve {
                 goal = .diagnostic
@@ -345,10 +406,11 @@ struct LearningPlanner: Sendable {
             } else {
                 omitted.insert(goal)
                 let tradeoff = peak >= 0.85 && goal == .new ? "未來複習負荷高" : "今日剩餘時間不足"
-                deferred.append(Decision(id: item.id, reason: "\(tradeoff)，延後\(item.reason)", load: reviewLoad))
+                deferred.append(Decision(id: item.id, reason: explain ? "\(tradeoff)，延後\(item.reason)" : "", load: reviewLoad))
             }
         }
         guard !omitted.isEmpty else { return result }
+        if !explain { return result + deferred }
         let tradeoff = goals.filter(omitted.contains).map(\.name).joined(separator: "、")
         return result.map {
             Decision(id: $0.id, reason: "\($0.reason)；時間有限，延後部分\(tradeoff)", load: reviewLoad)

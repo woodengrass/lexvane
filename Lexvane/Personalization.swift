@@ -197,7 +197,7 @@ struct RetentionPlan: Codable, Sendable {
     static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
                      seen: [String: Int], at date: Date, budget: Double, costs: [String: Double]) -> RetentionPlan {
         make(words: words, memory: memory, exams: exams, diagnostics: diagnostics, seen: seen, at: date,
-             budget: budget, estimates: PlanningCosts(costs, budget: budget, count: words.count))
+             budget: budget, estimates: PlanningCosts(costs, budget: budget, words: words))
     }
 
     static func make(words: [StudyWord], memory: MemoryModel, exams: [StudyExam], diagnostics: Set<String>,
@@ -205,7 +205,7 @@ struct RetentionPlan: Codable, Sendable {
         var result = RetentionPlan(at: date, budget: budget)
         guard budget > 0, !words.isEmpty, memory.hasReviews else { return result }
         func order(fixed: Bool) -> ([String], Double) {
-            var planner = LearningPlanner()
+            var planner = LearningPlanner(explain: false)
             planner.fixedTarget = fixed
             planner.candidateTarget = !fixed
             let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,

@@ -151,6 +151,7 @@ struct MemoryModel: Codable, Sendable {
     }
     var simulation = false
     var hasReviews: Bool { !records.isEmpty }
+    func lastExposure(_ id: String) -> Date? { exposures[id] }
 
     var snapshot: MemorySnapshot {
         MemorySnapshot(calibration: calibration.accepted, parameters: FSRS6.models[fit.active].weights,
@@ -232,16 +233,22 @@ struct MemoryModel: Codable, Sendable {
         let models = FSRS6.models
         let chance = choices > 1 ? 1 / Double(choices) : 0
         var states = prior?.states ?? []
+        // A forecast never fits new parameters; only the active and fallback
+        // states can be read, including on the first simulated answer.
+        if simulation && states.isEmpty {
+            let baseline = models[0].recognition(nil, correct: correct, days: days, recall: nil, chance: chance)
+            states = Array(repeating: baseline, count: models.count)
+        }
         var predictions: [Double] = []
         for i in models.indices {
             let old = prior?.states[i]
-            if simulation && i != active && i != 0 && old != nil { continue }
+            if simulation && i != active && i != 0 { continue }
             let recall = old.flatMap { models[i].probability(stability: $0.stability, days: elapsed) }
             if let recall, delayed && !simulation {
                 predictions.append(recall + (1 - recall) * chance)
             }
             let next = models[i].recognition(old, correct: correct, days: days, recall: recall, chance: chance)
-            if old == nil { states.append(next) } else { states[i] = next }
+            if i == states.count { states.append(next) } else { states[i] = next }
         }
         var record = prior ?? Record(states: states, at: at, day: day, due: at)
         record.states = states

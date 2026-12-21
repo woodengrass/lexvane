@@ -117,7 +117,8 @@ struct ExamForecast: Sendable {
                 if let id = item.wordID { deadlines[id, default: []].append(exam.deadline) }
             }
         }
-        let planner = LearningPlanner()
+        let planner = LearningPlanner(explain: false)
+        let scope = PlanningCosts.Scope(words)
         let current = try currentOrder(using: planner)
         let pace = min(normal, recent ?? normal * 0.5)
         let scenarios = [("平常設定", normal, 1.0),
@@ -183,8 +184,13 @@ struct ExamForecast: Sendable {
                         deferred.removeAll()
                         retries.removeAll()
                         try Task.checkCancellation()
-                        let costs = PlanningCosts(words: words, minimum: durations.minimumSeconds) { position, word in
-                            question(word, step: index + position).seconds
+                        let costs = PlanningCosts(words: words, scope: scope, minimum: durations.minimumSeconds) { position, word in
+                            if pending[word.id] != nil { return question(word, step: index + position).seconds }
+                            let first = last[word.id] == nil
+                            return planner.estimatedSeconds(entry: word, catalog: catalog, step: index + position,
+                                policy: policy, paused: paused, memory: model, at: date,
+                                diagnostic: diagnostic.contains(word.id), durations: durations, first: first,
+                                cardDetail: first && word.firstUsage != nil ? word.usageDetail() : .standard)
                         }
                         let decisions = planner.decisions(words: words, memory: model, exams: exams, diagnostics: diagnostic,
                                                           seen: last.mapValues { index - $0 }, at: date, budget: budget, estimates: costs)
