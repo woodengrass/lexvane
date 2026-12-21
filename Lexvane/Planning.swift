@@ -239,7 +239,7 @@ struct LearningPlanner: Sendable {
                     let gain = memory.reviewGain(id, direction: direction, at: date, horizon: Double(days ?? 7))
                     // Compare with the same gain at a typical cost. A missing
                     // direction must not displace a due review just for being new.
-                    let efficiency = gain * (typical / max(0.5, seconds) - 1)
+                    let efficiency = gain * (typical / max(0.5, seconds) - (weak.probability == nil ? 1 : 0))
                     score += min(1.5, max(-0.25, efficiency))
                     if state.gaps > 0 && wait > 0.5 {
                         score += min(2, wait - 0.5)
@@ -309,7 +309,8 @@ struct LearningPlanner: Sendable {
                     (goal == .diagnostic && used > 0 && used + queue[position].cost > budget * 0.1)
                 let crowded = goal == .new && used > 0 && (admitted + projected[1] > capacity ||
                     admitted * 4 > (1 - futurePressure) * 14 * capacity)
-                let service = lowPriority || crowded ? Double.greatestFiniteMagnitude : used / (weights[goal] ?? 1)
+                let service = crowded ? Double.greatestFiniteMagnitude :
+                    (lowPriority ? Double.greatestFiniteMagnitude / 2 : used / (weights[goal] ?? 1))
                 if service < least {
                     next = goal
                     least = service

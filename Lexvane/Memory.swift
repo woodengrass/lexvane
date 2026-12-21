@@ -48,6 +48,17 @@ struct FSRS6: Sendable {
         return result.isFinite ? result : nil
     }
 
+    func recognition(_ old: State?, correct: Bool, days: Double, recall: Double?, chance: Double) -> State {
+        let next = step(old, grade: correct ? .good : .again, days: days)!
+        guard correct && chance > 0 else { return next }
+        // P(recalled | correct). Start with even odds until a prior exists.
+        let p = recall ?? 0.5
+        let credit = p / (p + (1 - p) * chance)
+        let lapse = step(old, grade: .again, days: days)!
+        return State(stability: lapse.stability + credit * (next.stability - lapse.stability),
+                     difficulty: lapse.difficulty + credit * (next.difficulty - lapse.difficulty))
+    }
+
     func step(_ previous: State?, grade: Grade, days: Double) -> State? {
         guard days.isFinite, days >= 0 else { return nil }
         let w = weights
@@ -202,7 +213,6 @@ struct MemoryModel: Codable, Sendable {
             if sameDay && (prior.successes > 0 || prior.attemptsToday >= 3) { return }
         }
 
-        let grade: FSRS6.Grade = correct ? .good : .again
         // The prediction precedes this answer. For the update, a lookup or the
         // opposite direction shortens the demonstrated interval, never extends it.
         let elapsed = prior.map { shown.timeIntervalSince($0.at) / 86400 } ?? 0
@@ -219,15 +229,7 @@ struct MemoryModel: Codable, Sendable {
             if let recall, delayed && !simulation {
                 predictions.append(recall + (1 - recall) * chance)
             }
-            var next = models[i].step(old, grade: grade, days: days)!
-            if correct && chance > 0 {
-                // P(recalled | correct). Start with even odds until a prior exists.
-                let p = recall ?? 0.5
-                let credit = p / (p + (1 - p) * chance)
-                let lapse = models[i].step(old, grade: .again, days: days)!
-                next = FSRS6.State(stability: lapse.stability + credit * (next.stability - lapse.stability),
-                                   difficulty: lapse.difficulty + credit * (next.difficulty - lapse.difficulty))
-            }
+            let next = models[i].recognition(old, correct: correct, days: days, recall: recall, chance: chance)
             if old == nil { states.append(next) } else { states[i] = next }
         }
         var record = prior ?? Record(states: states, at: at, day: day, due: at)
@@ -292,9 +294,17 @@ struct MemoryModel: Codable, Sendable {
         func probability(_ state: FSRS6.State?, _ delay: Double) -> Double {
             state.flatMap { model.probability(stability: $0.stability, days: delay) } ?? 0
         }
-        let p = probability(old, days)
-        let good = probability(model.step(old, grade: .good, days: days), horizon)
-        let again = probability(model.step(old, grade: .again, days: days), horizon)
+        let gap = exposures[id].map { ReviewGap(shown: date, exposure: $0) }
+        let demonstrated: Double
+        if case .days(let count) = gap { demonstrated = count } else { demonstrated = 0 }
+        let recall = old.map { probability($0, days) }
+        let chance = 0.25
+        let p = (recall ?? 0) + (1 - (recall ?? 0)) * chance
+        func after(_ correct: Bool) -> Double {
+            probability(model.recognition(old, correct: correct, days: demonstrated,
+                                          recall: recall, chance: chance), horizon)
+        }
+        let good = after(true), again = after(false)
         return max(0, p * good + (1 - p) * again - probability(old, days + horizon))
     }
 
