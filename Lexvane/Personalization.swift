@@ -4,7 +4,7 @@ struct MemorySnapshot: Codable, Equatable, Sendable {
     static let validationHorizon: TimeInterval = 90 * 86400
     var modelVersion = "FSRS-6/fsrs-rs-6.6.2"
     var mappingVersion = "recognition-2"
-    var policyVersion = "local-fit-2/retention-5"
+    var policyVersion = "local-fit-2/retention-6"
     var calibration: ChoiceCalibration.Result?
     let parameters: [Double]
     let fit: MemoryFit.Comparison
@@ -350,25 +350,17 @@ struct DynamicRetention: Codable, Sendable {
         var losses = 0
         let calibrated: Bool?
 
-        init?(_ session: Session, fixedOrder: ArraySlice<String>, candidateOrder: ArraySlice<String>) {
+        init?(_ session: Session) {
             let plan = session.plan
             calibrated = plan.calibrated
             var cutoff = min(session.seconds, plan.budget) / 2
-            var offset = 0
-            // In a sparse rotation, requiring every shared item to be retested in
-            // 14 days discards whole cohorts. Sample at the first disagreement,
-            // before seeing any outcomes. Missing observations still invalidate both arms.
-            if calibrated == true {
-                guard let first = fixedOrder.first, let second = candidateOrder.first, first != second,
-                      let a = session.activities[first], let b = session.activities[second] else { return nil }
-                cutoff = min(cutoff, max(a.seconds, b.seconds))
-            } else if plan.scopeCount > 14 * session.activities.count / 2, !session.activities.isEmpty {
-                let shared = zip(plan.fixed, plan.candidate).prefix { $0 == $1 }.count
-                if shared < min(plan.fixed.count, plan.candidate.count) { offset = shared }
+            // Always start at the head of each real queue. In sparse rotations
+            // shorten the observation horizon before seeing any later answers.
+            if plan.scopeCount > 14 * session.activities.count / 2, !session.activities.isEmpty {
                 cutoff = min(cutoff, 4 * session.seconds / Double(session.activities.count))
             }
-            guard let fixed = session.prefix(fixedOrder.dropFirst(offset), dynamic: false, cutoff: cutoff),
-                  let dynamic = session.prefix(candidateOrder.dropFirst(offset), dynamic: true, cutoff: cutoff) else { return nil }
+            guard let fixed = session.prefix(plan.fixed[...], dynamic: false, cutoff: cutoff),
+                  let dynamic = session.prefix(plan.candidate[...], dynamic: true, cutoff: cutoff) else { return nil }
             day = session.day
             scope = session.plan.scopeCount
             load = session.plan.load
@@ -392,7 +384,6 @@ struct DynamicRetention: Codable, Sendable {
     private var trial = Comparison()
     private var session: Session?
     private var followUps: [FollowUp] = []
-    private var trialDays = Set<Date>()
     private var wins = 0
     private var losses = 0
 
@@ -422,28 +413,11 @@ struct DynamicRetention: Codable, Sendable {
 
     private mutating func advance(to day: Date) {
         expire(at: day)
-        followUps.removeAll { day.timeIntervalSince($0.day) > 14 * 86400 }
+        followUps.removeAll { !$0.awaiting.isEmpty && day.timeIntervalSince($0.day) > 14 * 86400 }
+        settle(day)
         if let session, day > session.day {
-            let plan = session.plan
-            if plan.calibrated == true, day.timeIntervalSince(session.day) <= 14 * 86400 {
-                // Partition the shared scope before any delayed outcomes arrive.
-                // Compare each block in its two planned orders, never reusing a
-                // question or drawing an estimated duration for a missing slot.
-                let ranks = Dictionary(plan.candidate.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-                var reserved = Set(followUps.flatMap(\.awaiting))
-                for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
-                    let observed = plan.fixed.filter { session.activities[$0]?.key.direction == direction && ranks[$0] != nil }
-                    for start in stride(from: 0, to: observed.count, by: 4) {
-                        let block = observed[start...].prefix(4)
-                        let alternative = block.sorted { ranks[$0]! < ranks[$1]! }
-                        guard let pair = FollowUp(session, fixedOrder: block, candidateOrder: alternative[...]),
-                              reserved.isDisjoint(with: pair.awaiting) else { continue }
-                        reserved.formUnion(pair.awaiting)
-                        followUps.append(pair)
-                    }
-                }
-            } else if let pair = FollowUp(session, fixedOrder: plan.fixed[...], candidateOrder: plan.candidate[...]),
-                      day.timeIntervalSince(pair.day) <= 14 * 86400, followUps.isEmpty {
+            if day.timeIntervalSince(session.day) <= 14 * 86400, let pair = FollowUp(session),
+               followUps.allSatisfy({ $0.awaiting.isDisjoint(with: pair.awaiting) }) {
                 followUps.append(pair)
             }
             self.session = nil
@@ -474,23 +448,32 @@ struct DynamicRetention: Codable, Sendable {
         advance(to: day)
         guard let index = followUps.firstIndex(where: { day > $0.day && $0.awaiting.contains(key) }) else { return }
         followUps[index].record(key, correct: correct)
-        guard followUps[index].awaiting.isEmpty else { return }
-        let pair = followUps.remove(at: index)
+        settle(day)
+    }
+
+    // Commit whole study days in planning order, regardless of probe arrival order.
+    private mutating func settle(_ day: Date) {
+        while followUps.first?.awaiting.isEmpty == true {
+            let pair = followUps.removeFirst()
+            include(pair, day: day)
+        }
+    }
+
+    private mutating func include(_ pair: FollowUp, day: Date) {
         if trial.calibrated != pair.calibrated {
             trial = Comparison()
-            trialDays.removeAll()
             trial.calibrated = pair.calibrated
             wins = 0
             losses = 0
         }
-        if trialDays.insert(pair.day).inserted { trial.scope += pair.scope }
+        trial.scope += pair.scope
         trial.load = pair.load
         trial.change.include(pair.change)
         trial.fixed.include(pair.fixed.metrics)
         trial.dynamic.include(pair.dynamic.metrics)
         wins += pair.wins
         losses += pair.losses
-        trial.days = trialDays.count
+        trial.days += 1
         if summary.reason == .insufficientData { summary = trial }
         guard trial.days >= 2 else { return }
         let gain = Double(wins - losses)
@@ -511,7 +494,6 @@ struct DynamicRetention: Codable, Sendable {
         trial.validUntil = day.addingTimeInterval(MemorySnapshot.validationHorizon)
         summary = trial
         trial = Comparison()
-        trialDays.removeAll()
         wins = 0
         losses = 0
     }
