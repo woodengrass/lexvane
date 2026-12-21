@@ -354,7 +354,7 @@ struct LearningSimulation {
                 student.memory.review(id, direction: question.direction, correct: correct, at: at,
                                       day: studyDay, eligible: !peek, seconds: wait + work,
                                       daysLeft: deadlines[id], budget: result.budget, presentedAt: now,
-                                      scopeCount: scope.count, load: load, choices: personalized ? question.options.count : 0)
+                                      scopeCount: scope.count, load: load, choices: student.basic ? 0 : question.options.count)
                 if peek {
                     student.diagnostics.insert(id)
                     result.peeks += 1

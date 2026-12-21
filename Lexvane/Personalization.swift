@@ -3,8 +3,8 @@ import Foundation
 struct MemorySnapshot: Codable, Equatable, Sendable {
     static let validationHorizon: TimeInterval = 90 * 86400
     var modelVersion = "FSRS-6/fsrs-rs-6.6.2"
-    var mappingVersion = "recognition-1"
-    var policyVersion = "local-fit-1/retention-3"
+    var mappingVersion = "recognition-2"
+    var policyVersion = "local-fit-2/retention-4"
     let parameters: [Double]
     let fit: MemoryFit.Comparison
     let retention: DynamicRetention.Comparison

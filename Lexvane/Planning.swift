@@ -179,6 +179,16 @@ struct LearningPlanner: Sendable {
 
         let peak = (load.dropFirst().max() ?? 0) / capacity
         let reviewLoad = max(peak, load[0] / capacity)
+        // Reserve time for both directions of each admission and their subsequent
+        // checks. Use observed question costs and FSRS intervals over two weeks.
+        let typical = recall.isEmpty ? 10 : ids.reduce(0.0) { $0 + (recall[$1] == nil ? 0 : cost($1)) } / Double(recall.count)
+        let model = FSRS6.baseline
+        var projected = load
+        for day in load.indices {
+            let next = day + Int(ceil(model.weights[2]))
+            if next < projected.count { projected[next] += load[day] }
+        }
+        let futurePressure = projected.dropFirst().reduce(0, +) / (14 * capacity)
         var queues: [Goal: [Candidate]] = [:]
         var examPace = 0.0
         for id in ids {
@@ -223,6 +233,13 @@ struct LearningPlanner: Sendable {
                 }
                 if failure && goal != .later { score += 2 }
                 score += deficit + wait + Double(state.gaps) * urgency / 2
+                if goal == .review || goal == .examReview {
+                    let gain = memory.reviewGain(id, direction: direction, at: date, horizon: Double(days ?? 7))
+                    // Compare with the same gain at a typical cost. A missing
+                    // direction must not displace a due review just for being new.
+                    score += min(1.5, gain * (typical / max(0.5, seconds) - 1))
+                    if wait >= 2 { reason += "，久未練習" }
+                }
                 if let p = weak.probability, goal != .later {
                     reason += "（估計 \(Int(p * 100))%，目標 \(Int(target * 100))%）"
                 }
@@ -237,8 +254,11 @@ struct LearningPlanner: Sendable {
 
         // Allocate by seconds served, so an early exit still sees competing goals.
         // Each admission needs room for a later check; protect a small share under overload.
-        let ordinary = max(0.1, min(0.5, 0.85 - peak))
-        let newShare = examPace > 0 ? max(0.3, min(0.7, examPace / capacity)) : ordinary
+        let ordinary = max(0.1, min(0.5, 0.85 - max(peak, futurePressure)))
+        let coverage = examPace / capacity
+        let maintenance = queues[.examReview, default: []].reduce(0) { $0 + $1.cost } / capacity
+        let examShare = coverage / max(0.01, coverage + min(1, maintenance))
+        let newShare = examPace > 0 ? max(0.15, min(0.7, examShare / (1 + futurePressure))) : ordinary
         let weights: [Goal: Double] = [
             .examReview: 1 - newShare, .examNew: newShare,
             .review: (1 - newShare) * (queues[.examReview] == nil ? 1 : 0.25),
@@ -258,6 +278,7 @@ struct LearningPlanner: Sendable {
         var result: [Decision] = []
         var deferred: [Decision] = []
         var omitted: Set<Goal> = []
+        var admitted = 0.0
         // A fractional share can be smaller than one question. Protect one
         // affordable check, then apply the regular share to further checks.
         let reserve = queues[.diagnostic]?.first { $0.cost <= budget }?.cost ?? 0
@@ -270,7 +291,8 @@ struct LearningPlanner: Sendable {
                 let used = spent[goal.rawValue]
                 let lowPriority = goal == .later ||
                     (goal == .diagnostic && used > 0 && used + queue[position].cost > budget * 0.1)
-                let service = lowPriority ? Double.greatestFiniteMagnitude : used / (weights[goal] ?? 1)
+                let crowded = goal == .new && used > 0 && admitted + projected[1] > capacity
+                let service = lowPriority || crowded ? Double.greatestFiniteMagnitude : used / (weights[goal] ?? 1)
                 if service < least {
                     next = goal
                     least = service
@@ -289,6 +311,7 @@ struct LearningPlanner: Sendable {
             }
             positions[goal.rawValue] += 1
             if seconds <= remaining {
+                if goal == .new || goal == .examNew { admitted += seconds }
                 remaining -= seconds
                 spent[goal.rawValue] += seconds
                 result.append(Decision(id: item.id, reason: item.reason, load: reviewLoad))

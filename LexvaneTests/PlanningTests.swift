@@ -3,6 +3,21 @@ import SQLite3
 @testable import Lexvane
 
 final class PlanningTests: XCTestCase {
+    func testTimeLimitedReviewsFavorHigherReturnButEventuallyServeExpensiveWords() {
+        var memory = MemoryModel()
+        let start = now.addingTimeInterval(-7 * 86400)
+        let ids = words.prefix(2).map(\.id)
+        for id in ids {
+            memory.review(id, direction: .englishToChinese, correct: false, at: start, day: start, eligible: true)
+        }
+        func first(_ wait: Int) -> String? {
+            planner.decisions(words: Array(words.prefix(2)), memory: memory, exams: [], diagnostics: [],
+                              seen: [ids[0]: wait, ids[1]: 0], at: now, budget: 30,
+                              costs: [ids[0]: 30, ids[1]: 5]).first?.id
+        }
+        XCTAssertEqual(first(1), ids[1])
+        XCTAssertEqual(first(100), ids[0])
+    }
     private let planner = LearningPlanner()
     private let words = Array(StudyWord.previewWords.prefix(6))
     private let now = Date(timeIntervalSince1970: 1_800_000_000)

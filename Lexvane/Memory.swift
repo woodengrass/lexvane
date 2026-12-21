@@ -23,15 +23,16 @@ struct FSRS6: Sendable {
         factor = expm1(log(0.9) / decay)
     }
 
-    // Binary grading identifies initial stability for Again and Good, and
-    // subsequent recall/lapse growth. Keep the other weights at their priors.
-    static let models: [FSRS6] = [1.0, 0.96, 1.04].flatMap { initial in
-        [0.0, -0.035, 0.035, -0.18, 0.18].map { growth in
+    // Separate successful spacing from lapse recovery; sparse validation still
+    // has to beat the unchanged baseline on future answers.
+    static let models: [FSRS6] = [1.0, 0.96, 1.04, 0.98, 1.02].flatMap { initial in
+        [(0.0, 0.0), (-0.035, -0.035), (0.035, 0.035), (-0.18, -0.18), (0.18, 0.18),
+         (-0.07, 0.07), (0.07, -0.07), (0, -0.1), (0, 0.1)].map { growth, recovery in
             var w = baseline.weights
             w[0] *= initial
             w[2] *= initial
             w[8] += growth
-            w[11] *= exp(growth)
+            w[11] *= exp(recovery)
             return FSRS6(w)
         }
     }
@@ -279,6 +280,22 @@ struct MemoryModel: Codable, Sendable {
         return MemoryStatus(probability: probability, due: record?.due, delayedSuccesses: record?.delayedSuccesses ?? 0,
                             lastDelayedCorrect: record?.lastDelayedCorrect, lastReview: record?.at, label: label,
                             lastExposure: exposures[id])
+    }
+
+    // Expected recall at the horizon with a review now versus leaving the item alone.
+    func reviewGain(_ id: String, direction: Exercise.Direction, at date: Date, horizon: Double) -> Double {
+        let index = fit.model(at: date)
+        let model = FSRS6.models[index]
+        let record = records[MemoryKey(id: id, direction: direction)]
+        let old = record?.states[index]
+        let days = max(0, date.timeIntervalSince(record?.at ?? date) / 86400)
+        func probability(_ state: FSRS6.State?, _ delay: Double) -> Double {
+            state.flatMap { model.probability(stability: $0.stability, days: delay) } ?? 0
+        }
+        let p = probability(old, days)
+        let good = probability(model.step(old, grade: .good, days: days), horizon)
+        let again = probability(model.step(old, grade: .again, days: days), horizon)
+        return max(0, p * good + (1 - p) * again - probability(old, days + horizon))
     }
 
     func target(_ id: String, direction: Exercise.Direction, at: Date, daysLeft: Int?, load: Double) -> Double {
