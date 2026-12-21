@@ -354,7 +354,7 @@ struct LearningSimulation {
                 student.memory.review(id, direction: question.direction, correct: correct, at: at,
                                       day: studyDay, eligible: !peek, seconds: wait + work,
                                       daysLeft: deadlines[id], budget: result.budget, presentedAt: now,
-                                      scopeCount: scope.count, load: load)
+                                      scopeCount: scope.count, load: load, choices: personalized ? question.options.count : 0)
                 if peek {
                     student.diagnostics.insert(id)
                     result.peeks += 1
@@ -432,7 +432,8 @@ struct LearningSimulation {
                 let correct = known || draw(day, i, event + 2) < 1 / Double(policy.choiceCount)
                 if let p = status.probability {
                     result.predictions += 1
-                    result.squaredError += pow(p - (correct ? 1 : 0), 2)
+                    let prediction = p + (1 - p) / Double(policy.choiceCount)
+                    result.squaredError += pow(prediction - (correct ? 1 : 0), 2)
                 }
                 return correct
             }
@@ -530,7 +531,13 @@ extension LearningSimulation {
                       "reached=\(b.reached - a.reached) evidence=\(b.evidence - a.evidence)",
                       "both=\(b.score.both - a.score.both) hardBoth=\(b.hard.both - a.hard.both) atRisk=\(b.atRisk - a.atRisk)")
                 let count = scenario.exams.first { $0.name == a.name }?.items.count ?? scenario.scope.count
-                for check in [a, b, pair.basic.checks[index]] {
+                // A due-first queue can legitimately miss an entire late enrollment block.
+                let basic = pair.basic.checks[index]
+                guard basic.score.english.total == count, basic.score.chinese.total == count,
+                      basic.reached + basic.missing <= count, basic.evidence <= basic.reached else {
+                    throw Failure.invalidProgress(basic.name, basic.day)
+                }
+                for check in [a, b] {
                     guard check.score.english.total == count, check.score.chinese.total == count,
                           check.reached + check.missing <= count, check.evidence <= check.reached,
                           check.day < 30 || (check.score.english.correct > 0 && check.score.chinese.correct > 0

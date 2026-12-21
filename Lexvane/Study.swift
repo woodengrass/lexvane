@@ -894,7 +894,7 @@ enum StudyEvent: Codable {
     }
 
     private func makeCheckpoint(calendar: Calendar) -> Checkpoint {
-        Checkpoint(revision: 2, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+        Checkpoint(revision: 3, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: additions, additionSequence: additionSequence,
@@ -927,7 +927,7 @@ enum StudyEvent: Codable {
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
             guard checkpointDigest(event: event, state: data) == Data(bytes: digest, count: Int(sqlite3_column_bytes(statement, 2))),
                   let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
-                  saved.revision == 2, saved.zone == calendar.timeZone.identifier,
+                  saved.revision == 3, saved.zone == calendar.timeZone.identifier,
                   saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
@@ -2002,7 +2002,7 @@ enum StudyEvent: Codable {
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
                           spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load,
-                          reviewGap: evidence?.reviewGap)
+                          reviewGap: evidence?.reviewGap, choices: answer.exercise.options.count)
             if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
                 pendingCorrections.remove(id)
             }

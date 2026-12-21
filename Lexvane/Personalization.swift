@@ -259,10 +259,8 @@ struct DynamicRetention: Codable, Sendable {
         var activities: [String: Activity] = [:]
         var seconds = 0.0
 
-        // Use the halfway point of the observed session, including feedback and
-        // correction. Never fill a hole in either prefix with an estimated cost.
-        func prefix(_ ids: [String], dynamic: Bool) -> Prefix? {
-            let cutoff = min(seconds, plan.budget) / 2
+        // Compare the same actual seconds on both sides, including feedback.
+        func prefix(_ ids: ArraySlice<String>, dynamic: Bool, cutoff: Double) -> Prefix? {
             var prefix = Prefix()
             for id in ids {
                 guard let activity = activities[id], let ratios = plan.ratios[id] else { return nil }
@@ -292,8 +290,19 @@ struct DynamicRetention: Codable, Sendable {
         var losses = 0
 
         init?(_ session: Session) {
-            guard let fixed = session.prefix(session.plan.fixed, dynamic: false),
-                  let dynamic = session.prefix(session.plan.candidate, dynamic: true) else { return nil }
+            let plan = session.plan
+            var cutoff = min(session.seconds, plan.budget) / 2
+            var offset = 0
+            // In a sparse rotation, requiring every shared item to be retested in
+            // 14 days discards whole cohorts. Sample at the first disagreement,
+            // before seeing any outcomes. Missing observations still invalidate both arms.
+            if plan.scopeCount > 14 * session.activities.count / 2, !session.activities.isEmpty {
+                let shared = zip(plan.fixed, plan.candidate).prefix { $0 == $1 }.count
+                if shared < min(plan.fixed.count, plan.candidate.count) { offset = shared }
+                cutoff = min(cutoff, 4 * session.seconds / Double(session.activities.count))
+            }
+            guard let fixed = session.prefix(plan.fixed.dropFirst(offset), dynamic: false, cutoff: cutoff),
+                  let dynamic = session.prefix(plan.candidate.dropFirst(offset), dynamic: true, cutoff: cutoff) else { return nil }
             day = session.day
             scope = session.plan.scopeCount
             load = session.plan.load

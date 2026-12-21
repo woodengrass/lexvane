@@ -252,7 +252,8 @@ struct ExamForecast: Sendable {
                             seed = seed &* 6364136223846793005 &+ 1442695040888963407
                             let draw = Double(seed >> 11) / 9_007_199_254_740_992
                             let status = model.status(id, direction: activity.direction, at: presentedAt)
-                            let probability = status.probability ?? 1 / Double(activity.options.count)
+                            let recall = status.probability ?? 0
+                            let probability = recall + (1 - recall) / Double(activity.options.count)
                             let daysLeft = deadlines[id]?.first(where: { $0 > presentedAt }).map {
                                 Int(ceil($0.timeIntervalSince(presentedAt) / 86400))
                             }
@@ -261,7 +262,7 @@ struct ExamForecast: Sendable {
                             model.review(id, direction: activity.direction, correct: draw < probability,
                                          at: date, day: day, eligible: eligible, daysLeft: daysLeft,
                                          presentedAt: presentedAt, spacedAtPresentation: shown?.spacedAtPresentation,
-                                         load: shown?.load ?? load, reviewGap: shown?.reviewGap)
+                                         load: shown?.load ?? load, reviewGap: shown?.reviewGap, choices: activity.options.count)
                         }
                         shown = nil
                     }
