@@ -2,70 +2,58 @@ import CryptoKit
 import Foundation
 
 #if !SWIFT_PACKAGE
-// The build validates the full canonical pack once. The signed Info.plist
-// pins the exact pair of pack and runtime index; imports still use decode().
-struct VocabularyIndex: Codable {
-    struct Row: Codable {
+// Only the build host needs the editorial evidence. The signed fingerprint
+// covers both the canonical pack's hash and the complete runtime projection.
+struct VocabularyIndex {
+    struct Row {
         let id, entryID, word, partOfSpeech, meaning: String
         let aliases, excludedSenseIDs: [String]
         let primaryExample, primaryTranslation: String
         let firstUsage: VocabularyPack.FirstUsage?
         let examples, collocations: [VocabularyPack.Usage.Pair]
 
-        // Positional rows avoid parsing the same field names for every sense.
-        func encode(to encoder: Encoder) throws {
-            var fields = encoder.unkeyedContainer()
-            try fields.encode(id)
-            try fields.encode(entryID)
-            try fields.encode(word)
-            try fields.encode(partOfSpeech)
-            try fields.encode(meaning)
-            try fields.encode(primaryExample)
-            try fields.encode(primaryTranslation)
-            try fields.encode(aliases)
-            switch firstUsage {
-            case nil: try fields.encodeNil()
-            case .example: try fields.encode(true)
-            case .phrase:
-                try fields.encode(false)
-                try fields.encode(firstUsage)
+        fileprivate func write(to fields: inout Writer) {
+            for text in [id, entryID, word, partOfSpeech, meaning, primaryExample, primaryTranslation] {
+                fields.string(text)
             }
-            if !excludedSenseIDs.isEmpty || !examples.isEmpty || !collocations.isEmpty {
-                try fields.encode(excludedSenseIDs)
-                try fields.encode(examples)
-                for pair in collocations {
-                    try fields.encode(pair.english)
-                    try fields.encode(pair.translation)
+            fields.list(aliases)
+            switch firstUsage {
+            case nil: fields.number(0)
+            case .example: fields.number(1)
+            case let .phrase(text, translation):
+                fields.number(translation == nil ? 2 : 3)
+                fields.string(text)
+                if let translation { fields.string(translation) }
+            }
+            fields.list(excludedSenseIDs)
+            for pairs in [examples, collocations] {
+                fields.number(pairs.count)
+                for pair in pairs {
+                    fields.string(pair.english)
+                    fields.string(pair.translation)
                 }
             }
         }
 
-        init(from decoder: Decoder) throws {
-            var fields = try decoder.unkeyedContainer()
-            id = try fields.decode(String.self)
-            entryID = try fields.decode(String.self)
-            word = try fields.decode(String.self)
-            partOfSpeech = try fields.decode(String.self)
-            meaning = try fields.decode(String.self)
-            primaryExample = try fields.decode(String.self)
-            primaryTranslation = try fields.decode(String.self)
-            aliases = try fields.decode([String].self)
-            if let example = try fields.decodeIfPresent(Bool.self) {
-                firstUsage = example ? .example : try fields.decode(VocabularyPack.FirstUsage.self)
-            } else { firstUsage = nil }
-            if fields.isAtEnd {
-                excludedSenseIDs = []
-                examples = []
-                collocations = []
-            } else {
-                excludedSenseIDs = try fields.decode([String].self)
-                examples = try fields.decode([VocabularyPack.Usage.Pair].self)
-                var pairs: [VocabularyPack.Usage.Pair] = []
-                while !fields.isAtEnd {
-                    try pairs.append(.init(english: fields.decode(String.self), translation: fields.decode(String.self)))
-                }
-                collocations = pairs
+        fileprivate init(_ fields: inout Reader) throws {
+            id = try fields.string()
+            entryID = try fields.string()
+            word = try fields.string()
+            partOfSpeech = try fields.string()
+            meaning = try fields.string()
+            primaryExample = try fields.string()
+            primaryTranslation = try fields.string()
+            aliases = try fields.list()
+            switch try fields.number() {
+            case 0: firstUsage = nil
+            case 1: firstUsage = .example
+            case 2: firstUsage = .phrase(try fields.string(), translation: nil)
+            case 3: firstUsage = .phrase(try fields.string(), translation: try fields.string())
+            default: throw VocabularyPack.Invalid.integrity
             }
+            excludedSenseIDs = try fields.list()
+            examples = try fields.pairs()
+            collocations = try fields.pairs()
         }
 
         init(_ word: VocabularyPack.Word) {
@@ -97,12 +85,96 @@ struct VocabularyIndex: Codable {
         rows = pack.words.map(Row.init)
     }
 
-    static func digest(_ data: Data, _ index: Data) -> String {
-        var hash = SHA256()
-        hash.update(data: Data("\(data.count):".utf8))
-        hash.update(data: data)
-        hash.update(data: index)
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    fileprivate struct Writer {
+        var data = Data()
+        mutating func number(_ n: Int) {
+            withUnsafeBytes(of: UInt32(n).littleEndian) { data.append(contentsOf: $0) }
+        }
+        mutating func string(_ text: String) {
+            number(text.utf8.count)
+            data.append(contentsOf: text.utf8)
+        }
+        mutating func list(_ values: [String]) {
+            number(values.count)
+            for value in values { string(value) }
+        }
+    }
+
+    fileprivate struct Reader {
+        let bytes: UnsafeRawBufferPointer
+        var offset = 0
+        mutating func number() throws -> Int {
+            guard bytes.count - offset >= 4 else { throw VocabularyPack.Invalid.integrity }
+            defer { offset += 4 }
+            return Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+        }
+        mutating func string() throws -> String {
+            let n = try number()
+            guard n <= bytes.count - offset,
+                  let text = String(validating: bytes[offset..<(offset + n)], as: UTF8.self)
+            else { throw VocabularyPack.Invalid.integrity }
+            offset += n
+            return text
+        }
+        mutating func list() throws -> [String] {
+            var result = [String]()
+            for _ in 0..<(try number()) { result.append(try string()) }
+            return result
+        }
+        mutating func pairs() throws -> [VocabularyPack.Usage.Pair] {
+            var result = [VocabularyPack.Usage.Pair]()
+            for _ in 0..<(try number()) {
+                result.append(try .init(english: string(), translation: string()))
+            }
+            return result
+        }
+    }
+
+    private struct Header: Codable {
+        let sources: [VocabularyPack.Source]
+        let wordlist: VocabularyPack.Wordlist?
+        let version: String
+        let corrections: [VocabularyPack.Correction]
+    }
+
+    func encoded(source: Data) throws -> Data {
+        var fields = Writer()
+        fields.number(1)
+        fields.data.append(contentsOf: SHA256.hash(data: source))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version, corrections: corrections))
+        fields.number(header.count)
+        fields.data.append(header)
+        for row in rows { row.write(to: &fields) }
+        return fields.data
+    }
+
+    static func digest(_ index: Data) -> String {
+        SHA256.hash(data: index).map { String(format: "%02x", $0) }.joined()
+    }
+
+    init(index: Data, digest: String, source: Data? = nil) throws {
+        guard Self.digest(index) == digest else { throw VocabularyPack.Invalid.integrity }
+        let (header, rows) = try index.withUnsafeBytes { bytes -> (Header, [Row]) in
+            var fields = Reader(bytes: bytes)
+            guard try fields.number() == 1, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
+            if let source, !bytes[4..<36].elementsEqual(SHA256.hash(data: source)) { throw VocabularyPack.Invalid.integrity }
+            fields.offset = 36
+            let n = try fields.number()
+            guard n <= bytes.count - fields.offset else { throw VocabularyPack.Invalid.integrity }
+            let header = try JSONDecoder().decode(Header.self, from: Data(bytes[fields.offset..<(fields.offset + n)]))
+            fields.offset += n
+            var rows = [Row]()
+            while fields.offset < bytes.count { rows.append(try Row(&fields)) }
+            guard !rows.isEmpty else { throw VocabularyPack.Invalid.integrity }
+            return (header, rows)
+        }
+        sources = header.sources
+        wordlist = header.wordlist
+        version = header.version
+        corrections = header.corrections
+        self.rows = rows
     }
 }
 #endif

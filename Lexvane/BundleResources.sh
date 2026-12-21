@@ -18,6 +18,7 @@ build_index() {
         return
     fi
     plutil -insert LexvaneIndexSHA256 -string "$fingerprint" "$info"
+    rm -f "$destination"
 }
 
 plutil -create xml1 "$info"

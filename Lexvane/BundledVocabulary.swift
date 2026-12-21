@@ -50,21 +50,23 @@ struct BundledVocabulary {
 
     static func load(from bundle: Bundle = .main) throws -> BundledVocabulary? {
         guard let root = bundle.resourceURL else { return nil }
+        if bundle === Bundle.main,
+           let digest = bundle.object(forInfoDictionaryKey: "LexvaneIndexSHA256") as? String {
+            let index = try Data(contentsOf: root.appending(path: "LexvaneVocabulary.index"), options: .mappedIfSafe)
+            return try indexed(index: index, digest: digest)
+        }
+        guard !FileManager.default.fileExists(atPath: root.appending(path: "LexvaneVocabulary.index").path)
+        else { throw VocabularyPack.Invalid.integrity }
         let data: Data
         do {
             data = try Data(contentsOf: root.appending(path: "LexvaneVocabulary.json"))
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         }
-        if bundle === Bundle.main,
-           let digest = bundle.object(forInfoDictionaryKey: "LexvaneIndexSHA256") as? String,
-           let index = try? Data(contentsOf: root.appending(path: "LexvaneVocabulary.index"), options: .mappedIfSafe),
-           let fast = try? indexed(data: data, index: index, digest: digest) { return fast }
         return try BundledVocabulary(data: data)
     }
 
-    static func indexed(data: Data, index: Data, digest: String) throws -> BundledVocabulary {
-        guard VocabularyIndex.digest(data, index) == digest else { throw VocabularyPack.Invalid.integrity }
-        return try BundledVocabulary(index: JSONDecoder().decode(VocabularyIndex.self, from: index))
+    static func indexed(data: Data? = nil, index: Data, digest: String) throws -> BundledVocabulary {
+        try BundledVocabulary(index: VocabularyIndex(index: index, digest: digest, source: data))
     }
 }

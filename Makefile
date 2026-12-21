@@ -53,7 +53,7 @@ check-vocabulary:
 		Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast,BundledVocabulary}.swift \
 		tools/ContentKit/Sources/VocabularyFormat/VocabularyFormat.swift tools/VocabularyCheck/main.swift -o .agent/VocabularyCheck
 	@set -e; trap 'rm -f .agent/vocabulary-check.jsonl.tmp' EXIT; \
-	.agent/VocabularyCheck "$(VOCABULARY)" > .agent/vocabulary-check.jsonl.tmp; \
+	.agent/VocabularyCheck "$(VOCABULARY)" $(if $(BUNDLED_INDEX),"$(BUNDLED_INDEX)") > .agent/vocabulary-check.jsonl.tmp; \
 	mv .agent/vocabulary-check.jsonl.tmp .agent/vocabulary-check.jsonl; \
 	tail -n 1 .agent/vocabulary-check.jsonl
 
@@ -64,8 +64,8 @@ check-release:
 	xcrun swift tools/ReleaseCheck/main.swift "$(RELEASE_APP)" || status=1; \
 	bash tools/ReleaseCheck/test-privacy.sh "$(RELEASE_APP)" || status=1; \
 	if xcrun swift run --package-path tools/ContentKit contentkit vocabulary verify --root content \
-		--pack "$(RELEASE_APP)/LexvaneVocabulary.json"; then \
-		make check-vocabulary VOCABULARY="$(RELEASE_APP)/LexvaneVocabulary.json" || status=1; \
+		--pack .agent/vocabulary-release/LexvaneVocabulary.json; then \
+		make check-vocabulary VOCABULARY=.agent/vocabulary-release/LexvaneVocabulary.json BUNDLED_INDEX="$(RELEASE_APP)/LexvaneVocabulary.index" || status=1; \
 	else status=1; fi; \
 	exit $$status
 
@@ -75,4 +75,4 @@ archive-release: check-release
 	fi
 	$(RELEASE_BUILD) -derivedDataPath .agent/release-archive -archivePath "$(RELEASE_ARCHIVE)" archive
 	xcrun swift tools/ReleaseCheck/main.swift "$(ARCHIVED_APP)"
-	cmp "$(RELEASE_APP)/LexvaneVocabulary.json" "$(ARCHIVED_APP)/LexvaneVocabulary.json"
+	cmp "$(RELEASE_APP)/LexvaneVocabulary.index" "$(ARCHIVED_APP)/LexvaneVocabulary.index"

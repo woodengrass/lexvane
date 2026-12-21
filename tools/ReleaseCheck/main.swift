@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import CryptoKit
 
 guard CommandLine.arguments.count == 2 else {
     print("用法：xcrun swift tools/ReleaseCheck/main.swift <Lexvane.app>")
@@ -112,12 +113,14 @@ if info["CFBundleExecutable"] as? String == "Lexvane", let binary = resource("Le
     failures.append("缺少 Lexvane 執行檔或 CFBundleExecutable 錯誤")
 }
 
-if let vocabulary = resource("LexvaneVocabulary.json"), !vocabulary.isEmpty {
+if let vocabulary = resource("LexvaneVocabulary.index"), !vocabulary.isEmpty {
+    let hash = SHA256.hash(data: vocabulary).map { String(format: "%02x", $0) }.joined()
+    require(info["LexvaneIndexSHA256"] as? String == hash, "正式詞庫指紋不符")
     for marker in previewMarkers {
-        require(vocabulary.range(of: Data(marker.utf8)) == nil, "LexvaneVocabulary.json 含 Debug 詞條標記：\(marker)")
+        require(vocabulary.range(of: Data(marker.utf8)) == nil, "LexvaneVocabulary.index 含 Debug 詞條標記：\(marker)")
     }
 } else {
-    failures.append("缺少正式詞庫 LexvaneVocabulary.json 或檔案為空，無法驗證詞庫")
+    failures.append("缺少正式詞庫 LexvaneVocabulary.index 或檔案為空，無法驗證詞庫")
 }
 for failure in failures { print("阻塞：\(failure)") }
 if !failures.isEmpty { exit(1) }
