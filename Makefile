@@ -71,7 +71,7 @@ check-vocabulary:
 	mv .agent/vocabulary-check.jsonl.tmp .agent/vocabulary-check.jsonl; \
 	tail -n 1 .agent/vocabulary-check.jsonl
 
-check-release:
+check-release: check-debug-ui
 	@rm -f .agent/vocabulary-check.jsonl
 	$(RELEASE_BUILD) -derivedDataPath "$(RELEASE_DERIVED_DATA)" CODE_SIGNING_ALLOWED=NO clean build
 	status=0; \

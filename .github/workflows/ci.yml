@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -65,6 +66,7 @@ jobs:
 
   check-debug-ui:
     name: Lexvane Debug UI tests
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -100,7 +102,7 @@ jobs:
     outputs:
       reports: ${{ needs.check-app.outputs.reports }}
     steps:
-      - name: Require all check jobs to succeed
+      - name: Require checks for this event to succeed
         env:
           APP_RESULT: ${{ needs.check-app.result }}
           UNIT_RESULT: ${{ needs.check-debug-unit.result }}
@@ -109,8 +111,12 @@ jobs:
         run: |
           printf 'App checks: %s\nDebug unit tests: %s\nDebug UI tests: %s\nTools checks: %s\n' \
             "$APP_RESULT" "$UNIT_RESULT" "$UI_RESULT" "$TOOLS_RESULT"
-          [[ "$APP_RESULT" == success && "$UNIT_RESULT" == success &&
-             "$UI_RESULT" == success && "$TOOLS_RESULT" == success ]]
+          [[ "$APP_RESULT" == success && "$UNIT_RESULT" == success && "$TOOLS_RESULT" == success ]] || exit 1
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|push) [[ "$UI_RESULT" == skipped ]] ;;
+            workflow_dispatch) [[ "$UI_RESULT" == success ]] ;;
+            *) exit 1 ;;
+          esac
 
   deploy:
     name: Deploy reports Worker
