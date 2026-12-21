@@ -116,7 +116,7 @@ struct LearningSimulation {
     private let mixedCosts: Bool
     private let catalog: Catalog
     private let plan: DailyPlan
-    private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)
+    private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 3)
     private let horizons: [Int]
     private let exams: [StudyExam]
     private let scope: [ExamItem]
@@ -334,6 +334,7 @@ struct LearningSimulation {
             result.record(question)
             let card = question.mode == .card
             let delayed = question.mode == .delayed
+            // Assume a 30% chance of revealing at one second, with no direct effect on recall.
             let manual = delayed && draw(day, i, 4) < 0.3
             let wait = delayed ? (manual ? 1.0 : Double(policy.choiceDelaySeconds)) : 0
             let known = draw(day, i, 5) < student.traces[i].recall(question.direction, at: now)
@@ -512,7 +513,7 @@ extension LearningSimulation {
     }
 
     static func runLong(seeds: [UInt64] = [7855, 734, 123]) throws {
-        print("Synthetic engineering checks, policy 1.12. No estimate of human outcomes.",
+        print("Synthetic engineering checks, policy 1.12.1, fixed 3-second delayed-choice baseline. No estimate of human outcomes.",
               "Each day includes outside study of one item. Exam probes occur at midnight; after7d is a read-only delayed probe.",
               "Overrun is measured before matching actual seconds. Fixed = default FSRS + 0.90; both learn durations.")
         let profiles: [(Int, Int, Bool, Double, Double, Int, Bool)] = [
