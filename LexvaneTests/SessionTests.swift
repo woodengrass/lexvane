@@ -823,30 +823,70 @@ final class SessionTests: XCTestCase {
         try JSONDecoder().decode(DelayResults.self, from: JSONEncoder().encode(study.delayExperiment))
     }
 
-    func testDelayCostsIncludeEarlyWaitAndCorrectionAndOnlyIndependentProbesSurviveReplay() throws {
-        let catalog = Catalog.preview
-        var study = try session(delay: 3, catalog: catalog)
-        try study.add(catalog.words)
+    private func presentDelayQuestion(_ study: StudySession, _ word: StudyWord, mode: Exercise.Mode = .delayed,
+                                      reverse: Bool = false, extra: Bool = false) throws -> UUID {
+        let options = mode == .card ? [] : [word] + Array(words.filter { $0 != word }.prefix(3))
+        let exercise = Exercise(entry: word, mode: mode, direction: reverse ? .chineseToEnglish : .englishToChinese,
+                                options: options)
+        let shown = Presentation(id: UUID(), exercise: exercise, version: study.catalog.version, date: now,
+                                 delaySeconds: 3, delayExperimentVersion: mode == .delayed ? ChoiceDelayExperiment.version : nil,
+                                 day: study.plan.savedDay(containing: now), duration: study.estimate(exercise, first: true), extra: extra)
+        try study.record(.shown(shown))
+        return shown.id
+    }
+
+    private func warmedUpDelaySession() throws -> StudySession {
+        let study = try session(delay: 3, catalog: .preview)
+        try study.add(study.catalog.words)
         try study.startActivity()
-        func present(_ word: StudyWord, mode: Exercise.Mode = .delayed, reverse: Bool = false,
-                     extra: Bool = false) throws -> UUID {
-            let options = mode == .card ? [] : [word] + Array(words.filter { $0 != word }.prefix(3))
-            let exercise = Exercise(entry: word, mode: mode, direction: reverse ? .chineseToEnglish : .englishToChinese,
-                                    options: options)
-            let shown = Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: now,
-                                     delaySeconds: 3, delayExperimentVersion: mode == .delayed ? ChoiceDelayExperiment.version : nil,
-                                     day: study.plan.savedDay(containing: now), duration: study.estimate(exercise, first: true), extra: extra)
-            try study.record(.shown(shown))
-            return shown.id
-        }
-        for word in catalog.words.suffix(20) {
-            let id = try present(word)
+        for word in study.catalog.words.suffix(20) {
+            let id = try presentDelayQuestion(study, word)
             now.addTimeInterval(3)
             try study.reveal(false, for: id)
             now.addTimeInterval(2)
             try study.answer(word.id, for: id)
             try study.next(id)
         }
+        return study
+    }
+
+    func testResumingCorrectionPreservesTheSubmittedDelayProbeAndRestartsExposure() throws {
+        let study = try warmedUpDelaySession()
+        for word in words.prefix(2) {
+            let id = try presentDelayQuestion(study, word)
+            now.addTimeInterval(3)
+            try study.reveal(false, for: id)
+            now.addTimeInterval(2)
+            try study.answer(word.id, for: id)
+            try study.next(id)
+        }
+        try study.stopActivity()
+        now.addTimeInterval(2 * 86400)
+        try study.startActivity()
+        for (index, word) in words.prefix(2).enumerated() {
+            let id = try presentDelayQuestion(study, word, mode: .choice)
+            now.addTimeInterval(2)
+            try study.answer(words[2].id, for: id)
+            XCTAssertEqual(study.feedback?.evidence?.independentDelayProbe, true)
+            if index == 1 {
+                try study.stopActivity()
+                now.addTimeInterval(30)
+                try study.startActivity()
+                XCTAssertEqual(study.memory.lastExposure(word.id), now)
+            }
+            now.addTimeInterval(5)
+            try study.next(id)
+            XCTAssertEqual(try delayResults(study).batches.first?.groups[3]?.recall.count, index + 1)
+        }
+        try study.stopActivity()
+        let replay = try session(delay: 3, catalog: .preview)
+        XCTAssertEqual(try delayResults(replay).batches.first?.groups[3]?.recall.count, 2)
+        XCTAssertEqual(replay.memory.lastExposure(words[1].id), now.addingTimeInterval(-5))
+    }
+
+    func testDelayCostsIncludeEarlyWaitAndCorrectionAndOnlyIndependentProbesSurviveReplay() throws {
+        var study = try warmedUpDelaySession()
+        let catalog = study.catalog
         for word in words.prefix(5) {
             if word == words[3] {
                 // Step 23 is delayed. This UUID draws the shorter arm after warm-up.
@@ -862,7 +902,7 @@ final class SessionTests: XCTestCase {
                 XCTAssertEqual(restored.presentation?.delaySeconds, 2)
                 try study.record(.expired(id, now))
             }
-            let id = try present(word)
+            let id = try presentDelayQuestion(study, word)
             now.addTimeInterval(1)
             try study.reveal(true, for: id)
             try study.stopActivity()
@@ -879,11 +919,11 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(study.recent.isEmpty)
         now.addTimeInterval(2 * 86400)
         try study.startActivity()
-        let card = try present(words[2], mode: .card)
+        let card = try presentDelayQuestion(study, words[2], mode: .card)
         try study.reveal(true, for: card)
         try study.rate(true, for: card)
         for word in words.prefix(5) {
-            let id = try present(word, mode: .choice, reverse: word == words[3], extra: word == words[4])
+            let id = try presentDelayQuestion(study, word, mode: .choice, reverse: word == words[3], extra: word == words[4])
             now.addTimeInterval(2)
             try study.answer(word.id, for: id)
             try study.next(id)
@@ -956,6 +996,53 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.todayCompleted, 3)
         XCTAssertEqual(session.todayExtraCompleted, 1)
         XCTAssertEqual(try self.session().todayExtraCompleted, 1)
+    }
+
+    func testLongerDelayDrawCannotStartOverBudgetOrRedrawOnRepeatedPreparation() throws {
+        let study = try session(delay: 3)
+        try study.add(Array(words.prefix(2)))
+        try study.startActivity()
+        for step in 0..<65 {
+            try study.prepareNext()
+            let id = try XCTUnwrap(UUID(uuidString: String(format: "%08X-0000-4000-8000-000000000002", step)))
+            try study.present(XCTUnwrap(study.current), id: id)
+            let shown = try XCTUnwrap(study.presentation)
+            if shown.exercise.mode == .card {
+                now.addTimeInterval(8)
+                try study.reveal(true, for: id)
+                now.addTimeInterval(8.77)
+                try study.rate(true, for: id)
+            } else {
+                if shown.exercise.mode == .delayed {
+                    now.addTimeInterval(Double(shown.delaySeconds))
+                    try study.reveal(false, for: id)
+                }
+                now.addTimeInterval(10)
+                try study.answer(shown.exercise.entry.id, for: id)
+                now.addTimeInterval(0.55)
+                try study.next(id)
+            }
+        }
+        let id = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+        let entry = try XCTUnwrap(study.current)
+        let question = Exercise.make(entry: entry, words: study.catalog.words, step: study.step)
+        let remaining = Double(study.dailyMinutes * 60) - study.spentSeconds
+        let preferred = study.estimate(question, first: false).seconds
+        let longer = study.estimate(question, first: false, delay: 4).seconds
+        XCTAssertEqual(study.delayExperiment.assigned(at: now, id: id), 4)
+        XCTAssertLessThan(preferred, remaining)
+        XCTAssertGreaterThan(longer, remaining)
+        try study.present(entry, id: id)
+        XCTAssertNil(study.presentation?.id)
+        XCTAssertTrue(study.todayFinished)
+        try study.prepareNext()
+        XCTAssertNil(study.current)
+        XCTAssertEqual(study.step, 65)
+        try study.setTodayMinutes(16)
+        let resumed = try show(study)
+        XCTAssertEqual(resumed.id, id)
+        XCTAssertEqual(resumed.delaySeconds, 4)
+        XCTAssertEqual(resumed.duration?.delay, 4)
     }
 
     func testFinishedMinuteSurvivesTravelUntilFourInTheNewTimeZone() throws {
