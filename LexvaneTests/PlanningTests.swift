@@ -89,7 +89,7 @@ final class PlanningTests: XCTestCase {
         XCTAssertEqual(order([exam([3], days: 1)], 60).first, words[3].id)
         var important = exam([5], days: 1)
         important.important = true
-        XCTAssertEqual(order([exam([0], days: 1), important], 10).first, words[5].id)
+        XCTAssertEqual(order([exam([0], days: 1), important], 50).first, words[5].id)
         var expired = exam([5], days: -1)
         expired.important = true
         XCTAssertEqual(order([expired], 60), words.map(\.id))
@@ -233,6 +233,12 @@ final class PlanningTests: XCTestCase {
         let busy = admissions(catalog.suffix(4))
         XCTAssertGreaterThan(busy, 0)
         XCTAssertLessThan(busy, admissions(catalog.prefix(0)))
+        var memory = MemoryModel()
+        for word in catalog.prefix(6) { memory.expose(word.id, at: now) }
+        let ranked = planner.decisions(words: Array(catalog.prefix(18)), memory: memory, exams: [],
+                                       diagnostics: [], seen: [:], at: now, budget: 60, costs: costs)
+        let recent = Set(catalog.prefix(6).map(\.id))
+        XCTAssertEqual(ranked.prefix(6).filter { !recent.contains($0.id) }.count, 1)
     }
 
     func testChineseOptionsShareTheAnswerFormatWhenPossible() {

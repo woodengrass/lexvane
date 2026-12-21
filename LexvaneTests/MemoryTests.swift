@@ -18,6 +18,18 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(try due(4, correct: false), try due(0, correct: false))
     }
 
+    func testReviewGainUsesTimeSinceOppositeDirectionExposure() {
+        var memory = MemoryModel()
+        let now = start.addingTimeInterval(30 * 86400)
+        for (id, day) in [("early", 1), ("recent", 29)] {
+            memory.review(id, direction: forward, correct: true, at: start, day: start, eligible: true)
+            let at = start.addingTimeInterval(Double(day * 86400))
+            memory.review(id, direction: reverse, correct: true, at: at, day: at, eligible: true)
+        }
+        XCTAssertLessThan(memory.reviewGain("recent", direction: forward, at: now, horizon: 7),
+                          memory.reviewGain("early", direction: forward, at: now, horizon: 7))
+    }
+
     // fsrs-rs v6.6.2, 6088949b99d44f46f5328fd7289d209b9a842b68
     // src/inference.rs: next_states, test_memory_state; src/model.rs: step.
     func testFSRSReferenceStates() throws {
