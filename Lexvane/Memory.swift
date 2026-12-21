@@ -141,18 +141,29 @@ struct MemoryModel: Codable, Sendable {
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
+    private var calibration = ChoiceCalibration()
+    private var delayedChoices = 0
+    var canCompareBoundedTargets: Bool { delayedChoices >= 128 }
+
+    func useBoundedTargets(at date: Date) -> Bool {
+        let result = retention.summary
+        return result.reason == .adopted && result.calibrated == true && (result.validUntil ?? .distantPast) >= date
+    }
     var simulation = false
     var hasReviews: Bool { !records.isEmpty }
 
     var snapshot: MemorySnapshot {
-        MemorySnapshot(parameters: FSRS6.models[fit.active].weights, fit: fit.summary, retention: retention.summary)
+        MemorySnapshot(calibration: calibration.accepted, parameters: FSRS6.models[fit.active].weights,
+                       fit: fit.summary, retention: retention.summary)
     }
 
     func snapshot(at date: Date) -> MemorySnapshot {
         var current = self
         current.fit.expire(at: date)
         current.retention.expire(at: date)
-        return current.snapshot
+        var snapshot = current.snapshot
+        snapshot.calibration = calibration.result(at: date)
+        return snapshot
     }
 
     func hasSpacing(_ id: String) -> Bool {
@@ -259,6 +270,10 @@ struct MemoryModel: Codable, Sendable {
         records[key] = record
         guard !simulation else { return }
         if !predictions.isEmpty {
+            if chance > 0, let prediction {
+                delayedChoices += 1
+                calibration.observe(id: id, day: day, predicted: prediction, chance: chance, correct: correct)
+            }
             fit.observe(id: id, at: at, day: day, predictions: predictions, correct: correct)
             if let candidate = fit.pendingDecision {
                 var change = ScheduleChange()
@@ -306,6 +321,10 @@ struct MemoryModel: Codable, Sendable {
         }
         let good = after(true), again = after(false)
         return max(0, p * good + (1 - p) * again - probability(old, days + horizon))
+    }
+
+    func calibrationOffset(at date: Date) -> Double {
+        calibration.result(at: date)?.adjustment ?? 0
     }
 
     func target(_ id: String, direction: Exercise.Direction, at: Date, daysLeft: Int?, load: Double) -> Double {

@@ -4,10 +4,66 @@ struct MemorySnapshot: Codable, Equatable, Sendable {
     static let validationHorizon: TimeInterval = 90 * 86400
     var modelVersion = "FSRS-6/fsrs-rs-6.6.2"
     var mappingVersion = "recognition-2"
-    var policyVersion = "local-fit-2/retention-4"
+    var policyVersion = "local-fit-2/retention-5"
+    var calibration: ChoiceCalibration.Result?
     let parameters: [Double]
     let fit: MemoryFit.Comparison
     let retention: DynamicRetention.Comparison
+}
+
+// Estimate systematic recall error separately from validation of a new queue.
+struct ChoiceCalibration: Codable, Sendable {
+    struct Result: Codable, Equatable, Sendable {
+        let adjustment: Double
+        let expires: Date
+    }
+
+    private var start: Date?
+    private var frozen: Date?
+    private var ids = Set<String>()
+    private var count = 0
+    private var sum = 0.0
+    private var squares = 0.0
+    private var offset = 0.0
+    private(set) var accepted: Result?
+
+    func result(at date: Date) -> Result? {
+        guard let accepted, date <= accepted.expires else { return nil }
+        return accepted
+    }
+
+    mutating func observe(id: String, day: Date, predicted: Double, chance: Double, correct: Bool) {
+        if let start, day.timeIntervalSince(start) > MemorySnapshot.validationHorizon { self = Self() }
+        if let frozen, day <= frozen { return }
+        if start == nil { start = day }
+        guard ids.insert(id).inserted else { return }
+        let actual = correct ? 1.0 : 0.0
+        let expected = predicted + (1 - predicted) * chance
+        count += 1
+        if frozen == nil {
+            sum += (expected - actual) / (1 - chance)
+            guard count >= 64, day != start else { return }
+            offset = min(0.006, max(-0.006, sum / Double(count)))
+            frozen = day
+            ids.removeAll(keepingCapacity: true)
+            count = 0
+            sum = 0
+            return
+        }
+        let adjusted = min(1, max(0, predicted - offset))
+        let error = adjusted + (1 - adjusted) * chance - actual
+        let gain = (expected - actual) * (expected - actual) - error * error
+        sum += gain
+        squares += gain * gain
+        guard count >= 64 else { return }
+        let n = Double(count), mean = sum / n
+        let standardError = sqrt(max(0, squares / n - mean * mean) / (n - 1))
+        let adjustment = offset
+        self = Self()
+        if mean > 0.00005 + 1.645 * standardError {
+            accepted = Result(adjustment: adjustment, expires: day.addingTimeInterval(MemorySnapshot.validationHorizon))
+        }
+    }
 }
 
 enum MemoryDecision: String, Codable, Sendable {
@@ -129,6 +185,7 @@ struct RetentionPlan: Codable, Sendable {
     private(set) var candidate: [String] = []
     private(set) var scopeCount = 0
     private(set) var load = 0.0
+    fileprivate var calibrated: Bool?
     fileprivate var change = ScheduleChange()
     fileprivate var ratios: [String: Ratios] = [:]
 
@@ -178,13 +235,15 @@ struct RetentionPlan: Codable, Sendable {
             }
         }
         result.scopeCount = ids.count + missing.count
+        result.calibrated = memory.canCompareBoundedTargets
         let scheduled = Set(result.fixed).union(result.candidate)
         for id in ids {
             func ratio(_ direction: Exercise.Direction) -> Double {
                 let status = memory.status(id, direction: direction, at: date)
                 guard let p = status.probability else { return 1 }
                 let target = DynamicRetention.proposal(probability: p, successes: status.delayedSuccesses,
-                                                       daysLeft: deadlines[id], load: result.load)
+                                                       daysLeft: deadlines[id], load: result.load,
+                                                       calibrated: result.calibrated == true)
                 let ratio = FSRS6.baseline.interval(stability: 1, target: target)!
                 result.change.add(old: 1, proposed: ratio)
                 return ratio
@@ -240,6 +299,7 @@ struct DynamicRetention: Codable, Sendable {
         var fixed = Metrics()
         var dynamic = Metrics()
         var change = ScheduleChange()
+        var calibrated: Bool?
     }
 
     private struct Activity: Codable, Sendable {
@@ -288,21 +348,27 @@ struct DynamicRetention: Codable, Sendable {
         var awaiting: Set<MemoryKey>
         var wins = 0
         var losses = 0
+        let calibrated: Bool?
 
-        init?(_ session: Session) {
+        init?(_ session: Session, fixedOrder: ArraySlice<String>, candidateOrder: ArraySlice<String>) {
             let plan = session.plan
+            calibrated = plan.calibrated
             var cutoff = min(session.seconds, plan.budget) / 2
             var offset = 0
             // In a sparse rotation, requiring every shared item to be retested in
             // 14 days discards whole cohorts. Sample at the first disagreement,
             // before seeing any outcomes. Missing observations still invalidate both arms.
-            if plan.scopeCount > 14 * session.activities.count / 2, !session.activities.isEmpty {
+            if calibrated == true {
+                guard let first = fixedOrder.first, let second = candidateOrder.first, first != second,
+                      let a = session.activities[first], let b = session.activities[second] else { return nil }
+                cutoff = min(cutoff, max(a.seconds, b.seconds))
+            } else if plan.scopeCount > 14 * session.activities.count / 2, !session.activities.isEmpty {
                 let shared = zip(plan.fixed, plan.candidate).prefix { $0 == $1 }.count
                 if shared < min(plan.fixed.count, plan.candidate.count) { offset = shared }
                 cutoff = min(cutoff, 4 * session.seconds / Double(session.activities.count))
             }
-            guard let fixed = session.prefix(plan.fixed.dropFirst(offset), dynamic: false, cutoff: cutoff),
-                  let dynamic = session.prefix(plan.candidate.dropFirst(offset), dynamic: true, cutoff: cutoff) else { return nil }
+            guard let fixed = session.prefix(fixedOrder.dropFirst(offset), dynamic: false, cutoff: cutoff),
+                  let dynamic = session.prefix(candidateOrder.dropFirst(offset), dynamic: true, cutoff: cutoff) else { return nil }
             day = session.day
             scope = session.plan.scopeCount
             load = session.plan.load
@@ -325,22 +391,26 @@ struct DynamicRetention: Codable, Sendable {
     private(set) var summary = Comparison()
     private var trial = Comparison()
     private var session: Session?
-    private var followUp: FollowUp?
+    private var followUps: [FollowUp] = []
+    private var trialDays = Set<Date>()
     private var wins = 0
     private var losses = 0
 
-    static func proposal(probability: Double?, successes: Int, daysLeft: Int?, load: Double) -> Double {
+    static func proposal(probability: Double?, successes: Int, daysLeft: Int?, load: Double,
+                         calibrated: Bool = false) -> Double {
         guard let probability, load.isFinite, load >= 0 else { return 0.9 }
         let urgency = daysLeft.map { 7 / (7 + Double(max(0, $0))) } ?? 0
         let risk = min(1, max(0, (0.9 - probability) / 0.1))
         let pressure = min(10, max(0, load - 1))
         let relief = successes >= 2 ? pressure * (1 - urgency) * (1 - risk) : 0
-        return 0.9 + 0.003 * urgency + 0.001 * risk - 0.003 * relief
+        let proposed = 0.9 + 0.003 * urgency + 0.001 * risk - 0.003 * relief
+        return calibrated ? max(0.894, proposed) : proposed
     }
 
     func appliedTarget(at: Date, probability: Double?, successes: Int, daysLeft: Int?, load: Double) -> Double {
         guard summary.reason == .adopted, let until = summary.validUntil, at <= until else { return 0.9 }
-        let target = Self.proposal(probability: probability, successes: successes, daysLeft: daysLeft, load: load)
+        let target = Self.proposal(probability: probability, successes: successes, daysLeft: daysLeft, load: load,
+                                   calibrated: summary.calibrated == true)
         // A new budget can be very different from the one that was validated.
         let ratio = FSRS6.baseline.interval(stability: 1, target: target)!
         return abs(ratio - 1) <= Self.maximumIntervalChange ? target : 0.9
@@ -352,18 +422,38 @@ struct DynamicRetention: Codable, Sendable {
 
     private mutating func advance(to day: Date) {
         expire(at: day)
+        followUps.removeAll { day.timeIntervalSince($0.day) > 14 * 86400 }
         if let session, day > session.day {
-            followUp = FollowUp(session)
+            let plan = session.plan
+            if plan.calibrated == true, day.timeIntervalSince(session.day) <= 14 * 86400 {
+                // Partition the shared scope before any delayed outcomes arrive.
+                // Compare each block in its two planned orders, never reusing a
+                // question or drawing an estimated duration for a missing slot.
+                let ranks = Dictionary(plan.candidate.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+                var reserved = Set(followUps.flatMap(\.awaiting))
+                for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                    let observed = plan.fixed.filter { session.activities[$0]?.key.direction == direction && ranks[$0] != nil }
+                    for start in stride(from: 0, to: observed.count, by: 4) {
+                        let block = observed[start...].prefix(4)
+                        let alternative = block.sorted { ranks[$0]! < ranks[$1]! }
+                        guard let pair = FollowUp(session, fixedOrder: block, candidateOrder: alternative[...]),
+                              reserved.isDisjoint(with: pair.awaiting) else { continue }
+                        reserved.formUnion(pair.awaiting)
+                        followUps.append(pair)
+                    }
+                }
+            } else if let pair = FollowUp(session, fixedOrder: plan.fixed[...], candidateOrder: plan.candidate[...]),
+                      day.timeIntervalSince(pair.day) <= 14 * 86400, followUps.isEmpty {
+                followUps.append(pair)
+            }
             self.session = nil
         }
-        // An incomplete follow-up contributes nothing to either arm.
-        if let start = followUp?.day, day.timeIntervalSince(start) > 14 * 86400 { followUp = nil }
     }
 
     mutating func begin(_ plan: RetentionPlan, day: Date) {
         advance(to: day)
         // Disjoint cohorts: one probe cannot validate several policies or dates.
-        guard followUp == nil else { return }
+        guard followUps.isEmpty || plan.calibrated == true else { return }
         if session?.day == day && session?.plan.budget == plan.budget { return }
         session = plan.fixed.isEmpty || plan.candidate.isEmpty ? nil : Session(plan: plan, day: day)
     }
@@ -382,18 +472,25 @@ struct DynamicRetention: Codable, Sendable {
 
     mutating func observe(_ key: MemoryKey, day: Date, correct: Bool) {
         advance(to: day)
-        guard let start = followUp?.day, day > start else { return }
-        followUp?.record(key, correct: correct)
-        guard let pair = followUp, pair.awaiting.isEmpty else { return }
-        followUp = nil
-        trial.scope += pair.scope
+        guard let index = followUps.firstIndex(where: { day > $0.day && $0.awaiting.contains(key) }) else { return }
+        followUps[index].record(key, correct: correct)
+        guard followUps[index].awaiting.isEmpty else { return }
+        let pair = followUps.remove(at: index)
+        if trial.calibrated != pair.calibrated {
+            trial = Comparison()
+            trialDays.removeAll()
+            trial.calibrated = pair.calibrated
+            wins = 0
+            losses = 0
+        }
+        if trialDays.insert(pair.day).inserted { trial.scope += pair.scope }
         trial.load = pair.load
         trial.change.include(pair.change)
         trial.fixed.include(pair.fixed.metrics)
         trial.dynamic.include(pair.dynamic.metrics)
         wins += pair.wins
         losses += pair.losses
-        trial.days += 1
+        trial.days = trialDays.count
         if summary.reason == .insufficientData { summary = trial }
         guard trial.days >= 2 else { return }
         let gain = Double(wins - losses)
@@ -414,6 +511,7 @@ struct DynamicRetention: Codable, Sendable {
         trial.validUntil = day.addingTimeInterval(MemorySnapshot.validationHorizon)
         summary = trial
         trial = Comparison()
+        trialDays.removeAll()
         wins = 0
         losses = 0
     }

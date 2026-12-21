@@ -47,6 +47,7 @@ struct LearningSimulation {
         var planned = 0, completed = 0, graded = 0, reviews = 0, retries = 0
         var cards = 0, delayed = 0, guesses = 0, peeks = 0, skips = 0, exits = 0
         var fit = false, dynamic = false
+        var calibrated = false
         var decisions: UInt64 = 14695981039346656037
 
         mutating func record(_ exercise: Exercise) {
@@ -111,6 +112,7 @@ struct LearningSimulation {
     private let interrupted: Bool
     private let ability: Double
     private let responseTime: Double
+    private let mixedCosts: Bool
     private let catalog: Catalog
     private let plan: DailyPlan
     private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)
@@ -119,9 +121,10 @@ struct LearningSimulation {
     private let scope: [ExamItem]
 
     init(seed: UInt64, days: Int, count: Int, minutes: Int, interrupted: Bool = false,
-         ability: Double? = nil, responseTime: Double = 1, examCount: Int? = nil) {
+         ability: Double? = nil, responseTime: Double = 1, examCount: Int? = nil, mixedCosts: Bool = false) {
         self.ability = ability ?? (interrupted ? 0.72 : 1.2)
         self.responseTime = responseTime
+        self.mixedCosts = mixedCosts
         self.seed = seed
         self.days = days
         self.minutes = minutes
@@ -326,7 +329,9 @@ struct LearningSimulation {
             let manual = delayed && draw(day, i, 4) < 0.3
             let wait = delayed ? (manual ? 1.0 : Double(policy.choiceDelaySeconds)) : 0
             let known = draw(day, i, 5) < student.traces[i].recall(question.direction, at: now)
-            let pace = responseTime * (hard(i) ? 1.3 : 1) * (0.55 + draw(day, i, retry == nil ? 6 : 7))
+            // Persistent item-to-item reading time, independent of memory difficulty.
+            let reading = mixedCosts ? (draw(0, i, 33) < 0.25 ? 2.5 : 0.5) : 1
+            let pace = reading * responseTime * (hard(i) ? 1.3 : 1) * (0.55 + draw(day, i, retry == nil ? 6 : 7))
             let work = pace * (card ? 3.0 : (known ? 5 : 9))
             let submitted = result.seconds + wait + work
             let behavior = draw(day, i, 8)
@@ -402,6 +407,7 @@ struct LearningSimulation {
         }
         result.fit = student.memory.snapshot.fit.reason == .adopted
         result.dynamic = student.memory.snapshot.retention.reason == .adopted
+        result.calibrated = student.memory.calibrationOffset(at: start) != 0
         result.retentionReason = student.memory.snapshot.retention.reason
         result.comparedDays = student.memory.snapshot.retention.days
         return result
@@ -470,7 +476,8 @@ extension LearningSimulation {
                   "reviews=\(sum(\.reviews)) retries=\(sum(\.retries)) graded=\(sum(\.graded))",
                   "cards=\(sum(\.cards)) delayedChoice=\(sum(\.delayed)) guesses=\(sum(\.guesses))",
                   "peeks=\(sum(\.peeks)) skips=\(sum(\.skips)) exits=\(sum(\.exits)) matchedCuts=\(active.filter { $0.naturalSeconds > $0.seconds }.count)",
-                  "fitDays=\(active.filter(\.fit).count) dynamicDays=\(active.filter(\.dynamic).count)")
+                  "fitDays=\(active.filter(\.fit).count) dynamicDays=\(active.filter(\.dynamic).count)",
+                  "calibrationDays=\(active.filter(\.calibrated).count)")
             print("  known=\(check.known)/\(2 * total) missing=\(check.missing) unseen=\(total - check.reached - check.missing) reached=\(check.reached)",
                   "delayedEvidence=\(check.evidence) bothEvidence=\(check.bothEvidence) atRisk=\(check.atRisk)",
                   "enToZh=\(describe(check.score.english)) zhToEn=\(describe(check.score.chinese)) both=\(check.score.both)/\(total)")
@@ -496,19 +503,20 @@ extension LearningSimulation {
         case lostCoverage(Int)
     }
 
-    static func runLong() throws {
+    static func runLong(seeds: [UInt64] = [7855, 734, 123]) throws {
         print("Synthetic engineering checks, policy 1.12. No estimate of human outcomes.",
               "Each day includes outside study of one item. Exam probes occur at midnight; after7d is a read-only delayed probe.",
               "Overrun is measured before matching actual seconds. Fixed = default FSRS + 0.90; both learn durations.")
-        let profiles: [(Int, Int, Bool, Double, Double, Int)] = [
-            (960, 15, false, 1.2, 1, 0), (960, 20, true, 0.72, 1, 6),
-            (360, 5, false, 0.72, 1.3, 1), (360, 5, true, 1.2, 0.8, 3)
+        let profiles: [(Int, Int, Bool, Double, Double, Int, Bool)] = [
+            (960, 15, false, 1.2, 1, 0, false), (960, 20, true, 0.72, 1, 6, false),
+            (360, 5, false, 0.72, 1.3, 1, false), (360, 5, true, 1.2, 0.8, 3, false),
+            (960, 15, false, 1.2, 1, 0, true)
         ]
-        for seed: UInt64 in [7855, 734, 123] {
-          for (count, minutes, interrupted, ability, pace, exams) in profiles {
+        for seed in seeds {
+          for (count, minutes, interrupted, ability, pace, exams, mixed) in profiles {
             let scenario = LearningSimulation(seed: seed, days: 365, count: count, minutes: minutes,
-                                              interrupted: interrupted, ability: ability, responseTime: pace, examCount: exams)
-            print("seed=\(seed) count=\(count) normalMinutes=\(minutes) interrupted=\(interrupted) ability=\(ability) pace=\(pace) exams=\(exams)")
+                                              interrupted: interrupted, ability: ability, responseTime: pace, examCount: exams, mixedCosts: mixed)
+            print("seed=\(seed) count=\(count) normalMinutes=\(minutes) interrupted=\(interrupted) ability=\(ability) pace=\(pace) exams=\(exams) mixed=\(mixed)")
             let pair = scenario.run(includeBasic: true)
             report("basic", pair.basic)
             report("fixed", pair.fixed)

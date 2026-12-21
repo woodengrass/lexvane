@@ -37,7 +37,7 @@
 - 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件），Lexvane target 的 Release 預設值分別為 `https://github.com/woodengrass/lexvane/blob/main/docs/privacy.md`、`service@lexvane.app`（信箱須與 `services/site/release.json` 的 `contactEmail` 一致，環境變數可覆寫；政策連結在官網上線後再改回網站網址，本機與分支須先合併至 `main` 連結才可達）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
-- 執行固定種子等時對照：`.agent/learning-simulation`
+- 執行固定種子等時對照：`.agent/learning-simulation`；獨立驗證可指定不同種子：`.agent/learning-simulation 1019 2027 3037 4051 5059 6073`
 - 安裝回報服務開發工具：`npm --prefix services/reports ci --no-audit --no-fund`
 - 測試本機 Worker 與 D1：`make check-reports`（完整 `make check` 也會執行；首次使用先用 Node 24.22+ 安裝上列工具）
 - 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`

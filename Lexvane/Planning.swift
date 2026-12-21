@@ -94,7 +94,10 @@ struct LearningPlanner: Sendable {
             if diagnostic || status.probability == nil {
                 mode = .choice
             } else if status.lastDelayedCorrect == false || (status.probability ?? 1) < 0.8 {
-                mode = .delayed
+                // If delayed tests consistently fall short of predictions, use
+                // shorter checks for remediation while retaining retrieval practice.
+                let struggling = !fixedTarget && memory.calibrationOffset(at: date) > 0
+                mode = struggling && !step.isMultiple(of: 4) ? .choice : .delayed
             } else if status.delayedSuccesses < 2 || (status.due ?? .distantFuture) <= date {
                 mode = mode == .delayed ? .delayed : .choice
             }
@@ -181,6 +184,7 @@ struct LearningPlanner: Sendable {
 
         let peak = (load.dropFirst().max() ?? 0) / capacity
         let reviewLoad = max(peak, load[0] / capacity)
+        let bounded = candidateTarget ? memory.canCompareBoundedTargets : !fixedTarget && memory.useBoundedTargets(at: date)
         // Reserve time for both directions of each admission and their subsequent
         // checks. Use observed question costs and FSRS intervals over two weeks.
         let typical = recall.isEmpty ? 10 : ids.reduce(0.0) { $0 + (recall[$1] == nil ? 0 : cost($1)) } / Double(recall.count)
@@ -207,7 +211,7 @@ struct LearningPlanner: Sendable {
                 let target: Double
                 if candidateTarget {
                     target = DynamicRetention.proposal(probability: weak.probability, successes: weak.delayedSuccesses,
-                                                       daysLeft: days, load: reviewLoad)
+                                                       daysLeft: days, load: reviewLoad, calibrated: bounded)
                 } else if fixedTarget {
                     target = 0.9
                 } else {
@@ -241,6 +245,12 @@ struct LearningPlanner: Sendable {
                     // direction must not displace a due review just for being new.
                     let efficiency = gain * (typical / max(0.5, seconds) - (weak.probability == nil ? 1 : 0))
                     score += min(1.5, max(-0.25, efficiency))
+                    if bounded && reviewLoad > 1 {
+                        // Under pressure prefer recoverable gaps per second over
+                        // repeatedly spending the entire budget on long lapses.
+                        let readiness = min(1, (weak.probability ?? 0.5) / target)
+                        score += min(2, readiness * typical / max(0.5, seconds))
+                    }
                     if state.gaps > 0 && wait > 0.5 {
                         score += min(2, wait - 0.5)
                     }

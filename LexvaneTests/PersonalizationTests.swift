@@ -2,6 +2,29 @@ import XCTest
 @testable import Lexvane
 
 final class PersonalizationTests: XCTestCase {
+    func testChoiceCalibrationRequiresFutureEvidenceAndExpires() {
+        var memory = MemoryModel()
+        func cohort(_ index: Int, correct: Bool) {
+            for n in 0..<16 {
+                let id = "\(index)-\(n)"
+                let first = date(2 * index), second = date(2 * index + 1)
+                memory.review(id, direction: direction, correct: true, at: first, day: first, eligible: true, choices: 4)
+                memory.review(id, direction: direction, correct: correct, at: second, day: second, eligible: true, choices: 4)
+            }
+        }
+        func offset(_ day: Int) -> Double { memory.calibrationOffset(at: date(day)) }
+        for index in 0..<4 { cohort(index, correct: false) }
+        XCTAssertEqual(offset(7), 0)
+        let frozen = memory
+        for index in 4..<8 { cohort(index, correct: false) }
+        XCTAssertGreaterThan(offset(15), 0)
+        XCTAssertEqual(memory.target("0-0", direction: direction, at: date(15), daysLeft: nil, load: 1), 0.9)
+        XCTAssertEqual(offset(110), 0)
+        memory = frozen
+        for index in 4..<8 { cohort(index, correct: true) }
+        XCTAssertEqual(offset(15), 0)
+    }
+
     private let direction = Exercise.Direction.englishToChinese
 
     private func date(_ day: Int) -> Date {
