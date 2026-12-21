@@ -884,6 +884,11 @@ enum StudyEvent: Codable {
     }
 
     // Derived data only. The event log remains authoritative across calendar, catalog and model changes.
+    private struct SavedBatch: Codable {
+        let id: AdditionBatchID
+        let sequences: [String: Int]
+    }
+
     private struct Checkpoint: Codable {
         let revision: Int
         let zone: String
@@ -894,7 +899,7 @@ enum StudyEvent: Codable {
         let queue: [String]
         let index: Int
         let activeEnrollment: [String]
-        let additions: [String: AdditionMembership]
+        let additions: [SavedBatch]
         let additionSequence: Int
         let examEnrollmentIDs: Set<String>
         let undoableIDs: Set<String>
@@ -958,10 +963,15 @@ enum StudyEvent: Codable {
     }
 
     private func makeCheckpoint(calendar: Calendar) -> Checkpoint {
-        Checkpoint(revision: 3, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+        var batches = [AdditionBatchID: [String: Int]]()
+        for (id, membership) in additions {
+            batches[membership.batch, default: [:]][id] = membership.sequence
+        }
+        return Checkpoint(revision: 4, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    catalogIDs: catalog.words.map(\.id), retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
-                   activeEnrollment: enrolledWords.map(\.id), additions: additions, additionSequence: additionSequence,
+                   activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
+                   additionSequence: additionSequence,
                    examEnrollmentIDs: examEnrollmentIDs, undoableIDs: lastAdditionIDs, corrections: catalog.corrections,
                    excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
@@ -991,13 +1001,17 @@ enum StudyEvent: Codable {
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
             guard checkpointDigest(event: event, state: data) == Data(bytes: digest, count: Int(sqlite3_column_bytes(statement, 2))),
                   let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
-                  saved.revision == 3, saved.zone == calendar.timeZone.identifier,
+                  saved.revision == 4, saved.zone == calendar.timeZone.identifier,
                   saved.catalogVersion == catalog.version, saved.catalogIDs == catalog.words.map(\.id),
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
             enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
             enroll(saved.activeEnrollment)
-            additions = saved.additions
+            for batch in saved.additions {
+                for (id, sequence) in batch.sequences {
+                    additions[id] = AdditionMembership(batch: batch.id, sequence: sequence)
+                }
+            }
             additionSequence = saved.additionSequence
             examEnrollmentIDs = saved.examEnrollmentIDs
             lastAdditionIDs = saved.undoableIDs

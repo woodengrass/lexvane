@@ -82,6 +82,38 @@ struct DurationModel: Codable, Sendable {
         private var mean = 0.0
         private var consistency = 0.0
 
+        init() {}
+
+        // Most per-sense windows are empty or contain one observation.
+        // Avoid keyed sample objects while retaining their exact order and weights.
+        init(from decoder: Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            if fields.isAtEnd { return }
+            step = try fields.decode(Int.self)
+            mean = try fields.decode(Double.self)
+            consistency = try fields.decode(Double.self)
+            while !fields.isAtEnd {
+                let value = try fields.decode(Double.self)
+                let index = try fields.decode(Int.self)
+                guard index >= 0, index < step, step - index <= Self.weights.count else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                sorted.append(Sample(value: value, step: index))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var fields = encoder.unkeyedContainer()
+            guard !sorted.isEmpty else { return }
+            try fields.encode(step)
+            try fields.encode(mean)
+            try fields.encode(consistency)
+            for sample in sorted {
+                try fields.encode(sample.value)
+                try fields.encode(sample.step)
+            }
+        }
+
         mutating func add(_ value: Double) {
             let limit = Self.weights.count
             if step >= limit {

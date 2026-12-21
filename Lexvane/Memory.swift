@@ -117,8 +117,44 @@ enum ReviewGap: Codable, Sendable, Equatable {
 }
 
 struct MemoryModel: Codable, Sendable {
+    // Only the disposable checkpoint contains the candidate vectors. Preserve
+    // Double bits and model order without 45 keyed JSON objects per direction.
+    private struct ModelStates: Codable, Sendable {
+        let values: [FSRS6.State]
+
+        init(_ values: [FSRS6.State]) { self.values = values }
+
+        subscript(index: Int) -> FSRS6.State { values[index] }
+
+        func encode(to encoder: Encoder) throws {
+            var data = Data(capacity: values.count * 16)
+            for state in values {
+                withUnsafeBytes(of: state.stability.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: state.difficulty.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+            }
+            var container = encoder.singleValueContainer()
+            try container.encode(data)
+        }
+
+        init(from decoder: Decoder) throws {
+            let data = try decoder.singleValueContainer().decode(Data.self)
+            guard data.count == FSRS6.models.count * 16 else { throw CocoaError(.fileReadCorruptFile) }
+            values = try data.withUnsafeBytes { bytes in
+                func value(_ offset: Int) -> Double {
+                    Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self)))
+                }
+                return try FSRS6.models.indices.map { i in
+                    let stability = value(i * 16), difficulty = value(i * 16 + 8)
+                    guard (0.001...36500).contains(stability), (1...10).contains(difficulty)
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                    return FSRS6.State(stability: stability, difficulty: difficulty)
+                }
+            }
+        }
+    }
+
     private struct Record: Codable, Sendable {
-        var states: [FSRS6.State]
+        var states: ModelStates
         var at: Date
         var day: Date
         var due: Date
@@ -232,13 +268,7 @@ struct MemoryModel: Codable, Sendable {
         let active = fit.model(at: shown)
         let models = FSRS6.models
         let chance = choices > 1 ? 1 / Double(choices) : 0
-        var states = prior?.states ?? []
-        // A forecast never fits new parameters; only the active and fallback
-        // states can be read, including on the first simulated answer.
-        if simulation && states.isEmpty {
-            let baseline = models[0].recognition(nil, correct: correct, days: days, recall: nil, chance: chance)
-            states = Array(repeating: baseline, count: models.count)
-        }
+        var states = prior?.states.values ?? []
         var predictions: [Double] = []
         for i in models.indices {
             let old = prior?.states[i]
@@ -248,10 +278,14 @@ struct MemoryModel: Codable, Sendable {
                 predictions.append(recall + (1 - recall) * chance)
             }
             let next = models[i].recognition(old, correct: correct, days: days, recall: recall, chance: chance)
-            if i == states.count { states.append(next) } else { states[i] = next }
+            // Forecasts never refit parameters; only the active model and the
+            // baseline (after expiry) can be queried.
+            if simulation && states.isEmpty { states = Array(repeating: next, count: models.count) }
+            else if i == states.count { states.append(next) }
+            else { states[i] = next }
         }
-        var record = prior ?? Record(states: states, at: at, day: day, due: at)
-        record.states = states
+        var record = prior ?? Record(states: ModelStates(states), at: at, day: day, due: at)
+        record.states = ModelStates(states)
         record.at = at
         record.day = day
         record.attemptsToday = sameDay ? record.attemptsToday + 1 : 1
