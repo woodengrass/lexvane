@@ -5,17 +5,22 @@ DERIVED_DATA ?= .agent/build
 XCODEBUILD := xcodebuild -scheme Lexvane -derivedDataPath "$(DERIVED_DATA)" CODE_SIGNING_ALLOWED=NO
 TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate WritingExclusion ContentKit/Migrations
 
-# Swift Testing can report zero after a successful XCTest run.
-XCTEST := awk '{ print } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
+# Stream test output; Swift Testing can report zero after a successful XCTest run.
+XCTEST := awk '{ print; fflush() } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
 	END { if (!ran) { print "Missing nonzero XCTest summary" > "/dev/stderr"; exit 1 } }'
 
-.PHONY: check check-reports check-site check-debug check-release-simulator check-tools
+.PHONY: check check-reports check-site check-debug check-debug-unit check-debug-ui check-release-simulator check-tools
 check: check-reports check-site
 	@$(MAKE) --no-print-directory check-debug
 	@$(MAKE) --no-print-directory check-release-simulator
 	@$(MAKE) --no-print-directory check-tools
 
-check-debug:
+check-debug-unit check-debug-ui: DEBUG_TEST_TIMEOUTS := -test-timeouts-enabled YES \
+	-default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 300
+check-debug-unit: DEBUG_TEST_SELECTION := -skip-testing:LexvaneUITests
+check-debug-ui: DEBUG_TEST_SELECTION := -only-testing:LexvaneUITests
+
+check-debug check-debug-unit check-debug-ui:
 	set -eo pipefail; \
 	if [[ -z "$$UDID" ]]; then \
 		UDID=$$(xcrun simctl list devices available | awk '\
@@ -24,7 +29,7 @@ check-debug:
 			END { print id }'); \
 	fi; \
 	$(XCODEBUILD) -configuration Debug -destination "platform=iOS Simulator,id=$${UDID:?No available iOS 18+ iPhone simulator}" \
-		-parallel-testing-enabled NO test 2>&1 | $(XCTEST)
+		-parallel-testing-enabled NO $(DEBUG_TEST_TIMEOUTS) $(DEBUG_TEST_SELECTION) test 2>&1 | $(XCTEST)
 
 check-release-simulator:
 	$(XCODEBUILD) -configuration Release -destination 'generic/platform=iOS Simulator' build

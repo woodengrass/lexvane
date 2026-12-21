@@ -49,10 +49,36 @@ jobs:
         run: make check-reports
       - name: Check site
         run: make check-site
-      - name: Test Debug app
-        run: make check-debug
       - name: Build Release app
         run: make check-release-simulator
+
+  check-debug-unit:
+    name: Lexvane Debug unit tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test Debug app without UI tests
+        run: make check-debug-unit
+
+  check-debug-ui:
+    name: Lexvane Debug UI tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Boot iPhone 17 simulator
+        run: |
+          UDID=$(xcrun simctl list devices available --json |
+            jq -r '[.devices[][] | select(.name == "iPhone 17")][0].udid // empty')
+          xcrun simctl bootstatus "${UDID:?No available iPhone 17 simulator}" -b
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Test Debug app UI
+        run: make check-debug-ui
 
   check-tools:
     name: Lexvane tools checks
@@ -67,20 +93,24 @@ jobs:
 
   check:
     name: Lexvane checks
-    needs: [check-app, check-tools]
+    needs: [check-app, check-debug-unit, check-debug-ui, check-tools]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       reports: ${{ needs.check-app.outputs.reports }}
     steps:
-      - name: Require both check jobs to succeed
+      - name: Require all check jobs to succeed
         env:
           APP_RESULT: ${{ needs.check-app.result }}
+          UNIT_RESULT: ${{ needs.check-debug-unit.result }}
+          UI_RESULT: ${{ needs.check-debug-ui.result }}
           TOOLS_RESULT: ${{ needs.check-tools.result }}
         run: |
-          printf 'App checks: %s\nTools checks: %s\n' "$APP_RESULT" "$TOOLS_RESULT"
-          [[ "$APP_RESULT" == success && "$TOOLS_RESULT" == success ]]
+          printf 'App checks: %s\nDebug unit tests: %s\nDebug UI tests: %s\nTools checks: %s\n' \
+            "$APP_RESULT" "$UNIT_RESULT" "$UI_RESULT" "$TOOLS_RESULT"
+          [[ "$APP_RESULT" == success && "$UNIT_RESULT" == success &&
+             "$UI_RESULT" == success && "$TOOLS_RESULT" == success ]]
 
   deploy:
     name: Deploy reports Worker
