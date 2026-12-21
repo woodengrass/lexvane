@@ -35,15 +35,15 @@ struct VocabularyIndex {
             }
         }
 
-        fileprivate init(_ fields: inout Reader) throws {
+        fileprivate init(_ fields: inout Reader, previous: inout Previous) throws {
             id = try fields.string()
-            entryID = try fields.string()
+            entryID = try fields.reuse(&previous.entryID, decode: { try $0.string() })
             word = try fields.string()
             partOfSpeech = try fields.string()
             meaning = try fields.string()
             primaryExample = try fields.string()
             primaryTranslation = try fields.string()
-            aliases = try fields.list()
+            aliases = try fields.reuse(&previous.aliases, decode: { try $0.list() })
             switch try fields.number() {
             case 0: firstUsage = nil
             case 1: firstUsage = .example
@@ -100,37 +100,71 @@ struct VocabularyIndex {
         }
     }
 
+    fileprivate struct Previous {
+        var entryID: Field<String>?
+        var aliases: Field<[String]>?
+    }
+
+    fileprivate struct Field<Value> {
+        let offset: Int
+        let count: Int
+        let value: Value
+    }
+
     fileprivate struct Reader {
-        let bytes: UnsafeRawBufferPointer
+        let bytes: UnsafeBufferPointer<UInt8>
         var offset = 0
+
+        mutating func reuse<Value>(_ previous: inout Field<Value>?,
+                                   decode: (inout Self) throws -> Value) rethrows -> Value {
+            // Adjacent senses can share fields if their complete wire bytes match an already validated field.
+            if let previous, previous.count <= bytes.count - offset,
+               memcmp(bytes.baseAddress!.advanced(by: previous.offset),
+                      bytes.baseAddress!.advanced(by: offset), previous.count) == 0 {
+                offset += previous.count
+                return previous.value
+            }
+            let start = offset
+            let value = try decode(&self)
+            previous = Field(offset: start, count: offset - start, value: value)
+            return value
+        }
+
         mutating func number() throws -> Int {
             guard bytes.count - offset >= 4 else { throw VocabularyPack.Invalid.integrity }
             defer { offset += 4 }
-            return Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            let value = UnsafeRawPointer(bytes.baseAddress!).loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            return Int(UInt32(littleEndian: value))
         }
         mutating func string() throws -> String {
             let n = try number()
-            guard n <= bytes.count - offset,
-                  let text = String(validating: bytes[offset..<(offset + n)], as: UTF8.self)
-            else { throw VocabularyPack.Invalid.integrity }
+            guard n <= bytes.count - offset else { throw VocabularyPack.Invalid.integrity }
+            let field = UnsafeBufferPointer(rebasing: bytes[offset..<(offset + n)])
+            guard let text = String(validating: field, as: UTF8.self) else { throw VocabularyPack.Invalid.integrity }
             offset += n
             return text
         }
         mutating func list() throws -> [String] {
+            let count = try number()
+            guard count <= (bytes.count - offset) / 4 else { throw VocabularyPack.Invalid.integrity }
             var result = [String]()
-            for _ in 0..<(try number()) { result.append(try string()) }
+            result.reserveCapacity(count)
+            for _ in 0..<count { result.append(try string()) }
             return result
         }
         mutating func pairs() throws -> [VocabularyPack.Usage.Pair] {
+            let count = try number()
+            guard count <= (bytes.count - offset) / 8 else { throw VocabularyPack.Invalid.integrity }
             var result = [VocabularyPack.Usage.Pair]()
-            for _ in 0..<(try number()) {
+            result.reserveCapacity(count)
+            for _ in 0..<count {
                 result.append(try .init(english: string(), translation: string()))
             }
             return result
         }
     }
 
-    private struct Header: Codable {
+    struct Header: Codable {
         let sources: [VocabularyPack.Source]
         let wordlist: VocabularyPack.Wordlist?
         let version: String
@@ -154,10 +188,11 @@ struct VocabularyIndex {
         SHA256.hash(data: index).map { String(format: "%02x", $0) }.joined()
     }
 
-    init(index: Data, digest: String, source: Data? = nil) throws {
+    static func decode<Value>(index: Data, digest: String, source: Data? = nil,
+                              mapRow: (Row) -> Value) throws -> (header: Header, rows: [Value]) {
         guard Self.digest(index) == digest else { throw VocabularyPack.Invalid.integrity }
-        let (header, rows) = try index.withUnsafeBytes { bytes -> (Header, [Row]) in
-            var fields = Reader(bytes: bytes)
+        return try index.withUnsafeBytes { bytes in
+            var fields = Reader(bytes: bytes.bindMemory(to: UInt8.self))
             guard try fields.number() == 1, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
             if let source, !bytes[4..<36].elementsEqual(SHA256.hash(data: source)) { throw VocabularyPack.Invalid.integrity }
             fields.offset = 36
@@ -165,16 +200,12 @@ struct VocabularyIndex {
             guard n <= bytes.count - fields.offset else { throw VocabularyPack.Invalid.integrity }
             let header = try JSONDecoder().decode(Header.self, from: Data(bytes[fields.offset..<(fields.offset + n)]))
             fields.offset += n
-            var rows = [Row]()
-            while fields.offset < bytes.count { rows.append(try Row(&fields)) }
+            var rows = [Value]()
+            var previous = Previous()
+            while fields.offset < bytes.count { rows.append(mapRow(try Row(&fields, previous: &previous))) }
             guard !rows.isEmpty else { throw VocabularyPack.Invalid.integrity }
             return (header, rows)
         }
-        sources = header.sources
-        wordlist = header.wordlist
-        version = header.version
-        corrections = header.corrections
-        self.rows = rows
     }
 }
 #endif
