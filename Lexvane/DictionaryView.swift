@@ -373,7 +373,7 @@ private struct EntryView: View {
 
     @ViewBuilder private func lookupSuggestion(_ session: StudySession, word: StudyWord) -> some View {
         let day = session.plan.day(containing: session.now())
-        if !session.enrolled.contains(word.id) && session.insights.shouldSuggest(word.id, on: day) {
+        if !session.enrolled.contains(word.id) && session.insights.shouldSuggest(word.id, on: day, entry: session.catalog.dictionary[word.id]) {
             Menu {
                 Section("最近常查") {
                     Button("加入學習", systemImage: "plus.circle") { changeEnrollment(session, word: word) }

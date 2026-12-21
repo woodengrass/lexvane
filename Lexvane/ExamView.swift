@@ -73,7 +73,13 @@ struct ExamListView: View {
                     let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
                     NavigationLink(value: ExamRoute.detail(exam.id)) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(exam.name).font(.headline)
+                            HStack {
+                                if exam.important == true {
+                                    Image(systemName: "star.fill").foregroundStyle(.orange)
+                                        .accessibilityLabel("重要考試")
+                                }
+                                Text(exam.name).font(.headline)
+                            }
                             Text(exam.dateLabel)
                                 .font(.subheadline).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
@@ -149,6 +155,7 @@ private struct ExamEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .body) private var scopeEditorHeight = 84.0
     @State private var name: String
+    @State private var important: Bool
     @State private var date: Date
     @State private var rescheduling = false
     @State private var invalidDate = false
@@ -167,6 +174,7 @@ private struct ExamEditor: View {
         let zone = TimeZone.current
         self.zone = zone
         _name = State(initialValue: original?.name ?? "")
+        _important = State(initialValue: original?.important == true)
         let calendar = StudyExam.calendar(in: zone)
         let today = calendar.startOfDay(for: session.now())
         _date = State(initialValue: calendar.date(byAdding: .day, value: 7, to: today)!)
@@ -180,7 +188,7 @@ private struct ExamEditor: View {
         StudyExam(id: original?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                   deadline: savedSchedule?.deadline ?? calendar.startOfDay(for: date),
                   timeZoneID: savedSchedule?.timeZoneID ?? zone.identifier,
-                  items: items)
+                  items: items, important: important ? true : nil)
     }
 
     private func selectableDates(at now: Date) -> PartialRangeFrom<Date> {
@@ -196,6 +204,7 @@ private struct ExamEditor: View {
                 Section {
                     TextField("考試名稱", text: $name)
                     dateField(exam, at: now)
+                    Toggle("重要考試", isOn: $important)
                 }
                 Section {
                     TextEditor(text: $text)
@@ -485,6 +494,18 @@ private struct ForecastRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("考試當天約 \(memoryRateLabel(rate))").font(.headline)
                     Text("每天學 \(session.normalMinutes) 分鐘").font(.subheadline).foregroundStyle(.secondary)
+                    let progress = scenario.progress
+                    Text("預估涵蓋 \(progress.reached) / \(progress.total)（\(memoryRateLabel(Double(progress.reached) / Double(max(1, progress.total))))）")
+                        .font(.subheadline)
+                    Text("預估記得約 \(Int((rate * Double(progress.available)).rounded())) 個")
+                        .font(.subheadline)
+                    if scenario.gapCount > 0 {
+                        Text("待補強 \(scenario.gapCount) 個 · 再練一遍約 \(max(1, Int(ceil(scenario.gapSeconds / 60)))) 分鐘")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if !progress.missing.isEmpty {
+                        Text("未收錄 \(progress.missing.count) 個").font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
             } icon: {
                 Image(systemName: "chart.line.uptrend.xyaxis")

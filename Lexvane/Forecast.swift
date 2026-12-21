@@ -17,6 +17,8 @@ struct ExamForecast: Sendable {
         let seconds: Double
         let progress: ExamProgress
         let truncated: Bool
+        var gapCount = 0
+        var gapSeconds = 0.0
 
         var dailyTime: String {
             let (minutes, remainder) = Int(seconds.rounded()).quotientAndRemainder(dividingBy: 60)
@@ -271,10 +273,28 @@ struct ExamForecast: Sendable {
                 day = nextDay
                 date = day.addingTimeInterval(offset)
             }
-            return Scenario(title: title, seconds: seconds,
-                            progress: exam.progress(memory: model, at: min(date, exam.deadline),
-                                                    availableIDs: Set(entries.keys)),
-                            truncated: date < exam.deadline && !words.isEmpty)
+            let end = min(date, exam.deadline)
+            var result = Scenario(title: title, seconds: seconds,
+                                  progress: exam.progress(memory: model, at: end, availableIDs: Set(entries.keys)),
+                                  truncated: date < exam.deadline && !words.isEmpty)
+            guard !result.truncated else { return result }
+            for item in exam.items {
+                try Task.checkCancellation()
+                guard let id = item.wordID, let word = entries[id] else { continue }
+                let directions: [Exercise.Direction] = [.englishToChinese, .chineseToEnglish]
+                let needsReview = directions.contains { direction in
+                    let state = model.status(id, direction: direction, at: end)
+                    return state.lastDelayedCorrect != true || (state.probability ?? 0) < 0.9
+                }
+                guard needsReview else { continue }
+                let exercise = planner.exercise(entry: word, catalog: catalog, step: index + result.gapCount,
+                                                policy: policy, paused: paused, memory: model, at: end, diagnostic: false)
+                result.gapCount += 1
+                result.gapSeconds += durations.predict(exercise, first: last[id] == nil, detail: .standard,
+                                                       delay: policy.choiceDelaySeconds,
+                                                       feedbackMS: policy.correctFeedbackMilliseconds).seconds * slowdown
+            }
+            return result
         }
     }
 

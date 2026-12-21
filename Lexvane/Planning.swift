@@ -165,6 +165,7 @@ struct LearningPlanner: Sendable {
 
         var deadlines: [String: Int] = [:]
         var pressure: [String: Double] = [:]
+        var important = Set<String>()
         let capacity = max(budget, 1)
         for exam in active {
             let days = Int(ceil(exam.deadline.timeIntervalSince(date) / 86400))
@@ -172,6 +173,7 @@ struct LearningPlanner: Sendable {
             let gap = scope.reduce(0.0) { $0 + Double(recall[$1]?.gaps ?? 2) * cost($1) }
             let urgency = 1 / Double(days) + min(1, gap / (Double(days) * capacity))
             for id in scope {
+                if exam.important == true { important.insert(id) }
                 deadlines[id] = min(days, deadlines[id] ?? days)
                 pressure[id] = max(pressure[id] ?? 0, urgency)
             }
@@ -237,7 +239,11 @@ struct LearningPlanner: Sendable {
                     let gain = memory.reviewGain(id, direction: direction, at: date, horizon: Double(days ?? 7))
                     // Compare with the same gain at a typical cost. A missing
                     // direction must not displace a due review just for being new.
-                    score += min(1.5, gain * (typical / max(0.5, seconds) - 1))
+                    let efficiency = gain * (typical / max(0.5, seconds) - 1)
+                    score += min(1.5, max(-0.25, efficiency))
+                    if state.gaps > 0 && wait > 0.5 {
+                        score += min(2, wait - 0.5)
+                    }
                     if wait >= 2 { reason += "，久未練習" }
                 }
                 if let p = weak.probability, goal != .later {
@@ -247,6 +253,10 @@ struct LearningPlanner: Sendable {
                 goal = days == nil ? .new : .examNew
                 reason = "新字"
                 if let days { examPace += seconds / Double(days) }
+            }
+            if important.contains(id) {
+                score += 1
+                reason = "重要考試，" + reason
             }
             if let days { reason = "考前剩 \(days) 天：" + reason }
             queues[goal, default: []].append(Candidate(id: id, cost: seconds, score: score, reason: reason))
@@ -259,10 +269,16 @@ struct LearningPlanner: Sendable {
         let maintenance = queues[.examReview, default: []].reduce(0) { $0 + $1.cost } / capacity
         let examShare = coverage / max(0.01, coverage + min(1, maintenance))
         let newShare = examPace > 0 ? max(0.15, min(0.7, examShare / (1 + futurePressure))) : ordinary
+        // At several days of overdue work, protect a first admission but
+        // reserve the remaining capacity for stabilizing the existing scope.
+        let backlog = load[0] / capacity
+        let failures = recall.values.filter { $0.forward.lastDelayedCorrect == false || $0.reverse.lastDelayedCorrect == false }.count
+        let failureRate = Double(failures) / Double(max(1, recall.count))
+        let admissionShare = newShare / max(1, backlog * failureRate)
         let weights: [Goal: Double] = [
-            .examReview: 1 - newShare, .examNew: newShare,
-            .review: (1 - newShare) * (queues[.examReview] == nil ? 1 : 0.25),
-            .new: newShare * (queues[.examNew] == nil ? 1 : 0.25),
+            .examReview: 1 - admissionShare, .examNew: admissionShare,
+            .review: (1 - admissionShare) * (queues[.examReview] == nil ? 1 : 0.25),
+            .new: admissionShare * (queues[.examNew] == nil ? 1 : 0.25),
             .diagnostic: 0.1
         ]
         for goal in Goal.allCases where goal != .new {
@@ -291,7 +307,8 @@ struct LearningPlanner: Sendable {
                 let used = spent[goal.rawValue]
                 let lowPriority = goal == .later ||
                     (goal == .diagnostic && used > 0 && used + queue[position].cost > budget * 0.1)
-                let crowded = goal == .new && used > 0 && admitted + projected[1] > capacity
+                let crowded = goal == .new && used > 0 && (admitted + projected[1] > capacity ||
+                    admitted * 4 > (1 - futurePressure) * 14 * capacity)
                 let service = lowPriority || crowded ? Double.greatestFiniteMagnitude : used / (weights[goal] ?? 1)
                 if service < least {
                     next = goal

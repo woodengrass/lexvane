@@ -75,6 +75,25 @@ struct PracticeView: View {
                         dailyTime
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dailyTimeHeight = $0 }
                             .padding(.top, gap)
+                        if path.isEmpty, !session.enrolledWords.isEmpty, session.recentUsage.remind,
+                           let seconds = session.recentUsage.seconds {
+                            let day = session.plan.day(containing: session.now())
+                            HStack {
+                                Button("近期平均每天 \(Int((seconds / 60).rounded())) 分鐘，調整時間？") {
+                                    showingDailyTime = true
+                                }
+                                Button("稍後提醒", systemImage: "xmark") {
+                                    do { try session.record(.insight(.deferred(day))) } catch { failed = true }
+                                }
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .font(.subheadline)
+                            .onAppear {
+                                guard session.insights.reminded != day else { return }
+                                do { try session.record(.insight(.reminded(day))) } catch { failed = true }
+                            }
+                        }
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 24)

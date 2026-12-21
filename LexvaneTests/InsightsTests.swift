@@ -48,6 +48,23 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(pending(at: day(93)), [])
     }
 
+    func testEntryFrequencyOnlyReinforcesRepeatedTargetSenses() {
+        var history = StudyInsights()
+        let senses = ["a", "b", "c"].map {
+            DictionarySense(StudyWord(id: $0, word: "issue", aliases: [], partOfSpeech: "n",
+                                      meaning: $0, example: "", translation: ""))
+        }
+        let entry = DictionaryEntry(id: "issue", senses: senses)
+        for (i, id) in ["a", "b", "a"].enumerated() {
+            history.open(id, at: day(i), day: day(i))
+        }
+        XCTAssertTrue(history.shouldSuggest("a", on: day(2), entry: entry))
+        XCTAssertFalse(history.shouldSuggest("b", on: day(2), entry: entry))
+        XCTAssertFalse(history.shouldSuggest("c", on: day(2), entry: entry))
+        history.apply(.dismissLookup("a", day(2)))
+        XCTAssertFalse(history.shouldSuggest("a", on: day(3), entry: entry))
+    }
+
     func testAbsenceAndPartialDaysInformForecastWithoutPromptingTooSoon() {
         var history = StudyInsights()
         history.planned(on: day(0), minutes: 10, target: 30, available: true)

@@ -11,6 +11,8 @@ struct StudyExam: Codable, Identifiable, Hashable {
     let deadline: Date
     let timeZoneID: String
     let items: [ExamItem]
+    // Older exams and backups have no flag.
+    var important: Bool? = nil
 
     var timeZone: TimeZone { TimeZone(identifier: timeZoneID) ?? .current }
 

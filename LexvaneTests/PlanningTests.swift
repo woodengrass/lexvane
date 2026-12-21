@@ -87,6 +87,12 @@ final class PlanningTests: XCTestCase {
         XCTAssertEqual(constrained, order([near, later], 10))
         XCTAssertEqual(order([exam([3], days: -1)], 60), words.map(\.id))
         XCTAssertEqual(order([exam([3], days: 1)], 60).first, words[3].id)
+        var important = exam([5], days: 1)
+        important.important = true
+        XCTAssertEqual(order([exam([0], days: 1), important], 10).first, words[5].id)
+        var expired = exam([5], days: -1)
+        expired.important = true
+        XCTAssertEqual(order([expired], 60), words.map(\.id))
     }
 
     func testOverdueFailuresShareEarlyBudgetWithNewExamCoverage() {

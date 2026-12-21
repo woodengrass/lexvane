@@ -6,6 +6,18 @@ final class MemoryTests: XCTestCase {
     private let forward = Exercise.Direction.englishToChinese
     private let reverse = Exercise.Direction.chineseToEnglish
 
+    func testCorrectChoiceDiscountDependsOnGuessProbability() throws {
+        func due(_ count: Int, correct: Bool = true) throws -> Date {
+            var memory = MemoryModel()
+            memory.review("x", direction: forward, correct: correct, at: start, day: start,
+                          eligible: true, choices: count)
+            return try XCTUnwrap(memory.status("x", direction: forward, at: start).due)
+        }
+        XCTAssertLessThan(try due(2), try due(4))
+        XCTAssertLessThan(try due(4), try due(0))
+        XCTAssertEqual(try due(4, correct: false), try due(0, correct: false))
+    }
+
     // fsrs-rs v6.6.2, 6088949b99d44f46f5328fd7289d209b9a842b68
     // src/inference.rs: next_states, test_memory_state; src/model.rs: step.
     func testFSRSReferenceStates() throws {
