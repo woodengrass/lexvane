@@ -2,6 +2,43 @@ import XCTest
 @testable import Lexvane
 
 final class PersonalizationTests: XCTestCase {
+    func testWholeOrderCannotLoseAtHalfTimeAndWinFromLocalSwaps() throws {
+        let ids = (0..<64).map { "item\($0)" }
+        let candidate = (0..<16).reversed().flatMap { group in
+            [1, 0, 2, 3].map { ids[group * 4 + $0] }
+        }
+        func evaluate(reverse: Bool) throws -> DynamicRetention.Comparison {
+            var retention = DynamicRetention()
+            for day in [0, 2] {
+                let start = date(day)
+                let encoded = try JSONEncoder().encode(RetentionPlan.make(words: [], memory: MemoryModel(), exams: [],
+                    diagnostics: [], seen: [:], at: start, budget: 640, costs: [:]))
+                var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+                json["fixed"] = ids
+                json["candidate"] = candidate
+                json["scopeCount"] = ids.count
+                json["calibrated"] = true
+                json["ratios"] = Dictionary(uniqueKeysWithValues: ids.map { ($0, ["forward": 1, "reverse": 1]) })
+                json["change"] = ["count": 64, "total": 0, "maximum": 0]
+                let plan = try JSONDecoder().decode(RetentionPlan.self, from: JSONSerialization.data(withJSONObject: json))
+                retention.begin(plan, day: start)
+                for id in ids {
+                    retention.complete(MemoryKey(id: id, direction: direction), at: start, day: start, seconds: 10, stability: 1)
+                }
+                for i in reverse ? Array(ids.indices.reversed()) : Array(ids.indices) {
+                    retention.observe(MemoryKey(id: ids[i], direction: direction), day: date(day + 1),
+                                      correct: i < 32 ? i % 4 == 1 || i % 4 == 2 : i % 4 == 0)
+                }
+            }
+            return retention.summary
+        }
+        let result = try evaluate(reverse: false)
+        XCTAssertEqual(result, try evaluate(reverse: true))
+        XCTAssertEqual(result.fixed.correct, 32)
+        XCTAssertEqual(result.dynamic.correct, 16)
+        XCTAssertEqual(result.reason, .noGain)
+    }
+
     func testChoiceCalibrationRequiresFutureEvidenceAndExpires() {
         var memory = MemoryModel()
         func cohort(_ index: Int, correct: Bool) {
