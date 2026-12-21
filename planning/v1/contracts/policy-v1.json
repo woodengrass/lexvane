@@ -1,6 +1,6 @@
 {
   "schema_version": 12,
-  "policy_version": "1.12",
+  "policy_version": "1.12.1",
   "product": {
     "_note": "產品規則必須遵守，數值可配置並版本化。",
     "self_rating_enabled": true,
@@ -30,7 +30,7 @@
       "incorrect_continue_excludes_back_navigation_report_and_scrolling": true,
       "choice_directions": ["en_to_zh", "zh_to_en"],
       "choice_count": 4,
-      "choice_delay_seconds": 4,
+      "choice_delay_seconds": 3,
       "early_reveal_allowed": true,
       "record_actual_choice_reveal": true,
       "waiting_is_grading_or_recall_evidence": false,
