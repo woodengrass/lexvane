@@ -170,6 +170,11 @@ private struct BackupReplay {
             let question = item.exercise
             try require(current == nil && shown.insert(item.id).inserted && !item.version.isEmpty
                         && enrolled(question.entry.id) && (0...30).contains(item.delaySeconds))
+            if let version = item.delayExperimentVersion {
+                guard version == ChoiceDelayExperiment.version else { throw BackupFailure.incompatible }
+                try require(question.mode == .delayed && (2...4).contains(item.delaySeconds)
+                            && item.duration?.delay == item.delaySeconds)
+            }
             if item.version != session.catalog.version { unverified.remove(question.entry.id) }
             if question.mode == .card { try require(question.options.isEmpty) }
             else {

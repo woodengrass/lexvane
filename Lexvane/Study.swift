@@ -63,6 +63,11 @@ struct PracticePolicy: Decodable {
         self.correctFeedbackMilliseconds = correctFeedbackMilliseconds ?? 550
     }
 
+    func withDelay(_ seconds: Int) -> PracticePolicy {
+        PracticePolicy(choiceCount: choiceCount, choiceDelaySeconds: seconds, retryGapWords: retryGapWords,
+                       correctFeedbackMilliseconds: correctFeedbackMilliseconds)
+    }
+
     private enum CodingKeys: CodingKey {
         case choiceCount, choiceDelaySeconds, retryGapWords, correctFeedbackMilliseconds
     }
@@ -459,6 +464,8 @@ struct Presentation: Codable, Identifiable {
     let version: String
     let date: Date
     let delaySeconds: Int
+    var delayExperimentVersion: Int?
+    var delayObservationClosed: Bool?
     var day: StudyDay?
     var duration: DurationEstimate?
     var probability: Double?
@@ -503,6 +510,7 @@ struct ReviewEvidence: Codable {
     let budget: Double
     var spacedAtPresentation: Bool?
     var load: Double?
+    var independentDelayProbe: Bool?
 }
 
 // Consecutive new words usually share a reason and their original enrollment order.
@@ -673,6 +681,7 @@ enum StudyEvent: Codable {
     private(set) var generation = 0
     var memory = MemoryModel()
     var durations = DurationModel()
+    private(set) var delayExperiment = ChoiceDelayExperiment()
     var exams: [StudyExam] = []
     private var activeExams: (from: Date, until: Date, deadlines: [String: Date], missing: Int)?
     var insights = StudyInsights()
@@ -797,7 +806,7 @@ enum StudyEvent: Codable {
         SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL)")
     }
 
-    init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4),
+    init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 3),
          calendar: Calendar? = nil, history: AnswerHistory = .full, populate: ((OpaquePointer) throws -> Void)? = nil,
          validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         followsSystemCalendar = calendar == nil
@@ -1039,6 +1048,7 @@ enum StudyEvent: Codable {
         let paused: Set<Exercise.QuestionID>
         let exams: [StudyExam]
         let insights: StudyInsights
+        let delayExperiment: ChoiceDelayExperiment?
         let plannedDay: Date?
         let comparisonDay: StudyDay?
         let needsPlan: Bool
@@ -1136,7 +1146,7 @@ enum StudyEvent: Codable {
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
                    answers: Array(answers.suffix(2)), feedback: feedback != nil, selection: selection, paused: paused,
-                   exams: exams, insights: insights,
+                   exams: exams, insights: insights, delayExperiment: delayExperiment,
                    plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
                    reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
                    completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, extraRound: extraRound,
@@ -1214,6 +1224,7 @@ enum StudyEvent: Codable {
             paused = saved.paused
             memory = checkpoint.memory
             durations = checkpoint.durations
+            delayExperiment = saved.delayExperiment ?? ChoiceDelayExperiment()
             exams = saved.exams
             insights = saved.insights
             plannedDay = saved.plannedDay
@@ -1278,6 +1289,7 @@ enum StudyEvent: Codable {
         copy.paused = paused
         copy.memory = memory
         copy.durations = durations
+        copy.delayExperiment = delayExperiment
         copy.exams = exams
         copy.insights = insights
         copy.plannedDay = plannedDay
@@ -1351,9 +1363,13 @@ enum StudyEvent: Codable {
         }
     }
 
-    func estimate(_ exercise: Exercise, first: Bool) -> DurationEstimate {
+    func planningPolicy(at date: Date) -> PracticePolicy {
+        policy.choiceDelaySeconds == 3 ? policy.withDelay(delayExperiment.preferred(at: date)) : policy
+    }
+
+    func estimate(_ exercise: Exercise, first: Bool, delay: Int? = nil) -> DurationEstimate {
         durations.predict(exercise, first: first, detail: exercise.mode == .card ? cardHistory.detail(exercise.entry, first: first) : .standard,
-                          delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
+                          delay: delay ?? planningPolicy(at: now()).choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
     }
 
     struct ForecastQueue: Sendable {
@@ -1410,6 +1426,7 @@ enum StudyEvent: Codable {
     private func plannedCount(minutes: Int, words: [StudyWord], starting start: Int = 0, at date: Date) -> Int {
         guard !words.isEmpty else { return 0 }
         let diagnostics = diagnosticIDs
+        let delay = planningPolicy(at: date).choiceDelaySeconds
         let regularPresentation = usesSeparateExtraQueue(presentation) ? nil : presentation
         let skipCurrent = regularPresentation?.extra == true ||
             (regularPresentation != nil && submissionDay.map { $0 != plan.day(containing: date) } == true)
@@ -1426,7 +1443,7 @@ enum StudyEvent: Codable {
             } else {
                 let position = step + offset - (regularPresentation == nil ? 0 : 1)
                 let question = exercise(word, step: position, at: date, diagnostics: diagnostics, pending: unique)
-                cost = estimate(question, first: unique && lastRegularStep[word.id] == nil).seconds
+                cost = estimate(question, first: unique && lastRegularStep[word.id] == nil, delay: delay).seconds
             }
             guard plan.canBegin(remainingSeconds: remaining, estimatedSeconds: cost) else { break }
             remaining -= cost
@@ -1541,9 +1558,9 @@ enum StudyEvent: Codable {
                              estimatedSeconds: estimate(question, first: false).seconds) ? word : nil
     }
 
-    // Before first exposure a word's question mix depends on its position,
-    // not wall time. Only consecutive budget edits can reuse these costs.
-    @ObservationIgnored private var newWordCosts: [String: Double] = [:]
+    // The preferred delay can expire between consecutive budget edits.
+    private typealias NewWordCosts = (delay: Int, seconds: [String: Double])
+    @ObservationIgnored private var newWordCosts: NewWordCosts?
 
     private struct Schedule {
         let event: StudyEvent
@@ -1551,7 +1568,7 @@ enum StudyEvent: Codable {
         let reasons: [String: String]
         let ranking: Data
         let hasLookup: Bool
-        let newWordCosts: [String: Double]
+        let newWordCosts: NewWordCosts
     }
 
     private func schedule(at date: Date, continuing: Bool = false, extraPractice: Bool = false,
@@ -1562,7 +1579,8 @@ enum StudyEvent: Codable {
         let seen = lastRegularStep.mapValues { step - $0 }
         let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
         let history = cardHistory
-        var reusable = newWordCosts
+        let policy = planningPolicy(at: date)
+        var reusable = newWordCosts.flatMap { $0.delay == policy.choiceDelaySeconds ? $0.seconds : nil } ?? [:]
         let costs = PlanningCosts(words: enrolledWords, minimum: durations.minimumSeconds) {
             [step, lastRegularStep, planner, catalog, policy, paused, memory, durations, retries, priority, nextPriority] offset, word in
             let first = lastRegularStep[word.id] == nil
@@ -1613,7 +1631,8 @@ enum StudyEvent: Codable {
         let event = StudyEvent.planned(day: plan.savedDay(day), order: nil, target: count, load: decisions.first?.load,
                                        comparison: comparison, keepProgress: keepProgress)
         return Schedule(event: event, queue: ranked, reasons: reasons, ranking: try JSONEncoder().encode(ranking),
-                        hasLookup: ranking.labels.contains { $0.contains("查詢") }, newWordCosts: reusable)
+                        hasLookup: ranking.labels.contains { $0.contains("查詢") },
+                        newWordCosts: (policy.choiceDelaySeconds, reusable))
     }
 
     private(set) var hasLookupHistory = false
@@ -1632,7 +1651,6 @@ enum StudyEvent: Codable {
         try check(sqlite3_exec(db, """
             PRAGMA secure_delete = ON;
             DELETE FROM study_checkpoint;
-            DELETE FROM events WHERE expires IS NOT NULL;
             DELETE FROM repeat_exposure;
             """, nil, nil, nil), expected: SQLITE_OK, database: db)
         let decoder = JSONDecoder()
@@ -1653,7 +1671,9 @@ enum StudyEvent: Codable {
                 }
             }
         }
-        try withStatement(db, sql: "SELECT id, data FROM events ORDER BY id") { statement in
+        // Preserve a break in an unfinished trial without keeping the lookup or its date.
+        var interrupted = Set<String>()
+        try withStatement(db, sql: "SELECT id, data FROM events ORDER BY id DESC") { statement in
             while true {
                 let code = sqlite3_step(statement)
                 if code == SQLITE_DONE { break }
@@ -1661,11 +1681,13 @@ enum StudyEvent: Codable {
                 guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
                 let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
                 let event = try decoder.decode(StudyEvent.self, from: data)
-                if let updated = removingLookupDetails(from: event) {
+                if let updated = removingLookupDetails(from: event, interrupted: &interrupted) {
                     changes.append((sqlite3_column_int64(statement, 0), try encoder.encode(updated)))
                 }
             }
         }
+        try check(sqlite3_exec(db, "DELETE FROM events WHERE expires IS NOT NULL", nil, nil, nil),
+                  expected: SQLITE_OK, database: db)
         try withStatement(db, sql: "UPDATE events SET data = ? WHERE id = ?") { statement in
             for (id, data) in changes {
                 try data.withUnsafeBytes { bytes in
@@ -1680,16 +1702,25 @@ enum StudyEvent: Codable {
         }
     }
 
-    private func removingLookupDetails(from event: StudyEvent) -> StudyEvent? {
+    private func removingLookupDetails(from event: StudyEvent, interrupted: inout Set<String>) -> StudyEvent? {
         switch event {
+        case .opened(let id, _, let displaying):
+            interrupted.insert(id)
+            interrupted.formUnion(displaying ?? [])
+            return nil
+        case .exposed(let ids, _):
+            interrupted.formUnion(ids)
+            return nil
         case .recognized(let id, let option, let choice, let date, var evidence?):
             guard let exposure = evidence.lastExposure else { return nil }
             evidence.reviewGap = ReviewGap(shown: evidence.presentedAt ?? date, exposure: exposure)
             evidence.lastExposure = nil
             return .recognized(id, optionID: option, choice: choice, date, evidence: evidence)
         case .shown(var shown):
+            let closed = interrupted.remove(shown.exercise.entry.id) != nil && shown.delayExperimentVersion != nil
             let pending = shown.id == presentation?.id && feedback == nil && shown.exercise.mode != .card
-            guard pending || shown.reason?.contains("查詢") == true else { return nil }
+            guard closed || pending || shown.reason?.contains("查詢") == true else { return nil }
+            if closed { shown.delayObservationClosed = true }
             if shown.reason?.contains("查詢") == true { shown.reason = "一般複習" }
             if pending { shown.reviewGap = reviewGap(for: shown) }
             return .shown(shown)
@@ -1825,6 +1856,7 @@ enum StudyEvent: Codable {
         index -= queue.prefix(index).filter { removed.contains($0.id) }.count
         queue.removeAll { removed.contains($0.id) }
         for id in removed {
+            remember(.endDelayObservation(id))
             retries.removeValue(forKey: id)
             priority.removeValue(forKey: id)
             nextPriority.removeValue(forKey: id)
@@ -1883,11 +1915,13 @@ enum StudyEvent: Codable {
         return (enrolled.count + missing.count, days)
     }
 
-    func present(_ entry: StudyWord) throws {
+    func present(_ entry: StudyWord, id: UUID = UUID()) throws {
         guard current == entry, feedback == nil, presentation == nil else { return }
         let date = now()
         let exercise = exercise(entry, step: step, at: date, diagnostics: diagnosticIDs)
-        let duration = estimate(exercise, first: lastRegularStep[entry.id] == nil)
+        let experimental = policy.choiceDelaySeconds == 3 && exercise.mode == .delayed && !nextExtra
+        let delay = experimental ? delayExperiment.assigned(at: date, id: id) : planningPolicy(at: date).choiceDelaySeconds
+        let duration = estimate(exercise, first: lastRegularStep[entry.id] == nil, delay: delay)
         let probability = memory.status(entry.id, direction: exercise.direction, at: date).probability
         let scope = scope(for: entry.id, at: date)
         var reason = nextExtra && extraRound != nil ? "額外複習" : reasons[entry.id] ?? "加入學習"
@@ -1901,8 +1935,9 @@ enum StudyEvent: Codable {
         // Shown events never expire. An explicit reference distinguishes reuse from legacy missing evidence.
         let snapshot = memory.snapshot(at: date)
         let reuse = snapshot == lastSnapshot
-        try record(.shown(Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: date,
-                                       delaySeconds: policy.choiceDelaySeconds, day: plan.savedDay(containing: date),
+        try record(.shown(Presentation(id: id, exercise: exercise, version: catalog.version, date: date,
+                                       delaySeconds: delay, delayExperimentVersion: experimental ? ChoiceDelayExperiment.version : nil,
+                                       day: plan.savedDay(containing: date),
                                        duration: duration, probability: probability, snapshot: reuse ? nil : snapshot,
                                        inheritsSnapshot: reuse ? true : nil,
                                        reason: reason, extra: nextExtra, scopeCount: scope.count,
@@ -1957,10 +1992,20 @@ enum StudyEvent: Codable {
         let gap = reviewGap(for: presentation)
         let eligible = presentation.version == catalog.version && presentation.day.map(plan.localStart) == day && date >= presentation.date
             && gap != .revealed
+        // Lookup events expire separately. Only a day or more after the last unassisted
+        // review in this direction can the answer measure recall of that review.
+        let independent: Bool
+        if case .days = gap {
+            let status = memory.status(question.entry.id, direction: question.direction, at: date)
+            independent = status.lastReview != nil && status.lastReview == status.lastExposure
+        } else {
+            independent = false
+        }
         let evidence = ReviewEvidence(version: 2, day: plan.savedDay(day), presentedAt: presentation.date, scopeCount: presentation.scopeCount,
                                       eligible: eligible, reviewGap: gap, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,
-                                      spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load)
+                                      spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load,
+                                      independentDelayProbe: independent ? true : nil)
         try record(.recognized(id, optionID: option.id, choice: question.label(for: option), date, evidence: evidence))
     }
 
@@ -2055,7 +2100,7 @@ enum StudyEvent: Codable {
         }
         needsExamEnrollmentMigration = false
         events.forEach(apply)
-        newWordCosts = revision?.newWordCosts ?? [:]
+        newWordCosts = revision?.newWordCosts
         generation += 1
         if let revision {
             queue = revision.queue
@@ -2113,10 +2158,32 @@ enum StudyEvent: Codable {
                                answer: feedback == nil ? nil : answers.count - 1))
         }
         let id = shown.exercise.entry.id
+        if let feedback {
+            let experimental = shown.exercise.mode == .delayed && shown.delayExperimentVersion == ChoiceDelayExperiment.version
+            if shown.extra != true, experimental || shown.exercise.mode == .choice,
+               feedback.evidence?.eligible == true, shown.day.map(plan.localStart) == day, submitted == day {
+                remember(.delayObservation(answers.count - 1, assigned: experimental ? shown.delaySeconds : nil,
+                                           seconds: choiceSeconds(on: day)))
+                if shown.delayObservationClosed == true { remember(.endDelayObservation(id)) }
+            } else {
+                remember(.endDelayObservation(id))
+            }
+        }
         policy.recordRecent(id, in: &recentWords)
         // A retired entry can still have recorded feedback, but has no slot in the current catalog.
         if enrolled.contains(id) && !usesSeparateExtraQueue(shown) { index += 1 }
         clearPresentation()
+    }
+
+    private func choiceSeconds(on day: Date) -> Double? {
+        var seconds = 0.0
+        var chose = false
+        for slice in slices where slice.phase != .feedback {
+            guard !slice.uncertain, slice.seconds > 0, plan.localStart(slice.day) == day else { return nil }
+            if slice.phase == .choosing { chose = true }
+            seconds += slice.seconds
+        }
+        return chose ? seconds : nil
     }
 
     private func clearPresentation() {
@@ -2229,6 +2296,8 @@ enum StudyEvent: Codable {
         case correction(String)
         case exposure(String, Date)
         case answer(Int)
+        case delayObservation(Int, assigned: Int?, seconds: Double?)
+        case endDelayObservation(String)
         indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
         indirect case comparison(RetentionPlan, Date)
         case cancelComparison(Date)
@@ -2245,6 +2314,7 @@ enum StudyEvent: Codable {
     private func rebuildMemory() {
         memory = MemoryModel()
         durations = DurationModel()
+        delayExperiment = ChoiceDelayExperiment()
         mistakes.removeAll()
         pendingCorrections.removeAll()
         for event in history { learn(event) }
@@ -2255,7 +2325,23 @@ enum StudyEvent: Codable {
         case .correction(let id):
             pendingCorrections.insert(id)
         case .exposure(let id, let date):
+            // Repeat lookups replay after the event log, sometimes before the latest trial in wall time.
+            if date >= (memory.lastExposure(id) ?? .distantPast) { delayExperiment.expose(id) }
             memory.expose(id, at: date)
+        case .endDelayObservation(let id):
+            delayExperiment.expose(id)
+        case .delayObservation(let index, let assigned, let seconds):
+            let answer = answers[index]
+            let id = answer.exercise.entry.id
+            guard !excludedAnswers.contains(answer.presentationID), let evidence = answer.evidence,
+                  let shown = evidence.presentedAt else {
+                delayExperiment.expose(id)
+                return
+            }
+            delayExperiment.observe(id: id, direction: answer.exercise.direction, at: shown, assigned: assigned,
+                                    correct: answer.correct, choices: answer.exercise.options.count, seconds: seconds,
+                                    early: answer.reveal.manual, eligible: evidence.independentDelayProbe == true)
+            if let exposure = memory.lastExposure(id), exposure > answer.date { delayExperiment.expose(id) }
         case .comparison(let comparison, let day):
             memory.beginComparison(comparison, day: day)
         case .cancelComparison(let day):
@@ -2501,7 +2587,10 @@ enum StudyEvent: Codable {
             paused.insert(answer.exercise.questionID)
             if !replaying { rebuildMemory() }
         case .expired(let id, _):
-            if presentation?.id == id && feedback == nil { clearPresentation() }
+            if let presentation, presentation.id == id, feedback == nil {
+                remember(.endDelayObservation(presentation.exercise.entry.id))
+                clearPresentation()
+            }
         case .rated(let id, let familiar, let gap, let date, let day):
             guard let presentation, presentation.id == id else { return }
             applyRating(presentation.exercise, familiar: familiar, gap: gap)

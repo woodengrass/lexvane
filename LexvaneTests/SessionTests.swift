@@ -741,6 +741,164 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try session(delay: 1, url: otherURL).todayTarget, long.todayTarget)
     }
 
+    func testDelayUpgradeKeepsOpenQuestionAndRestoresEarlyRevealThroughRelaunch() throws {
+        let (original, choice) = try openChoice()
+        try original.answer(choice.exercise.entry.id, for: choice.id)
+        try original.next(choice.id)
+        try original.startActivity()
+        let old = try show(original)
+        XCTAssertEqual(old.exercise.mode, .delayed)
+        now.addTimeInterval(1)
+        try original.stopActivity()
+
+        let upgraded = try session(delay: 3)
+        XCTAssertEqual(upgraded.presentation?.id, old.id)
+        XCTAssertEqual(upgraded.presentation?.delaySeconds, 4)
+        XCTAssertEqual(upgraded.presentation?.duration, old.duration)
+        XCTAssertEqual(upgraded.waitedSeconds, 1)
+        XCTAssertNil(upgraded.presentation?.delayExperimentVersion)
+        try upgraded.startActivity()
+        now.addTimeInterval(3)
+        try upgraded.reveal(false, for: old.id)
+        now.addTimeInterval(2)
+        try upgraded.answer(old.exercise.entry.id, for: old.id)
+        try upgraded.next(old.id)
+        let ordinary = try show(upgraded)
+        XCTAssertNil(ordinary.delayExperimentVersion)
+        now.addTimeInterval(2)
+        try upgraded.answer(ordinary.exercise.entry.id, for: ordinary.id)
+        try upgraded.next(ordinary.id)
+        let fresh = try show(upgraded)
+        XCTAssertEqual(fresh.exercise.mode, .delayed)
+        XCTAssertEqual(fresh.delayExperimentVersion, ChoiceDelayExperiment.version)
+        XCTAssertEqual(fresh.delaySeconds, 3)
+        XCTAssertEqual(fresh.duration?.delay, fresh.delaySeconds)
+        now.addTimeInterval(1)
+        try upgraded.reveal(true, for: fresh.id)
+        try upgraded.stopActivity()
+
+        now.addTimeInterval(90)
+        let resumed = try session(delay: 3)
+        XCTAssertEqual(resumed.presentation?.id, fresh.id)
+        XCTAssertEqual(resumed.presentation?.duration, fresh.duration)
+        XCTAssertEqual(resumed.presentation?.delaySeconds, fresh.delaySeconds)
+        XCTAssertTrue(resumed.revealed)
+        try resumed.startActivity()
+        now.addTimeInterval(2)
+        let wrong = try XCTUnwrap(fresh.exercise.options.first { $0 != fresh.exercise.entry })
+        try resumed.answer(wrong.id, for: fresh.id)
+        XCTAssertEqual(try delayResults(resumed).warmUpRemaining, 20)
+        now.addTimeInterval(5)
+        try resumed.next(fresh.id)
+        try resumed.stopActivity()
+
+        func cached() throws -> StudySession {
+            try StudySession(catalog: resumed.catalog, url: url, policy: resumed.policy,
+                             calendar: resumed.plan.calendar, history: .recent, now: { self.now })
+        }
+        _ = try cached()
+        let restored = try cached()
+        for study in [resumed, restored, try session(delay: 3)] {
+            XCTAssertEqual(try delayResults(study).warmUpRemaining, 19)
+            XCTAssertEqual(study.memory.status(fresh.exercise.entry.id, direction: fresh.exercise.direction,
+                                               at: now).lastReview, now.addingTimeInterval(-5))
+        }
+        try restored.pause(fresh.id)
+        for study in [restored, try session(delay: 3)] {
+            XCTAssertEqual(try delayResults(study).warmUpRemaining, 20)
+            XCTAssertEqual(study.excludedAnswers, [fresh.id])
+        }
+    }
+
+    // Read only the checkpoint statistics needed to distinguish a missing probe from a failed one.
+    private struct DelayResults: Decodable {
+        struct Sample: Decodable { let count: Int; let mean: Double }
+        struct Group: Decodable { let assigned: Int; let seconds, recall: Sample }
+        struct Batch: Decodable { let groups: [Int: Group] }
+        let warmUpRemaining: Int
+        let batches: [Batch]
+    }
+
+    private func delayResults(_ study: StudySession) throws -> DelayResults {
+        try JSONDecoder().decode(DelayResults.self, from: JSONEncoder().encode(study.delayExperiment))
+    }
+
+    func testDelayCostsIncludeEarlyWaitAndCorrectionAndOnlyIndependentProbesSurviveReplay() throws {
+        let catalog = Catalog.preview
+        var study = try session(delay: 3, catalog: catalog)
+        try study.add(catalog.words)
+        try study.startActivity()
+        func present(_ word: StudyWord, mode: Exercise.Mode = .delayed, reverse: Bool = false,
+                     extra: Bool = false) throws -> UUID {
+            let options = mode == .card ? [] : [word] + Array(words.filter { $0 != word }.prefix(3))
+            let exercise = Exercise(entry: word, mode: mode, direction: reverse ? .chineseToEnglish : .englishToChinese,
+                                    options: options)
+            let shown = Presentation(id: UUID(), exercise: exercise, version: catalog.version, date: now,
+                                     delaySeconds: 3, delayExperimentVersion: mode == .delayed ? ChoiceDelayExperiment.version : nil,
+                                     day: study.plan.savedDay(containing: now), duration: study.estimate(exercise, first: true), extra: extra)
+            try study.record(.shown(shown))
+            return shown.id
+        }
+        for word in catalog.words.suffix(20) {
+            let id = try present(word)
+            now.addTimeInterval(3)
+            try study.reveal(false, for: id)
+            now.addTimeInterval(2)
+            try study.answer(word.id, for: id)
+            try study.next(id)
+        }
+        for word in words.prefix(5) {
+            if word == words[3] {
+                // Step 23 is delayed. This UUID draws the shorter arm after warm-up.
+                let id = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000000"))
+                try study.present(XCTUnwrap(study.current), id: id)
+                let assigned = try XCTUnwrap(study.presentation)
+                XCTAssertEqual(assigned.id, id)
+                XCTAssertEqual(assigned.delaySeconds, 2)
+                XCTAssertEqual(assigned.duration?.delay, 2)
+                let restored = try session(delay: 3, catalog: catalog)
+                XCTAssertEqual(restored.presentation?.id, id)
+                XCTAssertEqual(restored.presentation?.duration, assigned.duration)
+                XCTAssertEqual(restored.presentation?.delaySeconds, 2)
+                try study.record(.expired(id, now))
+            }
+            let id = try present(word)
+            now.addTimeInterval(1)
+            try study.reveal(true, for: id)
+            try study.stopActivity()
+            now.addTimeInterval(100)
+            try study.startActivity()
+            now.addTimeInterval(word == words[4] ? 61 : 2)
+            try study.answer(word == words[0] ? words[1].id : words[0].id, for: id)
+            now.addTimeInterval(5)
+            try study.next(id)
+        }
+        try study.stopActivity()
+        try study.open(words[1])
+        study = try study.clearingLookupHistory()
+        XCTAssertTrue(study.recent.isEmpty)
+        now.addTimeInterval(2 * 86400)
+        try study.startActivity()
+        let card = try present(words[2], mode: .card)
+        try study.reveal(true, for: card)
+        try study.rate(true, for: card)
+        for word in words.prefix(5) {
+            let id = try present(word, mode: .choice, reverse: word == words[3], extra: word == words[4])
+            now.addTimeInterval(2)
+            try study.answer(word.id, for: id)
+            try study.next(id)
+        }
+        try study.stopActivity()
+        for state in [study, try session(delay: 3, catalog: catalog)] {
+            let group = try XCTUnwrap(delayResults(state).batches.first?.groups[3])
+            XCTAssertEqual(group.assigned, 5)
+            XCTAssertEqual(group.seconds.count, 4)
+            XCTAssertEqual(group.seconds.mean, 8)
+            XCTAssertEqual(group.recall.count, 1)
+            XCTAssertEqual(group.recall.mean, 1)
+        }
+    }
+
     func testAnIndividualsRecordedPaceChangesTomorrowsTargetOnly() throws {
         let otherURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: otherURL) }
