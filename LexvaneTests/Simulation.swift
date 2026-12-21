@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if !LEARNING_SIMULATION
 @testable import Lexvane
 #endif
@@ -91,7 +92,7 @@ struct LearningSimulation {
 
     private struct Student {
         var basic = false
-        var planner = LearningPlanner()
+        var planner = LearningPlanner(explain: false)
         var memory = MemoryModel()
         var durations = DurationModel()
         var traces: [Trace]
@@ -280,21 +281,28 @@ struct LearningSimulation {
             let left = Int(ceil(exam.deadline.timeIntervalSince(start) / 86400))
             for id in exam.items.compactMap(\.wordID) where deadlines[id] == nil { deadlines[id] = left }
         }
-        var costs: [String: Double] = [:]
-        for (index, word) in catalog.words.enumerated() {
-            let question = exercise(word, student.step + index, start)
-            costs[word.id] = predict(question, first: student.seen[word.id] == nil).seconds
+        let costs = PlanningCosts(words: catalog.words, minimum: 0) {
+            [planner = student.planner, memory = student.memory, durations = student.durations,
+             retry = student.retry, diagnostics = student.diagnostics, step = student.step, seen = student.seen] index, word in
+            if let direction = retry[word.id] {
+                let question = Exercise(entry: word, mode: .card, direction: direction, options: [])
+                return durations.predict(question, first: seen[word.id] == nil, detail: .standard,
+                    delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds).seconds
+            }
+            return planner.estimatedSeconds(entry: word, catalog: catalog, step: step + index, policy: policy,
+                paused: [], memory: memory, at: start, diagnostic: diagnostics.contains(word.id),
+                durations: durations, first: seen[word.id] == nil, cardDetail: .standard)
         }
         let seen = student.seen.mapValues { student.step - $0 }
         let decisions = student.basic ? [] : student.planner.decisions(words: catalog.words, memory: student.memory, exams: exams,
                                                   diagnostics: student.diagnostics, seen: seen,
-                                                  at: start, budget: result.budget, costs: costs)
+                                                  at: start, budget: result.budget, estimates: costs)
         let load = decisions.first?.load ?? 0
         let personalized = !student.planner.fixedTarget
         if personalized {
             let comparison = RetentionPlan.make(words: catalog.words, memory: student.memory, exams: exams,
                                                 diagnostics: student.diagnostics, seen: seen,
-                                                at: start, budget: result.budget, costs: costs)
+                                                at: start, budget: result.budget, estimates: costs)
             student.memory.beginComparison(comparison, day: studyDay)
         }
         var order = student.basic ? Self.basicOrder(catalog.words.map(\.id), memory: student.memory, at: start) : decisions.map(\.id)
@@ -512,12 +520,27 @@ extension LearningSimulation {
             (360, 5, false, 0.72, 1.3, 1, false), (360, 5, true, 1.2, 0.8, 3, false),
             (960, 15, false, 1.2, 1, 0, true)
         ]
-        for seed in seeds {
-          for (count, minutes, interrupted, ability, pace, exams, mixed) in profiles {
-            let scenario = LearningSimulation(seed: seed, days: 365, count: count, minutes: minutes,
-                                              interrupted: interrupted, ability: ability, responseTime: pace, examCount: exams, mixedCosts: mixed)
+        // Independent students can run concurrently. Keep output and failures
+        // in input order and bound the number of retained yearly histories.
+        let width = max(profiles.count, ProcessInfo.processInfo.activeProcessorCount * 2)
+        for first in stride(from: 0, to: seeds.count * profiles.count, by: width) {
+          let size = min(width, seeds.count * profiles.count - first)
+          let results = Mutex(Array<Pair?>(repeating: nil, count: size))
+          let scenarios = (first..<(first + size)).map { i in
+              let (count, minutes, interrupted, ability, pace, exams, mixed) = profiles[i % profiles.count]
+              return LearningSimulation(seed: seeds[i / profiles.count], days: 365, count: count, minutes: minutes,
+                  interrupted: interrupted, ability: ability, responseTime: pace, examCount: exams, mixedCosts: mixed)
+          }
+          DispatchQueue.concurrentPerform(iterations: size) { i in
+              let pair = scenarios[i].run(includeBasic: true)
+              results.withLock { $0[i] = pair }
+          }
+          for i in 0..<size {
+            let scenario = scenarios[i]
+            let seed = scenario.seed
+            let (count, minutes, interrupted, ability, pace, exams, mixed) = profiles[(first + i) % profiles.count]
             print("seed=\(seed) count=\(count) normalMinutes=\(minutes) interrupted=\(interrupted) ability=\(ability) pace=\(pace) exams=\(exams) mixed=\(mixed)")
-            let pair = scenario.run(includeBasic: true)
+            let pair = results.withLock { $0[i]! }
             report("basic", pair.basic)
             report("fixed", pair.fixed)
             report("personalized", pair.personalized)
