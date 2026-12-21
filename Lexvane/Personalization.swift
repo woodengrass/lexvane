@@ -498,3 +498,162 @@ struct DynamicRetention: Codable, Sendable {
         losses = 0
     }
 }
+
+struct ChoiceDelayExperiment: Codable, Sendable {
+    static let version = 1
+    private static let followUp: ClosedRange<TimeInterval> = 86400...(14 * 86400)
+
+    private struct Sample: Codable, Sendable {
+        var count = 0
+        var mean = 0.0
+        var squaredDeviations = 0.0
+
+        mutating func add(_ value: Double) {
+            count += 1
+            let delta = value - mean
+            mean += delta / Double(count)
+            squaredDeviations += delta * (value - mean)
+        }
+
+        var standardError: Double { sqrt(squaredDeviations / Double(count * (count - 1))) }
+    }
+
+    private struct Group: Codable, Sendable {
+        var assigned = 0
+        var seconds = Sample()
+        var recall = Sample()
+
+        var coverage: Double { Double(recall.count) / Double(assigned) }
+        var sufficient: Bool {
+            recall.count >= 16 && coverage >= 0.25 && Double(seconds.count) / Double(assigned) >= 0.9
+        }
+        var efficiency: Double { max(0, recall.mean) / seconds.mean }
+
+        // Upper bound on the first-order error of the ratio: time and recall
+        // can be correlated. Allow one answer's worth of uncertainty even
+        // when a small group has a perfect record.
+        var error: Double {
+            let uncertainty = max(recall.standardError, 1 / Double(recall.count))
+            return (uncertainty + efficiency * seconds.standardError) / seconds.mean
+        }
+    }
+
+    private struct Pending: Codable, Sendable {
+        let direction: Exercise.Direction
+        let date: Date
+        let delay: Int
+    }
+
+    private struct Batch: Codable, Sendable {
+        let start: Date
+        var last: Date
+        var count = 0
+        var groups: [Int: Group] = [:]
+        var pending: [String: Pending] = [:]
+
+        // Close enrollment by assignment count, independent of probe results.
+        var full: Bool { count == 480 }
+
+        func winner() -> Int {
+            let rates = groups.values.map(\.coverage)
+            guard groups.count == 3, let baseline = groups[3], groups.values.allSatisfy(\.sufficient),
+                  let low = rates.min(), let high = rates.max(), low >= 0.8 * high else { return 3 }
+            var best = (delay: 3, efficiency: baseline.efficiency)
+            for delay in [2, 4] {
+                guard let group = groups[delay], group.recall.mean >= baseline.recall.mean,
+                      group.efficiency > 1.05 * baseline.efficiency + 1.96 * hypot(group.error, baseline.error),
+                      group.efficiency > best.efficiency else { continue }
+                best = (delay, group.efficiency)
+            }
+            return best.delay
+        }
+    }
+
+    private var warmUpRemaining = 20
+    private var batches: [Batch] = []
+    private var candidate = 3
+    private var previousStart: Date?
+    private var confirmedAt: Date?
+
+    func preferred(at date: Date) -> Int {
+        guard let confirmedAt,
+              (0...MemorySnapshot.validationHorizon).contains(date.timeIntervalSince(confirmedAt)) else { return 3 }
+        return candidate
+    }
+
+    func assigned(at date: Date, id: UUID) -> Int {
+        guard warmUpRemaining == 0 else { return 3 }
+        let main = preferred(at: date)
+        // Random UUID tail, independent of Swift's per-process hash seed.
+        let bytes = id.uuid
+        let draw = Int(bytes.12) << 24 | Int(bytes.13) << 16 | Int(bytes.14) << 8 | Int(bytes.15)
+        switch draw % 10 {
+        case 0: return main == 2 ? 3 : 2
+        case 1: return main == 4 ? 3 : 4
+        default: return main
+        }
+    }
+
+    private mutating func consume(_ id: String) -> (Int, Pending)? {
+        for i in batches.indices {
+            if let pending = batches[i].pending.removeValue(forKey: id) { return (i, pending) }
+        }
+        return nil
+    }
+
+    mutating func expose(_ id: String) {
+        _ = consume(id)
+    }
+
+    mutating func observe(id: String, direction: Exercise.Direction, at date: Date, assigned: Int?,
+                          correct: Bool, choices: Int, seconds: Double?, early _: Bool, eligible: Bool) {
+        if let (i, prior) = consume(id), eligible, choices > 1, direction == prior.direction,
+           Self.followUp.contains(date.timeIntervalSince(prior.date)) {
+            // (observed - chance) / (1 - chance); keep negative contributions until averaging.
+            batches[i].groups[prior.delay]?.recall.add(correct ? 1 : -1 / Double(choices - 1))
+        }
+        settle(at: date)
+        guard let assigned, (2...4).contains(assigned), choices > 1 else { return }
+        if warmUpRemaining > 0 {
+            warmUpRemaining -= 1
+            return
+        }
+
+        // Early reveals stay in their assigned group. Include elapsed time
+        // even if a lookup or a different direction later prevents a probe.
+        if batches.isEmpty || batches.last?.full == true {
+            if batches.count == 3 {
+                batches.removeFirst()
+                confirmedAt = nil
+                previousStart = nil
+            }
+            batches.append(Batch(start: date, last: date))
+        }
+        let i = batches.count - 1
+        batches[i].last = date
+        batches[i].count += 1
+        batches[i].groups[assigned, default: Group()].assigned += 1
+        if let seconds, seconds.isFinite, seconds > 0 { batches[i].groups[assigned]?.seconds.add(seconds) }
+        batches[i].pending[id] = Pending(direction: direction, date: date, delay: assigned)
+    }
+
+    // Let the last assignment have the full probe window. Compare disjoint
+    // batches in enrollment order, even if later probes arrive first.
+    private mutating func settle(at date: Date) {
+        while let batch = batches.first {
+            let stale = date.timeIntervalSince(batch.start) > MemorySnapshot.validationHorizon
+            let finished = batch.pending.isEmpty || date.timeIntervalSince(batch.last) > Self.followUp.upperBound
+            guard stale || (batch.full && finished) else { return }
+            batches.removeFirst()
+            let winner = stale ? 3 : batch.winner()
+            confirmedAt = nil
+            if winner != 3, winner == candidate, let previousStart,
+               batch.start.timeIntervalSince(previousStart) >= 86400,
+               date.timeIntervalSince(previousStart) <= MemorySnapshot.validationHorizon {
+                confirmedAt = date
+            }
+            previousStart = batch.start
+            candidate = winner
+        }
+    }
+}

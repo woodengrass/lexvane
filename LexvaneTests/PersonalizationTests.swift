@@ -411,3 +411,139 @@ final class PersonalizationTests: XCTestCase {
         XCTAssertEqual(memory.target("w93:20", direction: direction, at: date(123), daysLeft: 1, load: 1), 0.9)
     }
 }
+
+final class ChoiceDelayExperimentTests: XCTestCase {
+    private typealias Trial = (id: String, delay: Int, block: Int)
+    private let direction = Exercise.Direction.englishToChinese
+
+    private func day(_ n: Int) -> Date {
+        Date(timeIntervalSince1970: 1_800_000_000 + Double(n) * 86400)
+    }
+
+    private func presentation(_ i: Int) -> UUID {
+        UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, UInt8(i >> 8), UInt8(truncatingIfNeeded: i)))
+    }
+
+    private func draws(_ experiment: ChoiceDelayExperiment, at date: Date) -> [Int] {
+        (0..<10).map { experiment.assigned(at: date, id: presentation($0)) }
+    }
+
+    private func warmUp(_ count: Int = 20) -> ChoiceDelayExperiment {
+        var experiment = ChoiceDelayExperiment()
+        for i in 0..<count {
+            experiment.observe(id: "warm\(i)", direction: direction, at: day(-1), assigned: 3,
+                               correct: true, choices: 4, seconds: 7, early: false, eligible: true)
+        }
+        return experiment
+    }
+
+    func testOnlyDelayedAnswersAdvanceWarmUpAndPresentationDrawsSurviveRestore() throws {
+        var experiment = warmUp(19)
+        experiment.observe(id: "ordinary", direction: direction, at: day(0), assigned: nil,
+                           correct: true, choices: 4, seconds: 5, early: false, eligible: true)
+        XCTAssertEqual(draws(experiment, at: day(0)), Array(repeating: 3, count: 10))
+        experiment.observe(id: "last", direction: direction, at: day(0), assigned: 3,
+                           correct: true, choices: 4, seconds: 2, early: true, eligible: true)
+        let sample = draws(experiment, at: day(0))
+        XCTAssertEqual(sample.sorted(), [2, 3, 3, 3, 3, 3, 3, 3, 3, 4])
+        let restored = try JSONDecoder().decode(ChoiceDelayExperiment.self, from: JSONEncoder().encode(experiment))
+        XCTAssertEqual(draws(restored, at: day(0)), sample)
+    }
+
+    private func enroll(_ experiment: inout ChoiceDelayExperiment, on n: Int,
+                        seconds: (Int) -> Double? = { $0 == 2 ? 5 : 7 }) -> [Trial] {
+        (0..<480).map { i in
+            let id = "\(n):\(i)"
+            let delay = experiment.assigned(at: day(n), id: presentation(i))
+            experiment.observe(id: id, direction: direction, at: day(n), assigned: delay,
+                               correct: false, choices: 4, seconds: seconds(delay), early: delay == 2, eligible: false)
+            return (id, delay, i / 10)
+        }
+    }
+
+    private func probe(_ experiment: inout ChoiceDelayExperiment, _ trials: [Trial], at date: Date,
+                       reverse: Bool = false, eligible: Bool = true, choices: (Int) -> Int = { _ in 4 },
+                       correct: (Trial) -> Bool = { _ in true }) {
+        for trial in trials {
+            experiment.observe(id: trial.id, direction: reverse ? .chineseToEnglish : direction,
+                               at: date, assigned: nil, correct: correct(trial), choices: choices(trial.delay),
+                               seconds: nil, early: false, eligible: eligible)
+        }
+    }
+
+    func testEarlyRevealsCanWinOnActualCostOnlyAfterReplicationAndLoseOnRecallOrExpiry() throws {
+        var experiment = warmUp()
+        let first = enroll(&experiment, on: 0)
+        probe(&experiment, first, at: day(1))
+        XCTAssertEqual(experiment.preferred(at: day(1)), 3)
+        let second = enroll(&experiment, on: 2)
+        experiment = try JSONDecoder().decode(ChoiceDelayExperiment.self, from: JSONEncoder().encode(experiment))
+        probe(&experiment, second, at: day(16))
+        XCTAssertEqual(experiment.preferred(at: day(16)), 2)
+        XCTAssertEqual(draws(experiment, at: day(16)).sorted(), [2, 2, 2, 2, 2, 2, 2, 2, 3, 4])
+        XCTAssertEqual(experiment.preferred(at: day(107)), 3)
+
+        let reversal = enroll(&experiment, on: 17)
+        probe(&experiment, reversal, at: day(18), correct: { $0.delay != 2 || !$0.block.isMultiple(of: 12) })
+        XCTAssertEqual(experiment.preferred(at: day(18)), 3)
+    }
+
+    func testLongerCanWinAfterCorrectingForDifferentGuessRatesAtEqualRawAccuracy() {
+        var experiment = warmUp()
+        for n in [0, 2] {
+            let trials = enroll(&experiment, on: n) { $0 == 4 ? 8 : 7 }
+            probe(&experiment, trials, at: day(n + 1), choices: { $0 == 4 ? 4 : 2 },
+                  correct: { $0.block.isMultiple(of: 2) })
+        }
+        XCTAssertEqual(experiment.preferred(at: day(3)), 4)
+        XCTAssertEqual(draws(experiment, at: day(3)).sorted(), [2, 3, 4, 4, 4, 4, 4, 4, 4, 4])
+    }
+
+    func testInterveningExposureConsumesTheOnlyChanceToMeasureEachSense() {
+        var experiment = warmUp()
+        let first = enroll(&experiment, on: 0)
+        probe(&experiment, first, at: day(1))
+        let second = enroll(&experiment, on: 2)
+        let fast = second.filter { $0.delay == 2 }
+        func result(_ interrupt: (inout ChoiceDelayExperiment) -> Void) -> Int {
+            var copy = experiment
+            interrupt(&copy)
+            probe(&copy, second, at: day(4))
+            return copy.preferred(at: day(4))
+        }
+        XCTAssertEqual(result { _ in }, 2)
+        XCTAssertEqual(result { copy in
+            for item in fast { copy.expose(item.id) }
+        }, 3)
+        XCTAssertEqual(result { probe(&$0, fast, at: day(3).addingTimeInterval(-1)) }, 3)
+        XCTAssertEqual(result { probe(&$0, fast, at: day(3), reverse: true) }, 3)
+        XCTAssertEqual(result { probe(&$0, fast, at: day(3), eligible: false) }, 3)
+        XCTAssertEqual(result { probe(&$0, fast, at: day(3), choices: { _ in 1 }) }, 3)
+        probe(&experiment, second, at: day(16).addingTimeInterval(1))
+        XCTAssertEqual(experiment.preferred(at: day(17)), 3)
+    }
+
+    func testShorteningRequiresReliableTimeSavingsAndBalancedFollowUp() {
+        func result(seconds: (Int) -> Double?, keep: (Trial) -> Bool = { _ in true }) -> Int {
+            var experiment = warmUp()
+            for n in [0, 16] {
+                let trials = enroll(&experiment, on: n, seconds: seconds)
+                probe(&experiment, trials.filter(keep), at: day(n + 1))
+                probe(&experiment, trials.filter { !keep($0) }, at: day(n + 15))
+            }
+            return experiment.preferred(at: day(31))
+        }
+        let faster: (Int) -> Double? = { $0 == 2 ? 5 : 7 }
+        XCTAssertEqual(result(seconds: faster), 2)
+        XCTAssertEqual(result(seconds: { _ in 7 }), 3)
+        XCTAssertEqual(result(seconds: { $0 == 2 ? nil : 7 }), 3)
+        var slow = false
+        XCTAssertEqual(result(seconds: { delay in
+            guard delay == 2 else { return 7 }
+            slow.toggle()
+            return slow ? 11 : 1
+        }), 3)
+        XCTAssertEqual(result(seconds: faster) { $0.delay != 2 || $0.block < 24 }, 3)
+        XCTAssertEqual(result(seconds: faster) { $0.block < 8 }, 3)
+    }
+}
