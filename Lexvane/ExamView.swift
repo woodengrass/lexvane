@@ -1,21 +1,58 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ExamRoute: Codable, Hashable {
+    case detail(UUID)
+    case progress(UUID)
+    case items(UUID, ScopeList)
+
+    enum ScopeList: String, Codable {
+        case all, missing, unseen, atRisk, english, chinese
+
+        var title: String {
+            switch self {
+            case .all: "完整範圍"
+            case .missing: "未收錄"
+            case .unseen: "還沒學過"
+            case .atRisk: "待加強"
+            case .english, .chinese: "還需複習"
+            }
+        }
+
+        func items(in exam: StudyExam, progress: ExamProgress) -> [ExamItem] {
+            switch self {
+            case .all: exam.items
+            case .missing: progress.missing
+            case .unseen: progress.unseen
+            case .atRisk: progress.atRisk
+            case .english: progress.english.unchecked
+            case .chinese: progress.chinese.unchecked
+            }
+        }
+    }
+
+    var examID: UUID {
+        switch self {
+        case .detail(let id), .progress(let id), .items(let id, _): id
+        }
+    }
+}
+
 struct ExamListView: View {
     let session: StudySession
+    @Binding var path: [ExamRoute]
     @State private var creating = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 let now = session.now()
-                rows("準備中", session.exams.filter { $0.isActive(at: now) })
-                rows("已結束", session.exams.filter { !$0.isActive(at: now) }.reversed())
+                rows("準備中", session.exams.filter { $0.isActive(at: now) }, at: now)
+                rows("已結束", session.exams.filter { !$0.isActive(at: now) }.reversed(), at: now)
             }
             .overlay {
                 if session.exams.isEmpty {
-                    ContentUnavailableView("尚未加入考試", systemImage: "calendar",
-                                           description: Text("按右上角的「＋」設定考期與範圍。所有考試與平常學習共用每日時間。"))
+                    ContentUnavailableView("尚未加入考試", systemImage: "calendar")
                 }
             }
             .navigationTitle("考試")
@@ -23,23 +60,39 @@ struct ExamListView: View {
                 Button("新增考試", systemImage: "plus") { creating = true }
             }
             .sheet(isPresented: $creating) { ExamEditor(session: session, original: nil) }
+            .navigationDestination(for: ExamRoute.self) { route in
+                ExamDetail(session: session, route: route)
+            }
         }
     }
 
-    @ViewBuilder private func rows(_ title: String, _ exams: [StudyExam]) -> some View {
+    @ViewBuilder private func rows(_ title: String, _ exams: [StudyExam], at now: Date) -> some View {
         if !exams.isEmpty {
-            let available = session.enrolled
             Section(title) {
                 ForEach(exams) { exam in
-                    NavigationLink {
-                        ExamDetail(session: session, id: exam.id)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(exam.name).font(.headline)
-                            let missing = exam.items.filter { $0.wordID.map(available.contains) != true }.count
-                            Text("\(exam.dateLabel) · 共 \(exam.items.count) 項 · 缺詞 \(missing)")
+                    let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
+                    NavigationLink(value: ExamRoute.detail(exam.id)) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                if exam.important == true {
+                                    Image(systemName: "star.fill").foregroundStyle(.orange)
+                                        .accessibilityLabel("重要考試")
+                                }
+                                Text(exam.name).font(.headline)
+                            }
+                            Text(exam.dateLabel)
                                 .font(.subheadline).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                ProgressView(value: progress.averageRecall ?? 0)
+                                Text(memoryRateLabel(progress.averageRecall))
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("平均記憶率")
+                            .accessibilityValue(memoryRateLabel(progress.averageRecall))
                         }
+                        .padding(.vertical, 4)
                     }
                 }
             }
@@ -49,7 +102,48 @@ struct ExamListView: View {
 
 private extension StudyExam {
     var dateLabel: String {
-        deadline.formatted(Date.FormatStyle(date: .numeric, time: .omitted, timeZone: timeZone))
+        ChineseDate.label(deadline, timeZone: timeZone)
+    }
+
+    func daysRemaining(at now: Date) -> Int {
+        let calendar = Self.calendar(in: timeZone)
+        return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: deadline).day ?? 0
+    }
+}
+
+private func memoryRateLabel(_ rate: Double?) -> String {
+    rate?.formatted(.percent.precision(.fractionLength(0))) ?? "—"
+}
+
+private struct ExamProgressRing: View {
+    let rate: Double?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle().strokeBorder(.tint.opacity(0.16), lineWidth: 12)
+                if let rate, rate > 0 {
+                    Circle().inset(by: 6)
+                        .trim(from: 0, to: rate)
+                        .stroke(.tint, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .frame(width: 148, height: 148)
+            .overlay {
+                Text(memoryRateLabel(rate))
+                    .font(.title.monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .padding(.horizontal, 18)
+            }
+            Text("平均記憶率")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("平均記憶率")
+        .accessibilityValue(memoryRateLabel(rate))
     }
 }
 
@@ -59,105 +153,147 @@ private struct ExamEditor: View {
     private let scope: ExamScope
     private let zone: TimeZone
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .body) private var scopeEditorHeight = 84.0
     @State private var name: String
+    @State private var important: Bool
     @State private var date: Date
+    @State private var rescheduling = false
+    @State private var invalidDate = false
     @State private var kept: [ExamItem]
     @State private var text = ""
     @State private var selections: [String: String] = [:]
     @State private var importing = false
     @State private var importFailed = false
     @State private var failed = false
+    @FocusState private var editingScope: Bool
 
     init(session: StudySession, original: StudyExam?) {
         self.session = session
         self.original = original
         scope = ExamScope(catalog: session.catalog)
-        zone = original?.timeZone ?? .current
+        let zone = TimeZone.current
+        self.zone = zone
         _name = State(initialValue: original?.name ?? "")
-        _date = State(initialValue: original?.deadline ?? Calendar.current.date(byAdding: .day, value: 7, to: session.now())!)
+        _important = State(initialValue: original?.important == true)
+        let calendar = StudyExam.calendar(in: zone)
+        let today = calendar.startOfDay(for: session.now())
+        _date = State(initialValue: calendar.date(byAdding: .day, value: 7, to: today)!)
         _kept = State(initialValue: original?.items ?? [])
     }
 
-    @State private var newDictionaryIDs = Set<String>()
+    private var savedSchedule: StudyExam? { rescheduling ? nil : original }
+    private var calendar: Calendar { StudyExam.calendar(in: zone) }
 
-    private var draft: StudyExam {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        return StudyExam(id: original?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                         deadline: calendar.startOfDay(for: date), timeZoneID: zone.identifier,
-                         items: scope.resolve(text, selections: selections, keeping: kept,
-                                              newDictionaryIDs: newDictionaryIDs))
+    private func draft(items: [ExamItem]) -> StudyExam {
+        StudyExam(id: original?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  deadline: savedSchedule?.deadline ?? calendar.startOfDay(for: date),
+                  timeZoneID: savedSchedule?.timeZoneID ?? zone.identifier,
+                  items: items, important: important ? true : nil)
+    }
+
+    private func selectableDates(at now: Date) -> PartialRangeFrom<Date> {
+        StudyExam.selectableDates(at: now, timeZone: zone)
     }
 
     var body: some View {
+        let now = session.now()
+        let rows = scope.resolve(text, selections: selections, keeping: kept)
+        let exam = draft(items: rows.map(\.item))
         NavigationStack {
             Form {
                 Section {
                     TextField("考試名稱", text: $name)
-                    DatePicker("考試日期", selection: $date, displayedComponents: .date)
-                        .environment(\.timeZone, zone)
-                } footer: {
-                    Text("請在考試前一天結束前準備好。時區：\(zone.identifier)")
+                    dateField(exam, at: now)
+                    Toggle("重要考試", isOn: $important)
                 }
                 Section {
-                    NavigationLink("從字典選取") { search }
-                    TextField("貼上英文單字或片語，每行一項", text: $text, axis: .vertical)
-                        .lineLimit(4...8).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("匯入文字檔") { importing = true }
+                    TextEditor(text: $text)
+                        .focused($editingScope)
+                        .frame(minHeight: scopeEditorHeight)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("英文單字或片語，每行一項")
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("英文單字或片語，每行一項")
+                                    .foregroundStyle(Color(uiColor: .placeholderText))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 8).padding(.horizontal, 5)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    Button("匯入文字檔", systemImage: "doc") {
+                        editingScope = false
+                        importing = true
+                    }
                 } header: {
                     Text("加入範圍")
-                } footer: {
-                    Text("只提供英文時，依通用高中重要義項與用法安排。可在下一步確認義項。")
                 }
-                NavigationLink("預覽範圍") { preview }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (kept.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                if !kept.isEmpty {
-                    Section("已選範圍 · 向左滑動移除") {
-                        ForEach(kept, id: \.self) { item in itemRow(item) }
-                            .onDelete { kept.remove(atOffsets: $0) }
-                    }
-                }
+                if !rows.isEmpty { scopeSection(rows) }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(original == nil ? "新增考試" : "編輯考試")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        guard savedSchedule != nil || selectableDates(at: session.now()).contains(exam.deadline) else {
+                            invalidDate = true
+                            return
+                        }
+                        do { try session.saveExam(exam); dismiss() } catch { failed = true }
+                    }
+                    .disabled(exam.name.isEmpty || exam.items.isEmpty || rows.contains(where: \.requiresSelection))
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if editingScope {
+                        Spacer()
+                        Button("收起鍵盤", systemImage: "keyboard.chevron.compact.down") { editingScope = false }
+                            .labelStyle(.iconOnly)
+                    }
+                }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
-                    let url = try result.get()
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    text += "\n" + (try String(contentsOf: url, encoding: .utf8))
+                    let imported = try importText(from: result)
+                    text += (text.isEmpty ? "" : "\n") + imported
                 } catch { importFailed = true }
             }
             .alert("無法讀取檔案，請選擇 UTF-8 文字檔。", isPresented: $importFailed) { Button("好") {} }
+            .alert("考試日期最早為明天", isPresented: $invalidDate) { Button("好") {} }
+            .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    @State private var query = ""
-    private var search: some View {
-        let selected = Set(kept.compactMap(\.wordID))
-        return List(session.catalog.search(query)) { word in
-            Button {
-                if selected.contains(word.id) {
-                    kept.removeAll { $0.wordID == word.id }
-                } else {
-                    newDictionaryIDs.insert(word.id)
-                    kept.append(ExamItem(term: word.word, wordID: word.id))
-                }
-            } label: {
-                HStack {
-                    WordLabel(entry: word).foregroundStyle(.primary)
-                    Spacer()
-                    if selected.contains(word.id) { Image(systemName: "checkmark").accessibilityLabel("已選取") }
-                }
+    @ViewBuilder private func dateField(_ exam: StudyExam, at now: Date) -> some View {
+        let selectable = selectableDates(at: now)
+        if let savedSchedule {
+            LabeledContent("考試日期", value: savedSchedule.dateLabel)
+            if !savedSchedule.isActive(at: now) {
+                Label("考期已過", systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("改期", systemImage: "calendar.badge.clock") {
+                let savedCalendar = StudyExam.calendar(in: savedSchedule.timeZone)
+                let day = savedCalendar.dateComponents([.year, .month, .day], from: savedSchedule.deadline)
+                date = max(calendar.date(from: day)!, selectable.lowerBound)
+                rescheduling = true
+            }
+        } else if selectable.contains(exam.deadline) {
+            DatePicker("考試日期", selection: $date, in: selectable, displayedComponents: .date)
+                .environment(\.locale, ChineseDate.locale)
+                .environment(\.calendar, calendar)
+                .environment(\.timeZone, zone)
+            if original != nil {
+                Button("保留原考期") { rescheduling = false }
+            }
+        } else {
+            LabeledContent("考試日期", value: exam.dateLabel)
+            Button("改為 \(ChineseDate.label(selectable.lowerBound, timeZone: zone))") {
+                date = selectable.lowerBound
             }
         }
-        .navigationTitle(name.isEmpty ? "選取考試範圍" : name)
-        .searchable(text: $query, prompt: "搜尋英文單字或詞形")
-        .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
     @ViewBuilder private func itemRow(_ item: ExamItem) -> some View {
@@ -168,191 +304,211 @@ private struct ExamEditor: View {
         }
     }
 
-    private var preview: some View {
-        let exam = draft
-        let known = exam.items.compactMap(\.wordID).filter { scope.entries[$0] != nil }
+    private func sensePicker(_ row: ExamScope.Row) -> some View {
+        let selectedID = row.choices.first { $0.id == row.item.wordID }?.id
+        return Picker(row.item.term, selection: Binding(get: { selectedID }, set: { id in
+            switch row.source {
+            case .input(let key):
+                selections[key] = id
+            case .saved(let saved):
+                guard let id, let word = scope.entries[id] else { return }
+                kept = kept.map { $0 == saved ? ExamItem(term: word.word, wordID: id) : $0 }
+            }
+        })) {
+            if selectedID == nil {
+                Text(row.requiresSelection ? "請選擇" : "未收錄").tag(String?.none)
+            }
+            ImportSenseChoices(words: row.choices)
+        }
+        .pickerStyle(.navigationLink)
+        .accessibilityLabel("變更 \(row.item.term) 的義項")
+    }
+
+    private func scopeSection(_ rows: [ExamScope.Row]) -> some View {
+        let known = rows.compactMap(\.item.wordID).filter { scope.entries[$0] != nil }
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
-        let ambiguous = scope.terms(text).filter { (scope.candidates[$0.lowercased()]?.count ?? 0) > 1 }
-        return List {
-            Section {
-                LabeledContent(exam.name, value: exam.dateLabel)
-                LabeledContent("可學", value: "\(known.count) / \(exam.items.count)")
-                Text("已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(exam.items.count - known.count)")
-                    .font(.subheadline)
-            } footer: {
-                Text("未收錄項目保留在總數中，不安排練習。移出範圍的詞仍保留學習進度。")
-            }
-            if !ambiguous.isEmpty {
-                Section("請確認義項") {
-                    ForEach(ambiguous, id: \.self) { term in
-                        let key = term.lowercased()
-                        if let choices = scope.candidates[key], let first = choices.first {
-                            Picker(term, selection: Binding(get: { selections[key] ?? first.id },
-                                                            set: { selections[key] = $0 })) {
-                                ForEach(choices) { Text("\($0.word) · \($0.meaning)").tag($0.id) }
-                            }
-                        }
+        let missing = rows.count - known.count - rows.filter(\.requiresSelection).count
+        return Section {
+            ForEach(rows) { row in
+                Group {
+                    if row.choices.count > 1 {
+                        sensePicker(row)
+                    } else {
+                        itemRow(row.item)
+                    }
+                }
+                .swipeActions {
+                    Button("移除", systemImage: "trash", role: .destructive) {
+                        let remaining = scope.removing(row.item, from: text, selections: selections, keeping: kept)
+                        kept = remaining.kept
+                        text = remaining.text
                     }
                 }
             }
-            Section {
-                Button("確認並儲存 \(exam.items.count) 項") {
-                    do { try session.saveExam(exam); dismiss() } catch { failed = true }
-                }
-            } footer: {
-                if !exam.isActive(at: session.now()) { Text("期限已過，儲存後會列在「已結束」。") }
-            }
-            Section("去重後的完整範圍") {
-                ForEach(exam.items, id: \.self) { itemRow($0) }
-            }
+        } header: {
+            Text("範圍 · \(rows.count) 項")
+        } footer: {
+            Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(missing)")
         }
-        .navigationTitle("確認考試").modifier(SaveFailure(showing: $failed))
     }
 }
 
 private struct ExamDetail: View {
     let session: StudySession
-    let id: UUID
+    let route: ExamRoute
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
     @State private var removing = false
     @State private var failed = false
 
     var body: some View {
-        if let exam = session.exams.first(where: { $0.id == id }) {
+        if let exam = session.exams.first(where: { $0.id == route.examID }) {
             let now = session.now()
+            let active = exam.isActive(at: now)
             let progress = exam.progress(memory: session.memory, at: now, availableIDs: session.enrolled)
-            List {
-                Section {
-                    LabeledContent("考試日期", value: exam.dateLabel)
-                    items("完整範圍", exam.items)
-                    LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
-                    items("未收錄", progress.missing)
-                    items("可學但未接觸", progress.unseen)
-                    items("高風險", progress.atRisk)
-                } footer: {
-                    Text("以 \(exam.timeZoneID) 考試當日零時為期限。高風險包含已到期或上次間隔檢查答錯的項目。")
+            switch route {
+            case .detail:
+                detail(exam, progress, at: now, active: active)
+            case .progress:
+                breakdown(exam, progress, active: active)
+            case .items(_, let list):
+                scopeList(list, exam: exam, progress: progress)
+            }
+        }
+    }
+
+    private func detail(_ exam: StudyExam, _ progress: ExamProgress, at now: Date, active: Bool) -> some View {
+        List {
+            Section {
+                VStack(spacing: 12) {
+                    ExamProgressRing(rate: progress.averageRecall)
+                    Text(exam.dateLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text(active ? "剩 \(exam.daysRemaining(at: now)) 天" : "已結束")
+                        .font(.subheadline)
                 }
-                Section {
-                    evidence("英選中", progress.english, progress.total)
-                    items("英選中未驗證（可學）", progress.english.unchecked)
-                    evidence("中選英", progress.chinese, progress.total)
-                    items("中選英未驗證（可學）", progress.chinese.unchecked)
-                    LabeledContent("雙向皆已驗證", value: "\(progress.both) / \(progress.total)")
-                } header: {
-                    Text("目前進度 · 最近一次獨立間隔檢查")
-                } footer: {
-                    Text("答錯也算有驗證。翻卡與等待選項不算間隔檢查。未收錄項目保留在總數中。")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .multilineTextAlignment(.center)
+            }
+            Section {
+                if active && !progress.atRisk.isEmpty {
+                    itemLink(.atRisk, exam: exam, progress: progress, icon: "exclamationmark.circle")
                 }
-                if exam.isActive(at: now) {
-                    ForecastSection(session: session, exam: exam)
-                        .id(ForecastKey(exams: session.exams, step: session.step, minutes: session.dailyMinutes,
-                                        normal: session.normalMinutes, completed: session.todayCompleted))
-                } else {
-                    Text("考試已結束。保留考試範圍與學習紀錄，進度會隨平常複習更新。")
+                if active && progress.available > 0 {
+                    ForecastRow(session: session, exam: exam)
+                        .id(ForecastKey(session: session))
                 }
+                NavigationLink(value: ExamRoute.progress(exam.id)) {
+                    Label("範圍與進度", systemImage: "list.bullet")
+                }
+            }
+            Section {
                 Button("刪除考試", role: .destructive) { removing = true }
             }
-            .navigationTitle(exam.name)
-            .toolbar { Button("編輯") { editing = true } }
-            .sheet(isPresented: $editing) { ExamEditor(session: session, original: exam) }
-            .confirmationDialog("刪除考試？", isPresented: $removing) {
-                Button("刪除考試", role: .destructive) {
-                    do { try session.removeExam(id); dismiss() } catch { failed = true }
-                }
-            } message: { Text("會移除這場考試與範圍，已加入的詞與學習紀錄仍會保留。") }
-            .modifier(SaveFailure(showing: $failed))
         }
+        .navigationTitle(exam.name)
+        .toolbar { Button("編輯") { editing = true } }
+        .sheet(isPresented: $editing) { ExamEditor(session: session, original: exam) }
+        .confirmationDialog("刪除考試？", isPresented: $removing) {
+            Button("刪除考試", role: .destructive) {
+                do { try session.removeExam(exam.id); dismiss() } catch { failed = true }
+            }
+        } message: { Text("只屬於這場考試的單字將停止出題，學習紀錄會保留。") }
+        .modifier(SaveFailure(showing: $failed))
     }
 
-    @ViewBuilder private func items(_ title: String, _ list: [ExamItem]) -> some View {
-        if list.isEmpty {
-            LabeledContent(title, value: "0")
+    private func breakdown(_ exam: StudyExam, _ progress: ExamProgress, active: Bool) -> some View {
+        List {
+            Section("範圍") {
+                itemLink(.all, exam: exam, progress: progress)
+                LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
+                itemLink(.missing, exam: exam, progress: progress)
+                itemLink(.unseen, exam: exam, progress: progress)
+                if !active { itemLink(.atRisk, exam: exam, progress: progress) }
+            }
+            direction("看英文選中文", progress.english, list: .english, exam: exam, progress: progress)
+            direction("看中文選英文", progress.chinese, list: .chinese, exam: exam, progress: progress)
+        }
+        .navigationTitle("範圍與進度")
+    }
+
+    @ViewBuilder private func itemLink(_ list: ExamRoute.ScopeList, exam: StudyExam,
+                                       progress: ExamProgress, icon: String? = nil) -> some View {
+        let count = list.items(in: exam, progress: progress).count
+        if count == 0 {
+            LabeledContent(list.title, value: "0")
         } else {
-            NavigationLink {
-                let entries = Dictionary(uniqueKeysWithValues: session.catalog.words.map { ($0.id, $0) })
-                List(list, id: \.self) { item in
-                    if let id = item.wordID, let word = entries[id] { WordLabel(entry: word) }
-                    else { LabeledContent(item.term, value: "未收錄") }
-                }.navigationTitle(title)
-            } label: { LabeledContent(title, value: "\(list.count)") }
-        }
-    }
-
-    private func evidence(_ title: String, _ direction: ExamProgress.Direction, _ total: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.headline)
-            Text("答對 \(direction.correct) / \(total) · 已驗證 \(direction.checked) / \(total)")
-            if direction.checked > 0 {
-                Text("已驗證正確率 \(Double(direction.correct) / Double(direction.checked), format: .percent.precision(.fractionLength(0)))")
-                    .font(.subheadline).foregroundStyle(.secondary)
+            NavigationLink(value: ExamRoute.items(exam.id, list)) {
+                if let icon {
+                    Label(list.title, systemImage: icon)
+                } else {
+                    LabeledContent(list.title, value: "\(count)")
+                }
             }
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private func scopeList(_ list: ExamRoute.ScopeList, exam: StudyExam, progress: ExamProgress) -> some View {
+        List(list.items(in: exam, progress: progress), id: \.self) { item in
+            if let id = item.wordID, let word = session.catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
+                WordLabel(entry: word)
+            } else {
+                LabeledContent(item.term, value: "未收錄")
+            }
+        }
+        .navigationTitle(list.title)
+    }
+
+    private func direction(_ title: String, _ direction: ExamProgress.Direction, list: ExamRoute.ScopeList,
+                           exam: StudyExam, progress: ExamProgress) -> some View {
+        Section(title) {
+            let total = progress.available
+            LabeledContent("平均記憶率", value: memoryRateLabel(total > 0 ? direction.recallTotal / Double(total) : nil))
+            itemLink(list, exam: exam, progress: progress)
+        }
     }
 }
 
-private struct ForecastKey: Hashable {
-    let exams: [StudyExam]
-    let step: Int
-    let minutes: Int
-    let normal: Int
-    let completed: Int
-}
-
-private struct ForecastSection: View {
+private struct ForecastRow: View {
     let session: StudySession
     let exam: StudyExam
-    @State private var scenarios: [ExamForecast.Scenario] = []
+    @State private var scenario: ExamForecast.Scenario?
     @State private var running = true
-    @State private var failed = false
 
     var body: some View {
-        Section {
-            if running {
-                HStack {
-                    ProgressView("預估中")
-                    Spacer()
-                    Button("取消") { running = false }
-                }
+        if running {
+            ProgressView("預估中")
                 .task(id: exam) {
-                    do {
-                        let forecast = ExamForecast(session: session, exam: exam)
-                        let result = try await forecast.run()
-                        try Task.checkCancellation()
-                        scenarios = result
-                        running = false
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        failed = true
-                        running = false
+                    let result = try? await ExamForecast(session: session, exam: exam).run()
+                    guard !Task.isCancelled else { return }
+                    scenario = result
+                    running = false
+                }
+        } else if let scenario, !scenario.truncated, let rate = scenario.progress.averageRecall {
+            Label {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("考試當天約 \(memoryRateLabel(rate))").font(.headline)
+                    Text("每天學 \(session.normalMinutes) 分鐘").font(.subheadline).foregroundStyle(.secondary)
+                    let progress = scenario.progress
+                    Text("預估涵蓋 \(progress.reached) / \(progress.total)（\(memoryRateLabel(Double(progress.reached) / Double(max(1, progress.total))))）")
+                        .font(.subheadline)
+                    Text("預估記得約 \(Int((rate * Double(progress.available)).rounded())) 個")
+                        .font(.subheadline)
+                    if scenario.gapCount > 0 {
+                        Text("待補強 \(scenario.gapCount) 個 · 再練一遍約 \(max(1, Int(ceil(scenario.gapSeconds / 60)))) 分鐘")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if !progress.missing.isEmpty {
+                        Text("未收錄 \(progress.missing.count) 個").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-            } else {
-                if failed { Text("無法完成預估") }
-                ForEach(scenarios, id: \.title) { scenario in
-                    let p = scenario.progress
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("\(scenario.title) · 每日約 \(scenario.dailyTime)").font(.headline)
-                        Text("已接觸 \(p.reached) / \(p.total) · 可學但未接觸 \(p.unseen.count)")
-                        Text("雙向已驗證 \(p.both) / \(p.total)")
-                        Text("英選中已驗證 \(p.english.checked) · 中選英已驗證 \(p.chinese.checked)")
-                        Text("尚缺雙向驗證 \(p.total - p.both) 項，含未收錄 \(p.missing.count) 項")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.subheadline).accessibilityElement(children: .combine)
-                }
-                Button("重新預估") { failed = false; running = true }
-            }
-        } header: {
-            Text(scenarios.first?.truncated == true ? "近期粗估 · 僅模擬前 90 個學習日" : "考前預估")
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                if session.recentDailySeconds == nil { Text("近期紀錄不足，以假設時間比較。") }
-                Text("所有考試共用時間。今天以 \(session.dailyMinutes) 分鐘按情境比例估算，再扣除已用時間。保守情境假設投入再減半，每題多花四分之一時間。")
-                Text("依通用高中重要義項與用法安排。實際投入與作答會有波動，情境僅供參考，不代表考試分數。時間不足時會延後部分複習，可增加時間或調整期限。")
+            } icon: {
+                Image(systemName: "chart.line.uptrend.xyaxis")
             }
         }
     }

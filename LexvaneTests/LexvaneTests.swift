@@ -967,6 +967,24 @@ final class LexvaneTests: XCTestCase {
 }
 
 final class ReportInputTests: XCTestCase {
+    func testBugReportRequestOmitsRemovedScreenshotAndKeepsRetryIdentity() throws {
+        let screen = BugReportScreen.studyQuestion(4)
+        let device = BugReportDevice(appVersion: "1.2", appBuild: "32", osVersion: "27.0", deviceModel: "iPhone18,1")
+        let photo = Data([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9])
+        let withPhoto = try XCTUnwrap(ReportPost(bug: screen, device: device, description: " 畫面卡住 ", screenshot: photo))
+        let removed = try XCTUnwrap(ReportPost(bug: screen, device: device, description: "畫面卡住", screenshot: nil, retry: withPhoto))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: withPhoto.body) as? [String: String])
+        let without = try XCTUnwrap(JSONSerialization.jsonObject(with: removed.body) as? [String: String])
+        XCTAssertEqual(fields, [
+            "id": withPhoto.id, "kind": "bug", "appVersion": "1.2", "appBuild": "32",
+            "osVersion": "27.0", "deviceModel": "iPhone18,1", "screen": "study-question:4",
+            "description": "畫面卡住", "screenshotJPEG": photo.base64EncodedString(),
+        ])
+        XCTAssertEqual(without, fields.merging(["id": removed.id]) { _, new in new }.filter { $0.key != "screenshotJPEG" })
+        XCTAssertNotEqual(withPhoto.id, removed.id)
+        XCTAssertEqual(ReportPost(bug: screen, device: device, description: "畫面卡住", screenshot: nil, retry: removed)?.id, removed.id)
+    }
+
     func testSendMatchesWorkerReports() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appending(path: "services/reports/valid-reports.json"))

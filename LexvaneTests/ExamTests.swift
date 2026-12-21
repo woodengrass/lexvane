@@ -11,35 +11,72 @@ final class ExamTests: XCTestCase {
                   timeZoneID: "Asia/Taipei", items: items)
     }
 
-    func testConfirmationKeepsMissingAndExplicitSecondSenseButCollapsesAliases() {
+    func testSelectableExamDatesStartAtTomorrowInTheLocalTimeZone() throws {
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        // In Los Angeles the clocks spring forward on March 14, and in Tokyo
+        // this same instant is already March 15.
+        let now = try Date("2027-03-14T20:00:00Z", strategy: .iso8601)
+        let firstInLosAngeles = try Date("2027-03-15T07:00:00Z", strategy: .iso8601)
+        let firstInTokyo = try Date("2027-03-15T15:00:00Z", strategy: .iso8601)
+
+        for (zone, first) in [(losAngeles, firstInLosAngeles), (tokyo, firstInTokyo)] {
+            let selectable = StudyExam.selectableDates(at: now, timeZone: zone)
+            XCTAssertFalse(selectable.contains(first.addingTimeInterval(-1)))
+            XCTAssertFalse(selectable.contains(now))
+            XCTAssertTrue(selectable.contains(first))
+        }
+    }
+
+    func testConfirmationRequiresAnExplicitSenseAndCollapsesAliases() {
         let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
                               meaning: "拿", example: "", translation: "")
         let scope = ExamScope(catalog: Catalog(words: [word, other], version: "test"))
-        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:])
-        XCTAssertEqual(items, [.init(term: "take", wordID: "ride"), .init(term: "café", wordID: nil)])
-        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.wordID),
+        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:]).map(\.item)
+        XCTAssertEqual(items, [.init(term: "TAKE", wordID: nil), .init(term: "take", wordID: "ride"),
+                               .init(term: "café", wordID: nil)])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "ride"]).compactMap(\.item.wordID), ["ride"])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.item.wordID),
                        ["carry", "ride"])
+    }
+
+    func testReenteringAWithdrawnSenseReplacesItsExamRow() {
+        let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
+        let withdrawn = ExamItem(term: "take", wordID: "withdrawn")
+        let other = ExamItem(term: "unknown", wordID: nil)
+        let replacement = ExamItem(term: "take", wordID: "ride")
+        let kept = [withdrawn, other]
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
+        XCTAssertEqual(scope.resolve("TAKE", selections: [:], keeping: kept).map(\.item), [replacement, other])
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item), [replacement, other])
+        let removed = scope.removing(replacement, from: "TAKE\ntook", selections: [:], keeping: kept)
+        XCTAssertEqual(removed.kept, [other])
+        XCTAssertEqual(removed.text, "")
+
+        let stillUnlisted = ExamScope(catalog: Catalog(words: [], version: "new"))
+        XCTAssertEqual(stillUnlisted.resolve("TAKE", selections: [:], keeping: kept).map(\.item), kept)
+        let removedUnlisted = stillUnlisted.removing(withdrawn, from: "TAKE", selections: [:], keeping: kept)
+        XCTAssertEqual(removedUnlisted.kept, [other])
+        XCTAssertEqual(removedUnlisted.text, "")
     }
 
     func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
         let old = ExamScope(catalog: Catalog(words: StudyWord.previewWords, version: "demo-2"))
-        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:])
+        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:]).map(\.item)
         let scope = ExamScope(catalog: .preview)
         let habitat = ExamItem(term: "habitat", wordID: "demo-13")
         let expected = [habitat, ExamItem(term: "abandon", wordID: "demo-01"),
                         ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
-        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept), expected)
-        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept), expected)
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept + [habitat], newDictionaryIDs: ["demo-13"]),
-                       expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
+        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept).map(\.item), expected)
+        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept).map(\.item), expected)
     }
 
     func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {
         let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
         let kept = [ExamItem(term: "take", wordID: "ride"), ExamItem(term: "took", wordID: nil),
                     ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept), kept)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
     }
 
     func testAddingUniqueAliasLeavesAmbiguousHeadwordUnresolved() {
@@ -49,7 +86,7 @@ final class ExamTests: XCTestCase {
         let take = ExamItem(term: "take", wordID: nil)
         let unknown = ExamItem(term: "unknown", wordID: nil)
         let kept = [take, ExamItem(term: "took", wordID: nil), unknown]
-        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept),
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item),
                        [take, ExamItem(term: "take", wordID: "ride"), unknown])
     }
 
@@ -71,6 +108,39 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(restored.exams, [edited])
         XCTAssertEqual(restored.enrolledWords, [word])
         XCTAssertFalse(edited.isActive(at: b.deadline))
+        try restored.removeExam(edited.id)
+        try restored.prepareNext()
+        XCTAssertTrue(restored.enrolledWords.isEmpty)
+        XCTAssertNil(restored.current)
+        XCTAssertTrue(try StudySession(catalog: catalog, url: url, now: { b.deadline }).enrolled.isEmpty)
+    }
+
+    func testRemovingSavedExamWordKeepsItsLearningHistory() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let catalog = Catalog(words: [word], version: "test")
+        let session = try StudySession(catalog: catalog, url: url, now: { self.date })
+        let studied = ExamItem(term: word.word, wordID: word.id)
+        let remaining = ExamItem(term: "unknown", wordID: nil)
+        let original = exam([studied, remaining])
+        try session.saveExam(original)
+        XCTAssertEqual(try completeNext(session).entry.id, word.id)
+        let exposure = try XCTUnwrap(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure)
+
+        let scope = ExamScope(catalog: catalog)
+        let draft = scope.removing(studied, from: "took", selections: [:], keeping: original.items)
+        let items = scope.resolve(draft.text, selections: [:], keeping: draft.kept).map(\.item)
+        try session.saveExam(StudyExam(id: original.id, name: original.name, deadline: original.deadline,
+                                       timeZoneID: original.timeZoneID, items: items))
+
+        XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
+        let restored = try StudySession(catalog: catalog, url: url, now: { self.date })
+        XCTAssertEqual(restored.exams.map(\.items), [[remaining]])
+        XCTAssertTrue(restored.enrolledWords.isEmpty)
+        XCTAssertEqual(restored.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
+        try restored.add([word])
+        XCTAssertEqual(restored.enrolledWords, [word])
+        XCTAssertEqual(restored.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure, exposure)
     }
 
     func testDelayedFailureIsEvidenceButNotSuccessAndMissingStaysInDenominator() {
@@ -93,10 +163,51 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(progress.missing.map(\.term), ["unknown"])
     }
 
+    func testAverageRecallIncludesUnstudiedWordsAsZeroAndExcludesUnlistedWords() throws {
+        let scope = exam([
+            .init(term: word.word, wordID: word.id),
+            .init(term: "zebra", wordID: "zebra"),
+            .init(term: "unknown", wordID: nil)
+        ])
+        var memory = MemoryModel()
+        let afterReview = date.addingTimeInterval(86400)
+        memory.review(word.id, direction: .englishToChinese, correct: true, at: date, day: date, eligible: true)
+        let recall = try XCTUnwrap(memory.status(word.id, direction: .englishToChinese, at: afterReview).probability)
+        XCTAssertGreaterThan(recall, 0)
+
+        let progress = scope.progress(memory: memory, at: afterReview)
+        XCTAssertEqual(try XCTUnwrap(progress.averageRecall), recall / 4, accuracy: 1e-12)
+        XCTAssertEqual(exam([.init(term: "zebra", wordID: "zebra")])
+            .progress(memory: memory, at: afterReview).averageRecall, 0)
+        XCTAssertNil(exam([.init(term: "unknown", wordID: nil)])
+            .progress(memory: memory, at: afterReview).averageRecall)
+    }
+
     private func forecastSession(url: URL, now: @escaping () -> Date) throws -> StudySession {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         return try StudySession(catalog: .preview, url: url, calendar: calendar, now: now)
+    }
+
+    func testForecastRefreshesWhenEnrollmentOrPlanningChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try forecastSession(url: url, now: { self.date })
+        let word = session.catalog.words[0]
+        try session.saveExam(exam([.init(term: word.word, wordID: word.id)]))
+        try session.prepareToday()
+
+        let before = ForecastKey(session: session)
+        try session.add(Array(session.catalog.words.dropFirst()))
+        let added = ForecastKey(session: session)
+        XCTAssertNotEqual(added, before)
+
+        try session.setTodayMinutes(2)
+        let replanned = ForecastKey(session: session)
+        XCTAssertNotEqual(replanned, added)
+
+        try session.removeAdditions(session.catalog.words.dropFirst().map(\.id))
+        XCTAssertNotEqual(ForecastKey(session: session), replanned)
     }
 
     private func completeNext(_ session: StudySession, familiar: Bool = true) throws -> Exercise {
@@ -320,6 +431,33 @@ final class ExamTests: XCTestCase {
         XCTAssertEqual(try checked(), 0)
         now = date.addingTimeInterval(86400)
         XCTAssertEqual(try checked(), 1)
+    }
+
+    func testForecastUsesTodayOverrideWithoutChangingItsEverydayPace() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try forecastSession(url: url, now: { self.date })
+        let scope = exam(session.catalog.words.map { ExamItem(term: $0.word, wordID: $0.id) }, days: 2)
+        try session.saveExam(scope)
+        try session.prepareToday()
+
+        func estimate() throws -> (secondsPerDay: Double, recall: Double) {
+            let result = try XCTUnwrap(ExamForecast(session: session, exam: scope).simulate(usualPaceOnly: true).first)
+            return (result.seconds, try XCTUnwrap(result.progress.averageRecall))
+        }
+
+        let baseline = try estimate()
+        XCTAssertEqual(baseline.secondsPerDay, 15 * 60)
+
+        try session.setTodayMinutes(60)
+        let todayOnly = try estimate()
+        XCTAssertEqual(todayOnly.secondsPerDay, baseline.secondsPerDay)
+        XCTAssertGreaterThan(todayOnly.recall, baseline.recall)
+
+        try session.setDailyMinutes(60)
+        let everyDay = try estimate()
+        XCTAssertEqual(everyDay.secondsPerDay, 60 * 60)
+        XCTAssertGreaterThan(everyDay.recall, todayOnly.recall)
     }
 
     func testOneMinuteForecastKeepsHalfAndQuarterMinuteLabelsDistinct() {

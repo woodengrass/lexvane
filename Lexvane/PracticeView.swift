@@ -1,6 +1,15 @@
 import SwiftUI
 
-enum PracticeMode: Hashable { case today, extra(Date) }
+enum PracticeMode: Hashable, Codable {
+    case today, extra(Date)
+
+    func questionNumber(in session: StudySession) -> Int {
+        switch self {
+        case .today: session.regularCompleted + 1
+        case .extra: session.todayExtraCompleted + 1
+        }
+    }
+}
 
 private extension StudySession {
     var regularCompleted: Int { todayCompleted - todayExtraCompleted }
@@ -10,8 +19,12 @@ struct PracticeView: View {
     let session: StudySession
     @Environment(\.scenePhase) private var phase
     @Binding var path: [PracticeMode]
+    @Binding var showingAdditions: Bool
     @State private var failed = false
     @State private var pendingEdits: [StudySession.BudgetEdit] = []
+    @State private var showingDailyTime = false
+    @State private var dailyTimeHeight: CGFloat = 0
+    @ScaledMetric(relativeTo: .largeTitle) private var ringSize = 264.0
 
     private var minutes: (normal: Int, today: Int?) {
         var value = (normal: session.normalMinutes, today: session.todayMinutes)
@@ -26,72 +39,79 @@ struct PracticeView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                let notices = session.correctionNotices
-                if !notices.isEmpty {
-                    Section {
-                        ForEach(notices.indices, id: \.self) { index in
-                            Text(verbatim: notices[index])
-                        }
-                    } header: {
-                        Text("詞庫更正")
-                    } footer: {
-                        Text("受影響的作答不計分，也不算答錯。")
-                    }
-                }
-                Section {
-                    Stepper("平常每天 \(minutes.normal) 分鐘", value: Binding(
-                        get: { minutes.normal },
-                        set: { enqueue(.normal($0)) }
-                    ), in: 1...60)
-                    Stepper("只改今天 \(minutes.today ?? minutes.normal) 分鐘", value: Binding(
-                        get: { minutes.today ?? minutes.normal },
-                        set: { enqueue(.today($0)) }
-                    ), in: 1...60)
-                    if minutes.today != nil {
-                        Button("今天恢復平常時間") { enqueue(.today(nil)) }
-                    }
-                    if !session.enrolledWords.isEmpty { progress }
-                }
-                if session.enrolledWords.isEmpty {
-                    ContentUnavailableView("還沒有學習單字",
-                                           systemImage: "rectangle.stack",
-                                           description: Text("到「字典」開啟詞條，點「加入學習」，或使用批次加入。"))
-                        .listRowBackground(Color.clear)
-                } else {
-                    Section {
-                        Button {
-                            do {
-                                let extraDay = pendingExtraDay ?? (finished ? studyDay : nil)
-                                try session.prepareNext(extraPractice: extraDay == studyDay)
-                                guard !finished || extraDay != nil else { return }
-                                path = [extraDay.map(PracticeMode.extra) ?? .today]
-                            } catch { failed = true }
-                        } label: {
-                            Label(action, systemImage: "play.fill").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!pendingEdits.isEmpty)
-                        .controlSize(.large)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
-                    UnderuseSection(session: session)
-                    recognition
-                    Section("已加入") {
-                        ForEach(session.enrolledWords) { entry in
-                            NavigationLink {
-                                List {
-                                    WordLabel(entry: entry)
-                                    WordMasteryView(session: session, entry: entry)
+            GeometryReader { space in
+                let gap: CGFloat = 24
+                let verticalPadding = min(24, space.size.height * 0.045)
+                let availableForRing = space.size.height - dailyTimeHeight - gap - 2 * verticalPadding
+                let diameter = min(ringSize, space.size.width - 64, space.size.height * 0.55, max(120, availableForRing))
+                ScrollView {
+                    VStack(spacing: 0) {
+                        let notices = session.correctionNotices
+                        if !notices.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("詞庫更正").font(.headline)
+                                ForEach(notices.indices, id: \.self) { index in
+                                    Text(verbatim: notices[index])
                                 }
-                                .navigationTitle("學習進度")
-                                .navigationBarTitleDisplayMode(.inline)
-                            } label: {
-                                WordLabel(entry: entry)
+                                Text("受影響的作答不計分，也不算答錯。")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, gap)
+                        }
+                        Spacer(minLength: 0)
+                        Group {
+                            if session.enrolledWords.isEmpty {
+                                Image(systemName: "rectangle.stack")
+                                    .font(.system(size: 72, weight: .light))
+                                    .foregroundStyle(.secondary.opacity(0.24))
+                                    .accessibilityLabel("還沒有學習單字")
+                            } else {
+                                progress
                             }
                         }
+                        .frame(width: max(0, diameter), height: max(0, diameter))
+                        dailyTime
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dailyTimeHeight = $0 }
+                            .padding(.top, gap)
+                        if path.isEmpty, !session.enrolledWords.isEmpty, session.recentUsage.remind,
+                           let seconds = session.recentUsage.seconds {
+                            let day = session.plan.day(containing: session.now())
+                            HStack {
+                                Button("近期平均每天 \(Int((seconds / 60).rounded())) 分鐘，調整時間？") {
+                                    showingDailyTime = true
+                                }
+                                Button("稍後提醒", systemImage: "xmark") {
+                                    do { try session.record(.insight(.deferred(day))) } catch { failed = true }
+                                }
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .font(.subheadline)
+                            .onAppear {
+                                guard session.insights.reminded != day else { return }
+                                do { try session.record(.insight(.reminded(day))) } catch { failed = true }
+                            }
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, verticalPadding)
+                    .frame(minHeight: space.size.height)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !session.enrolledWords.isEmpty {
+                    Group {
+                        if !finished { startButton }
+                        else if session.canStartExtraPractice { extraButton }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .background(Color(.systemGroupedBackground))
                 }
             }
             .onChange(of: phase) {
@@ -99,16 +119,88 @@ struct PracticeView: View {
                 do { try session.prepareToday() } catch { failed = true }
             }
             .navigationTitle("學習")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("加入紀錄", systemImage: "list.bullet") { showingAdditions = true }
+                }
+                ToolbarItem(placement: .topBarTrailing) { BatchAddButton(session: session) }
+            }
             .navigationDestination(for: PracticeMode.self) { mode in
                 QuizView(session: session, mode: mode)
+            }
+            .sheet(isPresented: $showingDailyTime) {
+                DailyTimeSheet(normal: minutes.normal, today: minutes.today, save: saveDailyTime)
+            }
+            .sheet(isPresented: $showingAdditions) {
+                AdditionHistoryView(session: session)
             }
             .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    private func enqueue(_ edit: StudySession.BudgetEdit) {
-        pendingEdits.append(edit)
-        guard pendingEdits.count == 1 else { return }
+    private var dailyTime: some View {
+        let today = minutes.today ?? minutes.normal
+        let usual = minutes.normal
+        let todayLabel = Text("\(today) 分鐘").font(.title3.weight(.semibold).monospacedDigit())
+        let usualLabel = HStack(spacing: 4) {
+            Image(systemName: "repeat")
+            Text("\(usual)")
+        }
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(.secondary)
+        return Button {
+            showingDailyTime = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "clock")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                if today == usual {
+                    todayLabel
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline) {
+                            todayLabel
+                            usualLabel
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) {
+                            todayLabel
+                            usualLabel
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .frame(minHeight: 56)
+            .background(.thinMaterial, in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(today == usual ? "今天 \(today) 分鐘" : "今天 \(today) 分鐘、每天 \(usual) 分鐘")
+    }
+
+    private func saveDailyTime(normal: Int, editedToday: Int?) {
+        let normalEdits: [StudySession.BudgetEdit] = normal == minutes.normal ? [] : [.normal(normal)]
+        guard let editedToday else {
+            enqueue(normalEdits)
+            return
+        }
+        // Apply the override before changing the default, or clear it after the new default is set.
+        if editedToday == normal {
+            enqueue(normalEdits + [.today(nil)])
+        } else {
+            enqueue([.today(editedToday)] + normalEdits)
+        }
+    }
+
+    private func enqueue(_ edits: [StudySession.BudgetEdit]) {
+        guard !edits.isEmpty else { return }
+        let wasIdle = pendingEdits.isEmpty
+        pendingEdits.append(contentsOf: edits)
+        guard wasIdle else { return }
         Task {
             do {
                 while let edit = pendingEdits.first {
@@ -125,59 +217,63 @@ struct PracticeView: View {
     private var progress: some View {
         let target = session.todayTarget
         let completed = session.regularCompleted
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("今日預計 \(target) 題，已完成 \(completed) 題")
-                .font(.subheadline.monospacedDigit())
-            if session.todayExtraCompleted > 0 {
-                Text("另已加練 \(session.todayExtraCompleted) 題")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            if target > 0 {
-                ProgressView(value: Double(min(completed, target)), total: Double(target))
-                    .accessibilityHidden(true)
-                if finished { Label("已完成今天的安排", systemImage: "checkmark.circle") }
-            } else if finished {
-                Text("今天沒有安排題目，可自行加練。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        let fraction = finished ? 1 : Double(min(completed, target)) / Double(max(1, target))
+        return ZStack {
+            Circle().strokeBorder(Color.accentColor.opacity(0.17), lineWidth: 18)
+            Circle()
+                .inset(by: 9)
+                .trim(from: 0, to: fraction)
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 18, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if finished {
+                Image(systemName: "checkmark")
+                    .font(.largeTitle.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                Text("\(completed)/\(target)")
+                    .font(.largeTitle.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(.horizontal, 34)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(finished ? "已完成今天的安排" : "今日學習進度")
+        .accessibilityValue("已完成 \(completed) 題，共 \(target) 題")
     }
 
-    private var recognition: some View {
-        let date = session.now()
-        let total = session.enrolled.count
-        var forward = 0, reverse = 0, both = 0
-        var uncheckedForward = 0, uncheckedReverse = 0
-        for id in session.enrolled {
-            let english = session.memory.status(id, direction: .englishToChinese, at: date).lastDelayedCorrect
-            let chinese = session.memory.status(id, direction: .chineseToEnglish, at: date).lastDelayedCorrect
-            if english == true { forward += 1 }
-            if chinese == true { reverse += 1 }
-            if english == nil { uncheckedForward += 1 }
-            if chinese == nil { uncheckedReverse += 1 }
-            if english != nil && chinese != nil { both += 1 }
+    private var startButton: some View {
+        Button {
+            do {
+                let extraDay = pendingExtraDay
+                try session.prepareNext(extraPractice: extraDay == studyDay)
+                guard !finished else { return }
+                path = [extraDay.map(PracticeMode.extra) ?? .today]
+            } catch { failed = true }
+        } label: {
+            Label(action, systemImage: "play.fill")
+                .frame(maxWidth: .infinity, minHeight: 36)
         }
-        return Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("英選中　答對 \(forward) / \(total) · 未驗證 \(uncheckedForward)")
-                Text("中選英　答對 \(reverse) / \(total) · 未驗證 \(uncheckedReverse)")
-                Text("兩個方向都測過 \(both) / \(total)")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.subheadline.monospacedDigit())
-        } header: {
-            Text("已加入單字 · 跨日辨認")
-        } footer: {
-            Text("看過答案至少一天後再測，才算驗證。各方向取最近一次結果。")
-            if session.todayTarget < total * 2 {
-                Text("今天的題數不夠每個字都練到兩個方向。複習和補練較多時，新字會留到之後再學。")
-            }
-        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!pendingEdits.isEmpty)
     }
 
     private var studyDay: Date { session.plan.day(containing: session.now()) }
+
+    private var extraButton: some View {
+        Button {
+            do {
+                if try session.startExtraPractice() { path = [.extra(studyDay)] }
+            } catch { failed = true }
+        } label: {
+            Label("再練一下", systemImage: "plus.circle")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(!pendingEdits.isEmpty)
+    }
+
     private var pendingExtraDay: Date? {
         guard let shown = session.presentation, shown.extra == true else { return nil }
         return shown.day.map(session.plan.localStart) ?? session.plan.day(containing: shown.date)
@@ -188,8 +284,274 @@ struct PracticeView: View {
     }
 
     private var action: String {
-        if finished || pendingExtraDay != nil { return "繼續加練" }
-        return session.regularCompleted > 0 || session.presentation != nil ? "繼續今日學習" : "開始今日學習"
+        if pendingExtraDay != nil { return "繼續加練" }
+        return session.regularCompleted > 0 || session.presentation != nil ? "繼續" : "開始"
+    }
+}
+
+private struct AdditionHistoryView: View {
+    let session: StudySession
+    @Environment(\.dismiss) private var dismiss
+    @State private var expanded = Set<AdditionBatchID>()
+    @State private var selectingBatch: AdditionBatchID?
+    @State private var selectedWords = Set<String>()
+    @State private var removal: Removal?
+    @State private var failed = false
+
+    private enum Removal {
+        case batch(AdditionBatchID)
+        case words(Set<String>)
+
+        var title: String {
+            switch self {
+            case .batch: "移除整批單字？"
+            case .words(let ids): "移除選取的 \(ids.count) 個單字？"
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            let batches = session.additionBatches
+            List(selection: selectingBatch == nil ? nil : $selectedWords) {
+                if let batch = batches.first(where: { $0.id == selectingBatch }) {
+                    Section {
+                        ForEach(batch.words) { word in
+                            WordLabel(entry: word).tag(word.id)
+                        }
+                    } header: {
+                        batchSummary(batch)
+                    }
+                } else {
+                    ForEach(batches) { batch in
+                        Section {
+                            header(batch)
+                            if expanded.contains(batch.id) {
+                                ForEach(batch.words) { word in
+                                    WordLabel(entry: word)
+                                        .swipeActions {
+                                            Button("移除", systemImage: "minus.circle", role: .destructive) {
+                                                remove(.words([word.id]))
+                                            }
+                                        }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(selectingBatch == nil ? .inactive : .active))
+            .overlay {
+                if batches.isEmpty {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 72, weight: .light))
+                        .foregroundStyle(.secondary.opacity(0.24))
+                        .accessibilityLabel("沒有加入紀錄")
+                }
+            }
+            .navigationTitle("加入紀錄")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if selectingBatch != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消", action: leaveSelection)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("移除 \(selectedWords.count) 個", systemImage: "trash", role: .destructive) {
+                            removal = .words(selectedWords)
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .disabled(selectedWords.isEmpty)
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+            }
+            .alert(removal?.title ?? "", isPresented: Binding(
+                get: { removal != nil }, set: { if !$0 { removal = nil } }
+            ), presenting: removal) { request in
+                Button("移除", role: .destructive) { remove(request) }
+                Button("取消", role: .cancel) {}
+            }
+            .modifier(SaveFailure(showing: $failed))
+        }
+    }
+
+    private func header(_ batch: AdditionBatch) -> some View {
+        let isExpanded = expanded.contains(batch.id)
+        return HStack(spacing: 4) {
+            Button {
+                withAnimation {
+                    if isExpanded { expanded.remove(batch.id) }
+                    else { expanded.insert(batch.id) }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    batchSummary(batch)
+                    Spacer(minLength: 0)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "已展開" : "已收合")
+            Menu {
+                Button("選取", systemImage: "checkmark.circle") {
+                    expanded.insert(batch.id)
+                    selectingBatch = batch.id
+                }
+                Button("移除整批", systemImage: "trash", role: .destructive) { removal = .batch(batch.id) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("這批單字的操作")
+        }
+    }
+
+    private func batchSummary(_ batch: AdditionBatch) -> some View {
+        let source: (name: String, icon: String)
+        switch batch.id {
+        case .dictionary: source = ("字典加入", "book")
+        case .submission: source = ("批次加入", "rectangle.stack")
+        case .legacy: source = ("先前加入", "clock")
+        }
+        return HStack {
+            Image(systemName: source.icon)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(source.name)
+            VStack(alignment: .leading, spacing: 2) {
+                if let day = batch.id.day {
+                    Text(ChineseDate.label(day, timeZone: .gmt))
+                } else if let dates = batch.id.legacyCalendarDates {
+                    Text(ChineseDate.label(dates.lowerBound...dates.upperBound, timeZone: .gmt))
+                } else {
+                    Text("日期不詳")
+                }
+                Text("\(batch.words.count) 個")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func leaveSelection() {
+        selectingBatch = nil
+        selectedWords.removeAll()
+    }
+
+    private func remove(_ request: Removal) {
+        do {
+            switch request {
+            case .batch(let id):
+                try session.removeAdditions(batch: id)
+                expanded.remove(id)
+            case .words(let ids):
+                try session.removeAdditions(Array(ids))
+                if selectingBatch != nil { leaveSelection() }
+            }
+        } catch {
+            failed = true
+        }
+    }
+}
+
+private struct DailyTimeSheet: View {
+    private enum Scope { case today, daily }
+
+    let initialNormal: Int
+    let initialToday: Int?
+    let save: (Int, Int?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var scope = Scope.today
+    @State private var normal: Int
+    @State private var editedToday: Int?
+
+    init(normal: Int, today: Int?, save: @escaping (Int, Int?) -> Void) {
+        initialNormal = normal
+        initialToday = today
+        self.save = save
+        _normal = State(initialValue: normal)
+    }
+
+    private var todayMinutes: Int { editedToday ?? initialToday ?? normal }
+
+    private var todaySelection: Binding<Int> {
+        Binding(get: { todayMinutes }, set: { value in
+            guard value != todayMinutes else { return }
+            editedToday = value
+        })
+    }
+
+    var body: some View {
+        let selection = scope == .today ? todaySelection : $normal
+        let initial = scope == .today ? initialToday ?? initialNormal : initialNormal
+        NavigationStack {
+            ScrollView {
+                if textSize.isAccessibilitySize {
+                    Text("\(selection.wrappedValue) 分鐘")
+                        .font(.title2.monospacedDigit())
+                        .accessibilityHidden(true)
+                }
+                Picker(scope == .today ? "今天的分鐘數" : "每天的分鐘數", selection: selection) {
+                    ForEach(DailyPlan.selectableMinutes, id: \.self) { value in
+                        Text("\(value) 分鐘").tag(value)
+                    }
+                    // Older backups can contain values above the picker’s range.
+                    if !DailyPlan.selectableMinutes.contains(initial) {
+                        Text("\(initial) 分鐘").tag(initial)
+                    }
+                }
+                .pickerStyle(.wheel)
+                .id(scope)
+
+                Picker("時間範圍", selection: $scope) {
+                    Text("今天").tag(Scope.today)
+                    Text("每天").tag(Scope.daily)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+            }
+            .navigationTitle("每日時間")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        save(normal, editedToday)
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .accessibilityAction(.escape) { dismiss() }
+        }
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(360)])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+struct BatchAddButton: View {
+    let session: StudySession?
+    @State private var showingBatch = false
+
+    var body: some View {
+        Button("批次加入", systemImage: "plus") { showingBatch = true }
+            .labelStyle(.iconOnly)
+            .disabled(session == nil)
+            .sheet(isPresented: $showingBatch) {
+                if let session { BatchView(session: session) }
+            }
     }
 }
 
@@ -205,26 +567,26 @@ private struct QuizView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.showingShakeReport) private var showingShakeReport
     @State private var automaticAdvance: UUID?
     @State private var showingActions = false
     @State private var pauseID: UUID?
     @State private var report: Report?
     @State private var failed = false
-    @State private var optedInDay: Date?
     @State private var needsRetry = false
 
     private var studyDay: Date { session.plan.day(containing: session.now()) }
     private var extraDay: Date? {
         if case .extra(let day) = mode { return day }
-        return optedInDay
+        return nil
     }
     private var isExtra: Bool { extraDay != nil }
-    private var number: Int { (isExtra ? session.todayExtraCompleted : session.regularCompleted) + 1 }
+    private var number: Int { mode.questionNumber(in: session) }
     private var showTotal: Bool { !isExtra && number <= session.todayTarget }
     private var finished: Bool { !isExtra && session.presentation == nil && session.todayFinished }
 
     private var studying: Bool {
-        phase == .active && report == nil && !showingActions && pauseID == nil
+        phase == .active && report == nil && !showingShakeReport && !showingActions && pauseID == nil
     }
 
     private struct Report: Identifiable {
@@ -285,12 +647,6 @@ private struct QuizView: View {
                 } actions: {
                     Button("完成") { dismiss() }
                     .buttonStyle(.borderedProminent)
-                    Button("繼續加練") {
-                        save {
-                            optedInDay = studyDay
-                            try prepareQuestion()
-                        }
-                    }
                 }
             } else if needsRetry {
                 Button("再試一次") { save { try prepareQuestion() } }
@@ -341,8 +697,12 @@ private struct QuizView: View {
         }
         .onChange(of: studying, initial: true) {
             save {
-                if studying { try prepareQuestion() }
-                else { try session.stopActivity() }
+                if studying {
+                    try prepareQuestion()
+                } else {
+                    automaticAdvance = nil
+                    try session.stopActivity()
+                }
             }
         }
         .onDisappear {
@@ -441,8 +801,9 @@ private struct QuizView: View {
             return
         }
         guard let entry = session.current else {
-            needsRetry = true
             try session.stopActivity()
+            if isExtra { dismiss() }
+            else { needsRetry = true }
             return
         }
         try session.startActivity()

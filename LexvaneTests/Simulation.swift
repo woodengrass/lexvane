@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if !LEARNING_SIMULATION
 @testable import Lexvane
 #endif
@@ -30,6 +31,7 @@ struct LearningSimulation {
     }
 
     struct Check: Equatable {
+        var known = 0
         let day: Int, name: String
         let missing: Int, reached: Int, evidence: Int, bothEvidence: Int, atRisk: Int
         let durationMAE: Double, fixedMAE: Double, durationBias: Double
@@ -39,11 +41,14 @@ struct LearningSimulation {
     }
 
     struct Day: Equatable {
+        var retentionReason = MemoryDecision.insufficientData
+        var comparedDays = 0
         let budget: Double, available: Double
         var seconds = 0.0, naturalSeconds = 0.0
         var planned = 0, completed = 0, graded = 0, reviews = 0, retries = 0
         var cards = 0, delayed = 0, guesses = 0, peeks = 0, skips = 0, exits = 0
         var fit = false, dynamic = false
+        var calibrated = false
         var decisions: UInt64 = 14695981039346656037
 
         mutating func record(_ exercise: Exercise) {
@@ -60,6 +65,7 @@ struct LearningSimulation {
     }
 
     struct Pair: Equatable {
+        var basic = Result()
         var fixed = Result(), personalized = Result()
     }
 
@@ -85,7 +91,8 @@ struct LearningSimulation {
     }
 
     private struct Student {
-        var planner = LearningPlanner()
+        var basic = false
+        var planner = LearningPlanner(explain: false)
         var memory = MemoryModel()
         var durations = DurationModel()
         var traces: [Trace]
@@ -104,14 +111,21 @@ struct LearningSimulation {
     private let seed: UInt64
     private let days: Int, minutes: Int
     private let interrupted: Bool
+    private let ability: Double
+    private let responseTime: Double
+    private let mixedCosts: Bool
     private let catalog: Catalog
     private let plan: DailyPlan
-    private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 4)
+    private let policy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 3)
     private let horizons: [Int]
     private let exams: [StudyExam]
     private let scope: [ExamItem]
 
-    init(seed: UInt64, days: Int, count: Int, minutes: Int, interrupted: Bool = false) {
+    init(seed: UInt64, days: Int, count: Int, minutes: Int, interrupted: Bool = false,
+         ability: Double? = nil, responseTime: Double = 1, examCount: Int? = nil, mixedCosts: Bool = false) {
+        self.ability = ability ?? (interrupted ? 0.72 : 1.2)
+        self.responseTime = responseTime
+        self.mixedCosts = mixedCosts
         self.seed = seed
         self.days = days
         self.minutes = minutes
@@ -129,11 +143,12 @@ struct LearningSimulation {
         scope = items + missing
         horizons = [30, 90, 180].filter { $0 < days } + [days]
         let early = days >= 30 ? [1, 7] : [1]
-        exams = interrupted ? (early + horizons).enumerated().map { index, day in
+        let deadlines = Array(Set(early + horizons)).sorted()
+        exams = deadlines.suffix(examCount ?? (interrupted ? deadlines.count : 0)).enumerated().map { index, day in
             let subset = index.isMultiple(of: 2) ? items.prefix(count * 3 / 4) : items.suffix(count * 3 / 4)
             return StudyExam(id: Self.identifier(index), name: "exam\(day)", deadline: Self.midnight(day),
                              timeZoneID: "GMT", items: Array(subset) + missing)
-        } : []
+        }
     }
 
     private static func midnight(_ day: Int) -> Date {
@@ -158,15 +173,17 @@ struct LearningSimulation {
     private func hard(_ i: Int) -> Bool { i % 4 == 1 }
 
     private func speed(_ i: Int) -> Double {
-        (interrupted ? 0.72 : 1.2) * (hard(i) ? 0.45 : 1) * (0.75 + draw(0, i, 1) / 2)
+        ability * (hard(i) ? 0.45 : 1) * (0.75 + draw(0, i, 1) / 2)
     }
 
-    func run(history: (inout MemoryModel, Date) -> Void = { _, _ in }) -> Pair {
+    func run(includeBasic: Bool = false, history: (inout MemoryModel, Date) -> Void = { _, _ in }) -> Pair {
         var fixed = Student(count: catalog.words.count, fixed: true)
         var personalized = Student(count: catalog.words.count, fixed: false)
         let start = Self.midnight(0).addingTimeInterval(18 * 3600)
         history(&fixed.memory, start)
         history(&personalized.memory, start)
+        var basic = fixed
+        basic.basic = true
         var result = Pair()
         for day in 0..<days {
             let beforeFixed = fixed, beforePersonalized = personalized
@@ -174,7 +191,19 @@ struct LearningSimulation {
             var b = practice(day, student: &personalized)
             // Replay only the longer day to the same actual second. The uncensored finish
             // measures overrun independently. No action after the common exit can affect tomorrow.
-            let end = min(a.seconds, b.seconds)
+            let beforeBasic = basic
+            var c = includeBasic ? practice(day, student: &basic) : a
+            let end = min(a.seconds, b.seconds, c.seconds)
+            if includeBasic {
+                let natural = c
+                if c.seconds > end {
+                    basic = beforeBasic
+                    c = practice(day, student: &basic, until: end)
+                }
+                c.naturalSeconds = natural.seconds
+                c.exits = natural.exits
+                result.basic.days.append(c)
+            }
             let naturalA = a, naturalB = b
             if a.seconds > end {
                 fixed = beforeFixed
@@ -197,11 +226,26 @@ struct LearningSimulation {
                                         deadline: tomorrow.addingTimeInterval(7 * 86400), timeZoneID: "GMT", items: scope))
             }
             for check in checks {
+                if includeBasic { result.basic.checks.append(assess(check, day: day + 1, student: basic)) }
                 result.fixed.checks.append(assess(check, day: day + 1, student: fixed))
                 result.personalized.checks.append(assess(check, day: day + 1, student: personalized))
             }
         }
         return result
+    }
+
+    // Same cost model and exercises, independent ordering. Unverified directions are due the next day.
+    static func basicOrder(_ ids: [String], memory: MemoryModel, at date: Date) -> [String] {
+        var due: [(String, Date)] = [], fresh: [String] = [], later: [(String, Date)] = []
+        for id in ids {
+            let forward = memory.status(id, direction: .englishToChinese, at: date)
+            guard let exposure = forward.lastExposure else { fresh.append(id); continue }
+            let reverse = memory.status(id, direction: .chineseToEnglish, at: date)
+            let next = exposure.addingTimeInterval(86400)
+            let deadline = min(forward.due ?? next, reverse.due ?? next)
+            if deadline <= date { due.append((id, deadline)) } else { later.append((id, deadline)) }
+        }
+        return due.sorted { $0.1 < $1.1 }.map(\.0) + fresh + later.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
     private func practice(_ day: Int, student: inout Student, until: Double = .infinity) -> Day {
@@ -237,24 +281,31 @@ struct LearningSimulation {
             let left = Int(ceil(exam.deadline.timeIntervalSince(start) / 86400))
             for id in exam.items.compactMap(\.wordID) where deadlines[id] == nil { deadlines[id] = left }
         }
-        var costs: [String: Double] = [:]
-        for (index, word) in catalog.words.enumerated() {
-            let question = exercise(word, student.step + index, start)
-            costs[word.id] = predict(question, first: student.seen[word.id] == nil).seconds
+        let costs = PlanningCosts(words: catalog.words, minimum: 0) {
+            [planner = student.planner, memory = student.memory, durations = student.durations,
+             retry = student.retry, diagnostics = student.diagnostics, step = student.step, seen = student.seen] index, word in
+            if let direction = retry[word.id] {
+                let question = Exercise(entry: word, mode: .card, direction: direction, options: [])
+                return durations.predict(question, first: seen[word.id] == nil, detail: .standard,
+                    delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds).seconds
+            }
+            return planner.estimatedSeconds(entry: word, catalog: catalog, step: step + index, policy: policy,
+                paused: [], memory: memory, at: start, diagnostic: diagnostics.contains(word.id),
+                durations: durations, first: seen[word.id] == nil, cardDetail: .standard)
         }
         let seen = student.seen.mapValues { student.step - $0 }
-        let decisions = student.planner.decisions(words: catalog.words, memory: student.memory, exams: exams,
+        let decisions = student.basic ? [] : student.planner.decisions(words: catalog.words, memory: student.memory, exams: exams,
                                                   diagnostics: student.diagnostics, seen: seen,
-                                                  at: start, budget: result.budget, costs: costs)
+                                                  at: start, budget: result.budget, estimates: costs)
         let load = decisions.first?.load ?? 0
         let personalized = !student.planner.fixedTarget
         if personalized {
             let comparison = RetentionPlan.make(words: catalog.words, memory: student.memory, exams: exams,
                                                 diagnostics: student.diagnostics, seen: seen,
-                                                at: start, budget: result.budget, costs: costs)
+                                                at: start, budget: result.budget, estimates: costs)
             student.memory.beginComparison(comparison, day: studyDay)
         }
-        var order = decisions.map(\.id)
+        var order = student.basic ? Self.basicOrder(catalog.words.map(\.id), memory: student.memory, at: start) : decisions.map(\.id)
         if !student.retry.isEmpty {
             let pending = catalog.words.map(\.id).filter { student.retry[$0] != nil }
             order = pending + order.filter { student.retry[$0] == nil }
@@ -283,10 +334,13 @@ struct LearningSimulation {
             result.record(question)
             let card = question.mode == .card
             let delayed = question.mode == .delayed
+            // Assume a 30% chance of revealing at one second, with no direct effect on recall.
             let manual = delayed && draw(day, i, 4) < 0.3
             let wait = delayed ? (manual ? 1.0 : Double(policy.choiceDelaySeconds)) : 0
             let known = draw(day, i, 5) < student.traces[i].recall(question.direction, at: now)
-            let pace = (hard(i) ? 1.3 : 1) * (0.55 + draw(day, i, retry == nil ? 6 : 7))
+            // Persistent item-to-item reading time, independent of memory difficulty.
+            let reading = mixedCosts ? (draw(0, i, 33) < 0.25 ? 2.5 : 0.5) : 1
+            let pace = reading * responseTime * (hard(i) ? 1.3 : 1) * (0.55 + draw(day, i, retry == nil ? 6 : 7))
             let work = pace * (card ? 3.0 : (known ? 5 : 9))
             let submitted = result.seconds + wait + work
             let behavior = draw(day, i, 8)
@@ -314,7 +368,7 @@ struct LearningSimulation {
                 student.memory.review(id, direction: question.direction, correct: correct, at: at,
                                       day: studyDay, eligible: !peek, seconds: wait + work,
                                       daysLeft: deadlines[id], budget: result.budget, presentedAt: now,
-                                      scopeCount: scope.count, load: load)
+                                      scopeCount: scope.count, load: load, choices: student.basic ? 0 : question.options.count)
                 if peek {
                     student.diagnostics.insert(id)
                     result.peeks += 1
@@ -362,6 +416,9 @@ struct LearningSimulation {
         }
         result.fit = student.memory.snapshot.fit.reason == .adopted
         result.dynamic = student.memory.snapshot.retention.reason == .adopted
+        result.calibrated = student.memory.calibrationOffset(at: start) != 0
+        result.retentionReason = student.memory.snapshot.retention.reason
+        result.comparedDays = student.memory.snapshot.retention.days
         return result
     }
 
@@ -385,10 +442,13 @@ struct LearningSimulation {
                       check.deadline.timeIntervalSince(max(exposure, last)) >= 86400 else { return nil }
                 let recall = student.traces[i].recall(direction, at: check.deadline)
                 if draw(day, i, event) < (1 - recall) * 0.1 { return nil }
-                let correct = draw(day, i, event + 1) < recall || draw(day, i, event + 2) < 1 / Double(policy.choiceCount)
+                let known = draw(day, i, event + 1) < recall
+                if known { result.known += 1 }
+                let correct = known || draw(day, i, event + 2) < 1 / Double(policy.choiceCount)
                 if let p = status.probability {
                     result.predictions += 1
-                    result.squaredError += pow(p - (correct ? 1 : 0), 2)
+                    let prediction = p + (1 - p) / Double(policy.choiceCount)
+                    result.squaredError += pow(prediction - (correct ? 1 : 0), 2)
                 }
                 return correct
             }
@@ -425,8 +485,9 @@ extension LearningSimulation {
                   "reviews=\(sum(\.reviews)) retries=\(sum(\.retries)) graded=\(sum(\.graded))",
                   "cards=\(sum(\.cards)) delayedChoice=\(sum(\.delayed)) guesses=\(sum(\.guesses))",
                   "peeks=\(sum(\.peeks)) skips=\(sum(\.skips)) exits=\(sum(\.exits)) matchedCuts=\(active.filter { $0.naturalSeconds > $0.seconds }.count)",
-                  "fitDays=\(active.filter(\.fit).count) dynamicDays=\(active.filter(\.dynamic).count)")
-            print("  missing=\(check.missing) unseen=\(total - check.reached - check.missing) reached=\(check.reached)",
+                  "fitDays=\(active.filter(\.fit).count) dynamicDays=\(active.filter(\.dynamic).count)",
+                  "calibrationDays=\(active.filter(\.calibrated).count)")
+            print("  known=\(check.known)/\(2 * total) missing=\(check.missing) unseen=\(total - check.reached - check.missing) reached=\(check.reached)",
                   "delayedEvidence=\(check.evidence) bothEvidence=\(check.bothEvidence) atRisk=\(check.atRisk)",
                   "enToZh=\(describe(check.score.english)) zhToEn=\(describe(check.score.chinese)) both=\(check.score.both)/\(total)")
             print("  hardEnToZh=\(describe(check.hard.english)) hardZhToEn=\(describe(check.hard.chinese))",
@@ -451,30 +512,63 @@ extension LearningSimulation {
         case lostCoverage(Int)
     }
 
-    static func runLong() throws {
-        print("Synthetic engineering checks, policy 1.12. No estimate of human outcomes.",
+    static func runLong(seeds: [UInt64] = [7855, 734, 123]) throws {
+        print("Synthetic engineering checks, policy 1.12.1, fixed 3-second delayed-choice baseline. No estimate of human outcomes.",
               "Each day includes outside study of one item. Exam probes occur at midnight; after7d is a read-only delayed probe.",
               "Overrun is measured before matching actual seconds. Fixed = default FSRS + 0.90; both learn durations.")
-        for interrupted in [false, true] {
-            let scenario = LearningSimulation(seed: 0x1eaf, days: 365, count: 960, minutes: interrupted ? 20 : 15,
-                                              interrupted: interrupted)
-            print("seed=\(scenario.seed) normalMinutes=\(scenario.minutes) interruptedWithExams=\(interrupted)")
-            let pair = scenario.run()
+        let profiles: [(Int, Int, Bool, Double, Double, Int, Bool)] = [
+            (960, 15, false, 1.2, 1, 0, false), (960, 20, true, 0.72, 1, 6, false),
+            (360, 5, false, 0.72, 1.3, 1, false), (360, 5, true, 1.2, 0.8, 3, false),
+            (960, 15, false, 1.2, 1, 0, true)
+        ]
+        // Independent students can run concurrently. Keep output and failures
+        // in input order and bound the number of retained yearly histories.
+        let width = max(profiles.count, ProcessInfo.processInfo.activeProcessorCount * 2)
+        for first in stride(from: 0, to: seeds.count * profiles.count, by: width) {
+          let size = min(width, seeds.count * profiles.count - first)
+          let results = Mutex(Array<Pair?>(repeating: nil, count: size))
+          let scenarios = (first..<(first + size)).map { i in
+              let (count, minutes, interrupted, ability, pace, exams, mixed) = profiles[i % profiles.count]
+              return LearningSimulation(seed: seeds[i / profiles.count], days: 365, count: count, minutes: minutes,
+                  interrupted: interrupted, ability: ability, responseTime: pace, examCount: exams, mixedCosts: mixed)
+          }
+          DispatchQueue.concurrentPerform(iterations: size) { i in
+              let pair = scenarios[i].run(includeBasic: true)
+              results.withLock { $0[i] = pair }
+          }
+          for i in 0..<size {
+            let scenario = scenarios[i]
+            let seed = scenario.seed
+            let (count, minutes, interrupted, ability, pace, exams, mixed) = profiles[(first + i) % profiles.count]
+            print("seed=\(seed) count=\(count) normalMinutes=\(minutes) interrupted=\(interrupted) ability=\(ability) pace=\(pace) exams=\(exams) mixed=\(mixed)")
+            let pair = results.withLock { $0[i]! }
+            report("basic", pair.basic)
             report("fixed", pair.fixed)
             report("personalized", pair.personalized)
+            let days = pair.personalized.days.filter { $0.seconds > 0 }
+            let reasons = Dictionary(grouping: days, by: { $0.retentionReason.rawValue })
+            print("retention", reasons.keys.sorted().map { "\($0)=\(reasons[$0]!.count)" }, "maxComparedDays=\(days.map(\.comparedDays).max() ?? 0)")
             for (i, daily) in zip(pair.fixed.days, pair.personalized.days).enumerated() {
                 guard daily.0.seconds == daily.1.seconds,
-                      daily.0.seconds == min(daily.0.naturalSeconds, daily.1.naturalSeconds) else {
+                      daily.0.seconds == pair.basic.days[i].seconds,
+                      daily.0.seconds == min(daily.0.naturalSeconds, daily.1.naturalSeconds, pair.basic.days[i].naturalSeconds) else {
                     throw Failure.unequalTime(i + 1)
                 }
             }
-            for (a, b) in zip(pair.fixed.checks, pair.personalized.checks) {
+            for (index, a) in pair.fixed.checks.enumerated() {
+                let b = pair.personalized.checks[index]
                 print("delta(personalized-fixed) day=\(a.day) check=\(a.name)",
                       "enToZh=\(number(b.score.english.retained - a.score.english.retained))",
                       "zhToEn=\(number(b.score.chinese.retained - a.score.chinese.retained))",
                       "reached=\(b.reached - a.reached) evidence=\(b.evidence - a.evidence)",
                       "both=\(b.score.both - a.score.both) hardBoth=\(b.hard.both - a.hard.both) atRisk=\(b.atRisk - a.atRisk)")
                 let count = scenario.exams.first { $0.name == a.name }?.items.count ?? scenario.scope.count
+                // A due-first queue can legitimately miss an entire late enrollment block.
+                let basic = pair.basic.checks[index]
+                guard basic.score.english.total == count, basic.score.chinese.total == count,
+                      basic.reached + basic.missing <= count, basic.evidence <= basic.reached else {
+                    throw Failure.invalidProgress(basic.name, basic.day)
+                }
                 for check in [a, b] {
                     guard check.score.english.total == count, check.score.chinese.total == count,
                           check.reached + check.missing <= count, check.evidence <= check.reached,
@@ -489,6 +583,7 @@ extension LearningSimulation {
                     throw Failure.lostCoverage(a.day)
                 }
             }
+          }
         }
     }
 }

@@ -16,22 +16,31 @@ struct FSRS6: Sendable {
     let weights: [Double]
     private let decay: Double
     private let factor: Double
+    private let initialDifficulties: [Double]
+    private let shortScales: [Double]
+    private let lapseDivisor: Double
+    private let growth: Double
 
     private init(_ weights: [Double]) {
         self.weights = weights
         decay = -weights[20]
         factor = expm1(log(0.9) / decay)
+        initialDifficulties = (1...4).map { weights[4] - exp(weights[5] * (Double($0) - 1)) + 1 }
+        shortScales = (1...4).map { exp(weights[17] * (Double($0) - 3 + weights[18])) }
+        lapseDivisor = exp(weights[17] * weights[18])
+        growth = exp(weights[8])
     }
 
-    // Binary grading identifies initial stability for Again and Good, and
-    // subsequent recall/lapse growth. Keep the other weights at their priors.
-    static let models: [FSRS6] = [1.0, 0.96, 1.04].flatMap { initial in
-        [0.0, -0.035, 0.035, -0.18, 0.18].map { growth in
+    // Separate successful spacing from lapse recovery; sparse validation still
+    // has to beat the unchanged baseline on future answers.
+    static let models: [FSRS6] = [1.0, 0.96, 1.04, 0.98, 1.02].flatMap { initial in
+        [(0.0, 0.0), (-0.035, -0.035), (0.035, 0.035), (-0.18, -0.18), (0.18, 0.18),
+         (-0.07, 0.07), (0.07, -0.07), (0, -0.1), (0, 0.1)].map { growth, recovery in
             var w = baseline.weights
             w[0] *= initial
             w[2] *= initial
             w[8] += growth
-            w[11] *= exp(growth)
+            w[11] *= exp(recovery)
             return FSRS6(w)
         }
     }
@@ -47,31 +56,52 @@ struct FSRS6: Sendable {
         return result.isFinite ? result : nil
     }
 
+    func recognition(_ old: State?, correct: Bool, days: Double, recall: Double?, chance: Double) -> State {
+        guard correct && chance > 0 else { return step(old, grade: correct ? .good : .again, days: days)! }
+        return recognitionOutcomes(old, days: days, recall: recall, chance: chance).correct
+    }
+
+    func recognitionOutcomes(_ old: State?, days: Double, recall: Double?, chance: Double)
+        -> (correct: State, incorrect: State) {
+        let reviewed = old.flatMap { probability(stability: $0.stability, days: days) }
+        let next = step(old, grade: .good, days: days, probability: reviewed)!
+        let lapse = step(old, grade: .again, days: days, probability: reviewed)!
+        // P(recalled | correct). Start with even odds until a prior exists.
+        let p = recall ?? 0.5
+        let credit = p / (p + (1 - p) * chance)
+        return (State(stability: lapse.stability + credit * (next.stability - lapse.stability),
+                      difficulty: lapse.difficulty + credit * (next.difficulty - lapse.difficulty)), lapse)
+    }
+
     func step(_ previous: State?, grade: Grade, days: Double) -> State? {
+        step(previous, grade: grade, days: days, probability: nil)
+    }
+
+    private func step(_ previous: State?, grade: Grade, days: Double, probability recalled: Double?) -> State? {
         guard days.isFinite, days >= 0 else { return nil }
         let w = weights
         let rating = Double(grade.rawValue)
-        func initialDifficulty(_ g: Double) -> Double { w[4] - exp(w[5] * (g - 1)) + 1 }
+        let gradeIndex = grade.rawValue - 1
         guard let previous else {
-            return State(stability: w[grade.rawValue - 1], difficulty: min(10, max(1, initialDifficulty(rating))))
+            return State(stability: w[gradeIndex], difficulty: min(10, max(1, initialDifficulties[gradeIndex])))
         }
         let s = previous.stability, d = previous.difficulty
         guard (0.001...36500).contains(s), (1...10).contains(d),
-              let r = probability(stability: s, days: days) else { return nil }
+              let r = recalled ?? probability(stability: s, days: days) else { return nil }
         let stability: Double
         if days == 0 {
-            let scale = exp(w[17] * (rating - 3 + w[18])) * pow(s, -w[19])
+            let scale = shortScales[gradeIndex] * pow(s, -w[19])
             stability = s * (grade == .again ? scale : max(1, scale))
         } else if grade == .again {
             let lapse = w[11] * pow(d, -w[12]) * (pow(s + 1, w[13]) - 1) * exp((1 - r) * w[14])
-            stability = min(lapse, s / exp(w[17] * w[18]))
+            stability = min(lapse, s / lapseDivisor)
         } else {
             let bonus = grade == .hard ? w[15] : (grade == .easy ? w[16] : 1)
-            let gain = exp(w[8]) * (11 - d) * pow(s, -w[9]) * expm1((1 - r) * w[10])
+            let gain = growth * (11 - d) * pow(s, -w[9]) * expm1((1 - r) * w[10])
             stability = s * (1 + gain * bonus)
         }
         let damped = d - (10 - d) * w[6] * (rating - 3) / 9
-        let difficulty = damped + w[7] * (initialDifficulty(4) - damped)
+        let difficulty = damped + w[7] * (initialDifficulties[3] - damped)
         return State(stability: min(36500, max(0.001, stability)), difficulty: min(10, max(1, difficulty)))
     }
 }
@@ -105,8 +135,44 @@ enum ReviewGap: Codable, Sendable, Equatable {
 }
 
 struct MemoryModel: Codable, Sendable {
+    // Only the disposable checkpoint contains the candidate vectors. Preserve
+    // Double bits and model order without 45 keyed JSON objects per direction.
+    private struct ModelStates: Codable, Sendable {
+        let values: [FSRS6.State]
+
+        init(_ values: [FSRS6.State]) { self.values = values }
+
+        subscript(index: Int) -> FSRS6.State { values[index] }
+
+        func encode(to encoder: Encoder) throws {
+            var data = Data(capacity: values.count * 16)
+            for state in values {
+                withUnsafeBytes(of: state.stability.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: state.difficulty.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+            }
+            var container = encoder.singleValueContainer()
+            try container.encode(data)
+        }
+
+        init(from decoder: Decoder) throws {
+            let data = try decoder.singleValueContainer().decode(Data.self)
+            guard data.count == FSRS6.models.count * 16 else { throw CocoaError(.fileReadCorruptFile) }
+            values = try data.withUnsafeBytes { bytes in
+                func value(_ offset: Int) -> Double {
+                    Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self)))
+                }
+                return try FSRS6.models.indices.map { i in
+                    let stability = value(i * 16), difficulty = value(i * 16 + 8)
+                    guard (0.001...36500).contains(stability), (1...10).contains(difficulty)
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                    return FSRS6.State(stability: stability, difficulty: difficulty)
+                }
+            }
+        }
+    }
+
     private struct Record: Codable, Sendable {
-        var states: [FSRS6.State]
+        var states: ModelStates
         var at: Date
         var day: Date
         var due: Date
@@ -129,18 +195,30 @@ struct MemoryModel: Codable, Sendable {
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
+    private var calibration = ChoiceCalibration()
+    private var delayedChoices = 0
+    var canCompareBoundedTargets: Bool { delayedChoices >= 128 }
+
+    func useBoundedTargets(at date: Date) -> Bool {
+        let result = retention.summary
+        return result.reason == .adopted && result.calibrated == true && (result.validUntil ?? .distantPast) >= date
+    }
     var simulation = false
     var hasReviews: Bool { !records.isEmpty }
+    func lastExposure(_ id: String) -> Date? { exposures[id] }
 
     var snapshot: MemorySnapshot {
-        MemorySnapshot(parameters: FSRS6.models[fit.active].weights, fit: fit.summary, retention: retention.summary)
+        MemorySnapshot(calibration: calibration.accepted, parameters: FSRS6.models[fit.active].weights,
+                       fit: fit.summary, retention: retention.summary)
     }
 
     func snapshot(at date: Date) -> MemorySnapshot {
         var current = self
         current.fit.expire(at: date)
         current.retention.expire(at: date)
-        return current.snapshot
+        var snapshot = current.snapshot
+        snapshot.calibration = calibration.result(at: date)
+        return snapshot
     }
 
     func hasSpacing(_ id: String) -> Bool {
@@ -178,7 +256,8 @@ struct MemoryModel: Codable, Sendable {
     mutating func review(_ id: String, direction: Exercise.Direction, correct: Bool, at: Date,
                          day: Date, eligible: Bool, seconds: Double? = nil, daysLeft: Int? = nil,
                          budget: Double? = nil, presentedAt: Date? = nil, scopeCount: Int? = nil,
-                         spacedAtPresentation: Bool? = nil, load: Double? = nil, reviewGap: ReviewGap? = nil) {
+                         spacedAtPresentation: Bool? = nil, load: Double? = nil, reviewGap: ReviewGap? = nil,
+                         choices: Int = 0) {
         let exposure = exposures[id]
         defer { expose(id, at: at) }
         let shown = presentedAt ?? at
@@ -200,26 +279,34 @@ struct MemoryModel: Codable, Sendable {
             if sameDay && (prior.successes > 0 || prior.attemptsToday >= 3) { return }
         }
 
-        let grade: FSRS6.Grade = correct ? .good : .again
         // The prediction precedes this answer. For the update, a lookup or the
         // opposite direction shortens the demonstrated interval, never extends it.
         let elapsed = prior.map { shown.timeIntervalSince($0.at) / 86400 } ?? 0
         if !simulation { fit.expire(at: shown) }
         let active = fit.model(at: shown)
         let models = FSRS6.models
-        var states = prior?.states ?? []
+        let chance = choices > 1 ? 1 / Double(choices) : 0
+        var states = prior?.states.values ?? []
         var predictions: [Double] = []
-        for i in models.indices {
+        var prediction: Double?
+        let modelIndices = !simulation ? models.indices : 0..<(active == 0 ? 1 : 2)
+        for position in modelIndices {
+            let i = simulation && position == 1 ? active : position
             let old = prior?.states[i]
-            if let old, delayed && !simulation {
-                predictions.append(models[i].probability(stability: old.stability, days: elapsed)!)
+            let recall = old.flatMap { models[i].probability(stability: $0.stability, days: elapsed) }
+            if i == active { prediction = recall }
+            if let recall, delayed && !simulation {
+                predictions.append(recall + (1 - recall) * chance)
             }
-            if simulation && i != active && i != 0 && old != nil { continue }
-            let next = models[i].step(old, grade: grade, days: days)!
-            if old == nil { states.append(next) } else { states[i] = next }
+            let next = models[i].recognition(old, correct: correct, days: days, recall: recall, chance: chance)
+            // Forecasts never refit parameters; only the active model and the
+            // baseline (after expiry) can be queried.
+            if simulation && states.isEmpty { states = Array(repeating: next, count: models.count) }
+            else if i == states.count { states.append(next) }
+            else { states[i] = next }
         }
-        var record = prior ?? Record(states: states, at: at, day: day, due: at)
-        record.states = states
+        var record = prior ?? Record(states: ModelStates(states), at: at, day: day, due: at)
+        record.states = ModelStates(states)
         record.at = at
         record.day = day
         record.attemptsToday = sameDay ? record.attemptsToday + 1 : 1
@@ -236,7 +323,6 @@ struct MemoryModel: Codable, Sendable {
         // reschedule this direction; sparse evidence cannot relax maintenance.
         let stability = record.delayedSuccesses >= 2 ? states[active].stability
             : min(states[active].stability, states[0].stability)
-        let prediction = prior.flatMap { models[active].probability(stability: $0.states[active].stability, days: elapsed) }
         let target = retention.appliedTarget(at: shown, probability: prediction,
                                              successes: min(prior?.delayedSuccesses ?? 0, record.delayedSuccesses),
                                              daysLeft: daysLeft, load: load ?? 1)
@@ -245,6 +331,10 @@ struct MemoryModel: Codable, Sendable {
         records[key] = record
         guard !simulation else { return }
         if !predictions.isEmpty {
+            if chance > 0, let prediction {
+                delayedChoices += 1
+                calibration.observe(id: id, day: day, predicted: prediction, chance: chance, correct: correct)
+            }
             fit.observe(id: id, at: at, day: day, predictions: predictions, correct: correct)
             if let candidate = fit.pendingDecision {
                 var change = ScheduleChange()
@@ -258,21 +348,67 @@ struct MemoryModel: Codable, Sendable {
     }
 
     func status(_ id: String, direction: Exercise.Direction, at: Date) -> MemoryStatus {
-        let record = records[MemoryKey(id: id, direction: direction)]
         let active = fit.model(at: at)
+        return status(id, direction: direction, exposure: exposures[id], at: at, active: active)
+    }
+
+    func directionStatuses(_ id: String, at: Date) -> (MemoryStatus, MemoryStatus) {
+        let active = fit.model(at: at)
+        let exposure = exposures[id]
+        return (status(id, direction: .englishToChinese, exposure: exposure, at: at, active: active),
+                status(id, direction: .chineseToEnglish, exposure: exposure, at: at, active: active))
+    }
+
+    private func status(_ id: String, direction: Exercise.Direction, exposure: Date?,
+                        at: Date, active: Int) -> MemoryStatus {
+        let record = records[MemoryKey(id: id, direction: direction)]
         let probability = record.flatMap {
             FSRS6.models[active].probability(stability: $0.states[active].stability,
                                             days: at.timeIntervalSince($0.at) / 86400)
         }
-        let label = record?.label(probability: probability) ?? (exposures[id] == nil ? "未開始" : "學習中（未驗證）")
+        let label = record?.label(probability: probability) ?? (exposure == nil ? "未開始" : "學習中（未驗證）")
         return MemoryStatus(probability: probability, due: record?.due, delayedSuccesses: record?.delayedSuccesses ?? 0,
                             lastDelayedCorrect: record?.lastDelayedCorrect, lastReview: record?.at, label: label,
-                            lastExposure: exposures[id])
+                            lastExposure: exposure)
+    }
+
+    // Expected recall at the horizon with a review now versus leaving the item alone.
+    func reviewGain(_ id: String, direction: Exercise.Direction, at date: Date, horizon: Double) -> Double {
+        reviewGain(id, direction: direction, status: status(id, direction: direction, at: date), at: date, horizon: horizon)
+    }
+
+    func reviewGain(_ id: String, direction: Exercise.Direction, status: MemoryStatus,
+                    at date: Date, horizon: Double) -> Double {
+        let index = fit.model(at: date)
+        let model = FSRS6.models[index]
+        let record = records[MemoryKey(id: id, direction: direction)]
+        let old = record?.states[index]
+        let days = max(0, date.timeIntervalSince(record?.at ?? date) / 86400)
+        func probability(_ state: FSRS6.State?, _ delay: Double) -> Double {
+            state.flatMap { model.probability(stability: $0.stability, days: delay) } ?? 0
+        }
+        let gap = status.lastExposure.map { ReviewGap(shown: date, exposure: $0) }
+        let demonstrated: Double
+        if case .days(let count) = gap { demonstrated = count } else { demonstrated = 0 }
+        // The status can have no probability for a review dated in the future.
+        let recall = old.map { status.probability ?? probability($0, days) }
+        let chance = 0.25
+        let p = (recall ?? 0) + (1 - (recall ?? 0)) * chance
+        let outcomes = model.recognitionOutcomes(old, days: demonstrated, recall: recall, chance: chance)
+        let good = probability(outcomes.correct, horizon), again = probability(outcomes.incorrect, horizon)
+        return max(0, p * good + (1 - p) * again - probability(old, days + horizon))
+    }
+
+    func calibrationOffset(at date: Date) -> Double {
+        calibration.result(at: date)?.adjustment ?? 0
     }
 
     func target(_ id: String, direction: Exercise.Direction, at: Date, daysLeft: Int?, load: Double) -> Double {
         guard retention.summary.reason == .adopted else { return 0.9 }
-        let status = status(id, direction: direction, at: at)
+        return target(status(id, direction: direction, at: at), at: at, daysLeft: daysLeft, load: load)
+    }
+
+    func target(_ status: MemoryStatus, at: Date, daysLeft: Int?, load: Double) -> Double {
         return retention.appliedTarget(at: at, probability: status.probability, successes: status.delayedSuccesses,
                                        daysLeft: daysLeft, load: load)
     }

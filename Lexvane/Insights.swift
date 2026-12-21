@@ -80,10 +80,17 @@ struct StudyInsights: Codable, Sendable {
         }
     }
 
-    func shouldSuggest(_ id: String, on day: Date) -> Bool {
+    func shouldSuggest(_ id: String, on day: Date, entry: DictionaryEntry? = nil) -> Bool {
         guard let lookup = lookups[id] else { return false }
         if let dismissed = lookup.dismissed, days(from: dismissed, to: day) < 30 { return false }
-        return lookup.days.filter { (0..<14).contains(days(from: $0, to: day)) }.count == 3
+        func recent(_ id: String) -> [Date] {
+            (lookups[id]?.days ?? []).filter { (0..<14).contains(days(from: $0, to: day)) }
+        }
+        let own = recent(id)
+        if own.count == 3 { return true }
+        // A shared entry can strengthen a recurring lookup, never an unvisited sense.
+        guard own.count >= 2, let entry else { return false }
+        return Set(entry.senses.flatMap { recent($0.id) }).count >= 3
     }
 
     func diagnostics(enrolled: Set<String>, at date: Date,

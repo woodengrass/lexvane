@@ -37,7 +37,9 @@ final class VocabularyCommandsTests: XCTestCase {
 
     func testParseableVerbCannotBeIgnoredEvenWithMatchingApprovals() throws {
         try use(.ignoredVerb)
-        blocked()
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "S01_ignored_parseable_item:p1:l6")
+        }
     }
 
     func testPreparationAddsPhraseEvidenceWithoutReplacingBareSynsets() throws {
@@ -142,11 +144,12 @@ final class VocabularyCommandsTests: XCTestCase {
 
     func testCompoundPOSNeedsFoundationalSensesForEveryPart() throws {
         try use(.missingVerb)
-        blocked()
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "missing_core_pos:p1:l1")
+        }
         try use(.bothParts)
-        XCTAssertEqual(CKCLI.run(build), 0)
-        let words = try VocabularyPack.decode(Data(contentsOf: pack))
-        XCTAssertEqual(words.coverage.first?.senseIDs, [1, 7].map(VocabularyFixture.sense))
+        let words = try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+        XCTAssertEqual(words.index["glim"], [1, 7].map(VocabularyFixture.sense))
     }
 
     func testPureReferenceNeedsNoOriginalOrRedistributionAndShipsNoLicenseText() throws {
@@ -177,8 +180,7 @@ final class VocabularyCommandsTests: XCTestCase {
         XCTAssertEqual(CKCLI.run(build), 0)
         let bytes = try Data(contentsOf: pack)
         let words = try VocabularyPack.decode(bytes)
-        XCTAssertEqual(words.denominator, 6)
-        XCTAssertEqual(words.coverage.count, 6)
+        XCTAssertEqual(Set(words.words.map(\.entryID)).count, 6)
         XCTAssertEqual(words.words.map(\.priority), Array(repeating: .foundational, count: 6) + [.supplementary])
         XCTAssertEqual(words.index["glims"], [VocabularyFixture.sense(1), VocabularyFixture.sense(7)])
         let glim = try XCTUnwrap(words.words.first { $0.id == VocabularyFixture.sense(1) })
@@ -187,7 +189,7 @@ final class VocabularyCommandsTests: XCTestCase {
         XCTAssertEqual(glim.usage?.examples.map(\.english), ["A glim appeared.", "I saw a glim."])
         XCTAssertEqual(glim.usage?.collocations.map(\.translation), ["一絲微光", "遠處的微光"])
         XCTAssertEqual(words.words.last?.usage?.examples.map(\.translation), ["等訊號。"])
-        XCTAssertEqual(glim.sourceIDs, ["AUTH", "BASE", "S01"])
+        XCTAssertEqual(glim.sourceIDs, ["AUTH", "BASE"])
         XCTAssertEqual(words.sources.first { $0.id == "BASE" }?.attribution, "自造底稿，僅供本機整合")
         XCTAssertEqual(words.corrections.first?.affectedSenseIDs, [VocabularyFixture.sense(8)])
         XCTAssertEqual(words.corrections.first?.withdrawnQuestionIDs.first,
@@ -213,11 +215,11 @@ final class VocabularyCommandsTests: XCTestCase {
         XCTAssertEqual(CKCLI.run(verify), 65)
     }
 
-    func testDistributionCannotUseReferenceOrPendingExtraction() throws {
-        try VocabularyFixture.registry(root, denied: ("S01", .distribution, .pending))
+    func testDistributionRequiresWordlistReferenceAndLexicalRights() throws {
+        try VocabularyFixture.registry(root, denied: ("S01", .reference, .pending))
         blocked()
         try VocabularyFixture.registry(root, denied: ("S01", .extract, .pending))
-        blocked()
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview))
         try VocabularyFixture.registry(root, denied: ("AUTH", .adapt, .rejected))
         blocked()
         try VocabularyFixture.registry(root, denied: ("BASE", .extract, .pending))
@@ -229,6 +231,8 @@ final class VocabularyCommandsTests: XCTestCase {
         blocked()
         try VocabularyFixture.registry(root)
         try Data("changed".utf8).write(to: root.appendingPathComponent("sources/originals/S01"))
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview))
+        try Data("changed".utf8).write(to: root.appendingPathComponent("sources/originals/AUTH"))
         blocked()
     }
 
@@ -238,20 +242,20 @@ final class VocabularyCommandsTests: XCTestCase {
         let original = try Data(contentsOf: file)
         let lines = try CKJSONL.readLines(at: file)
         try Data((lines.dropLast().joined(separator: "\n") + "\n").utf8).write(to: file)
-        blocked()
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview))
         try original.write(to: file)
         try replace(path, "\"denominator\":6", "\"denominator\":null")
-        blocked()
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview))
         try original.write(to: file)
         try replace(path, VocabularyFixture.entry(2), VocabularyFixture.entry(1))
         try VocabularyFixture.records(root)
-        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview)) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "coverage_spelling_mismatch:p1:l2")
         }
         try original.write(to: file)
         try replace(path, "lumo", "lume")
         try VocabularyFixture.records(root)
-        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
+        XCTAssertThrowsError(try VocabularyBuilder.build(root: root, purpose: .privatePreview)) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "S01_extraction_mismatch")
         }
     }
@@ -290,11 +294,29 @@ final class VocabularyCommandsTests: XCTestCase {
         blocked()
     }
 
-    func testPendingWordlistFailsBeforeReadingOriginals() throws {
+    func testIndependentDictionaryCanIncludeUnlistedWordsWithoutCitingS01() throws {
+        try use(.independent)
+        try VocabularyFixture.registry(root, denied: ("S01", .reference, .rejected))
+        let dictionary = try VocabularyPack.decode(VocabularyBuilder.build(root: root))
+        XCTAssertNil(dictionary.wordlist)
+        XCTAssertEqual(dictionary.index["unlisted"], [VocabularyFixture.sense(6)])
+    }
+
+    func testPendingWordlistShipsOnlyAttributionWithoutOriginalOrMap() throws {
         try VocabularyFixture.registry(root, denied: ("S01", .distribution, .pending))
-        try FileManager.default.removeItem(at: root.appendingPathComponent("sources/originals"))
-        XCTAssertThrowsError(try VocabularyBuilder.build(root: root)) {
-            XCTAssertEqual(($0 as? SourceGateFailure)?.reason, .permission(.distribution, .pending))
-        }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("sources/originals/S01"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("coverage"))
+        let data = try VocabularyBuilder.build(root: root)
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let payload = try XCTUnwrap(file["payload"] as? [String: Any])
+        XCTAssertNil(payload["coverage"])
+        XCTAssertNil(payload["denominator"])
+        XCTAssertEqual(payload["wordlist"] as? [String: String], [
+            "id": "S01", "title": "高中英文參考詞彙表（111 學年度起適用）",
+            "publisher": "大考中心", "locator": "https://local.invalid/S01"
+        ])
+        let decoded = try VocabularyPack.decode(data)
+        XCTAssertFalse(decoded.sources.contains { $0.id == "S01" })
+        XCTAssertFalse(decoded.words.contains { $0.sourceIDs.contains("S01") })
     }
 }

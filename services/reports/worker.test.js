@@ -9,6 +9,12 @@ const entry = { ...reports.entry, id: crypto.randomUUID().toUpperCase() };
 const question = { ...reports.choiceQuestion, id: entry.id };
 
 const beta = "/beta/v1/reports";
+const bugs = "/v1/bug-reports";
+const bug = {
+  id: crypto.randomUUID(), kind: "bug", description: "按鈕沒有反應", appVersion: "1.0",
+  appBuild: "27", osVersion: "27.0", deviceModel: "iPhone18,1", screen: "study-question:1",
+};
+const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==";
 
 async function runtime(t, omit) {
   const { name, entrypoint, compatibilityDate } = config.worker;
@@ -48,6 +54,56 @@ test("only JSON POST without query, bounded even without Content-Length", async 
   const body = json.padEnd(8192 - Buffer.byteLength(json) + json.length);
   await send(entry, 201, { body });
   await send(entry, 413, { body: new Blob([body, " "]).stream(), duplex: "half" });
+});
+
+test("bug reports reject private fields, invalid screenshots and oversized streamed bodies", async t => {
+  const { send, init } = await runtime(t);
+  await init();
+  await send(bug, 400);
+  await send(entry, 400, {}, bugs);
+  for (const fields of [
+    { examName: "期中考" }, { screen: "exam:期中考" }, { description: " " },
+    { appBuild: null }, { screenshotJPEG: "aGVsbG8=" }, { screenshotJPEG: "%%%" },
+  ]) await send({ ...bug, ...fields }, 400, {}, bugs);
+  const oversizedJPEG = Buffer.alloc(256 * 1024 + 1, 0x61);
+  oversizedJPEG.set([0xff, 0xd8, 0xff]);
+  oversizedJPEG.set([0xff, 0xd9], oversizedJPEG.length - 2);
+  await send({ ...bug, screenshotJPEG: oversizedJPEG.toString("base64") }, 413, {}, bugs);
+  await send(bug, 413, {
+    body: new Blob([JSON.stringify(bug), " ".repeat(370_000)]).stream(), duplex: "half",
+  }, bugs);
+});
+
+test("migration preserves content; bug reports keep attachments, retry and expire in the correct database", async t => {
+  const { mf, db, send, init } = await runtime(t);
+  const betaDB = await mf.getD1Database("BETA_DB");
+  for (const [target, path] of [[db, "/v1/reports"], [betaDB, beta]]) {
+    await target.prepare(`CREATE TABLE reports (
+      id TEXT PRIMARY KEY COLLATE NOCASE NOT NULL, payload TEXT NOT NULL,
+      received_at INTEGER NOT NULL DEFAULT (unixepoch()), status TEXT NOT NULL DEFAULT 'pending'
+    ) STRICT`).run();
+    await send(entry, 201, {}, path);
+    await init(target);
+    await init(target);
+    assert.equal(await target.prepare("SELECT total FROM report_counts").first("total"), 1);
+  }
+  const photo = { ...bug, screenshotJPEG: jpeg };
+  const bare = { ...bug, id: crypto.randomUUID(), screen: "settings" };
+  await send(photo, 201, {}, "/beta" + bugs);
+  await send(photo, 200, {}, "/beta" + bugs);
+  await send(bug, 409, {}, "/beta" + bugs);
+  await send(bare, 201, {}, bugs);
+  const rows = async target => (await target.prepare("SELECT id, payload FROM bug_reports").all()).results
+    .map(({ id, payload }) => ({ id, ...JSON.parse(payload) }));
+  assert.deepEqual(await rows(betaDB), [photo]);
+  assert.deepEqual(await rows(db), [bare]);
+  for (const target of [db, betaDB]) {
+    assert.equal(await target.prepare("SELECT total FROM report_counts").first("total"), 1);
+    await target.prepare("UPDATE bug_reports SET received_at=unixepoch()-90*86400").run();
+  }
+  await (await mf.getWorker()).scheduled();
+  assert.deepEqual(await rows(db), []);
+  assert.deepEqual(await rows(betaDB), []);
 });
 
 test("accept preview fields only, count graphemes and match issues to mode", async t => {

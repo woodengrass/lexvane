@@ -82,6 +82,38 @@ struct DurationModel: Codable, Sendable {
         private var mean = 0.0
         private var consistency = 0.0
 
+        init() {}
+
+        // Most per-sense windows are empty or contain one observation.
+        // Avoid keyed sample objects while retaining their exact order and weights.
+        init(from decoder: Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            if fields.isAtEnd { return }
+            step = try fields.decode(Int.self)
+            mean = try fields.decode(Double.self)
+            consistency = try fields.decode(Double.self)
+            while !fields.isAtEnd {
+                let value = try fields.decode(Double.self)
+                let index = try fields.decode(Int.self)
+                guard index >= 0, index < step, step - index <= Self.weights.count else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                sorted.append(Sample(value: value, step: index))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var fields = encoder.unkeyedContainer()
+            guard !sorted.isEmpty else { return }
+            try fields.encode(step)
+            try fields.encode(mean)
+            try fields.encode(consistency)
+            for sample in sorted {
+                try fields.encode(sample.value)
+                try fields.encode(sample.step)
+            }
+        }
+
         mutating func add(_ value: Double) {
             let limit = Self.weights.count
             if step >= limit {
@@ -153,6 +185,13 @@ struct DurationModel: Codable, Sendable {
         let prompt = exercise.prompt.count
         let answer = card ? exercise.label(for: exercise.entry).count
             : exercise.options.reduce(0) { $0 + exercise.label(for: $1).count }
+        return predict(entryID: exercise.entry.id, mode: exercise.mode, direction: exercise.direction,
+                       prompt: prompt, answer: answer, first: first, detail: detail, delay: delay, feedbackMS: feedbackMS)
+    }
+
+    func predict(entryID: String, mode: Exercise.Mode, direction: Exercise.Direction, prompt: Int, answer: Int,
+                 first: Bool, detail: CardDetail, delay: Int, feedbackMS: Int) -> DurationEstimate {
+        let card = mode == .card
         var display = DurationEstimate.Display.options
         var example = 0
         // policy-v1 seeds: 15s teaching, 8s review, 10s choice including
@@ -174,7 +213,7 @@ struct DurationModel: Codable, Sendable {
         seed += min(5, 0.08 * Double(prompt - 6) + 0.05 * Double(answer - (card ? 4 : 16)) + 0.04 * Double(example))
 
         var pace = 1.0, mistake = 0.1, correction = 5.0, early = 0.0, wait = Double(delay)
-        for group in groups(exercise.mode, exercise.direction, display, first, prompt, answer, exercise.entry.id) {
+        for group in buckets.isEmpty ? [] : groups(mode, direction, display, first, prompt, answer, entryID) {
             guard let bucket = buckets[group] else { continue }
             if case .sense = group {
                 pace = bucket.pace.predict(pace, individual: true)
@@ -185,19 +224,19 @@ struct DurationModel: Codable, Sendable {
                 mistake = bucket.mistakes.predict(mistake)
                 correction = bucket.correction.predict(correction)
             }
-            if exercise.mode == .delayed {
+            if mode == .delayed {
                 early = bucket.early.predict(early)
                 wait = bucket.manualWait.predict(wait)
             }
         }
-        let waiting = exercise.mode == .delayed ? Double(delay) * (1 - early) + min(wait, Double(delay)) * early : 0
+        let waiting = mode == .delayed ? Double(delay) * (1 - early) + min(wait, Double(delay)) * early : 0
         let animation = card ? 0 : (1 - mistake) * Double(feedbackMS) / 1000
         // Reserve short teaching time even for a quick dismissal. A later
         // scheduled retry is a separate presentation with its own estimate.
         let remediation = card ? 0 : mistake * max(5, correction)
         let seconds = seed * pace + waiting + animation + remediation
-        return DurationEstimate(version: 2, entryID: exercise.entry.id, mode: exercise.mode,
-                                direction: exercise.direction, first: first, display: display,
+        return DurationEstimate(version: 2, entryID: entryID, mode: mode,
+                                direction: direction, first: first, display: display,
                                 promptLength: prompt, answerLength: answer, exampleLength: example,
                                 delay: delay, feedbackMS: feedbackMS, seed: seed,
                                 seconds: seconds, remediationSeconds: remediation)

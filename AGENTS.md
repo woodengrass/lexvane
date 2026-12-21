@@ -1,7 +1,7 @@
 ## Project Commands
 
-- 完整檢查：`make check`（自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）
-- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`
+- 本機完整檢查（含 UI）：`make check`（自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）；只跑 UI：`make check-debug-ui UDID=<UDID>`。
+- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`（一般 PR 與推送至 `main` 不跑 UI）；手動執行含 UI 的完整 CI：`gh workflow run ci.yml --ref <branch>`（須先將手動觸發設定合併至 `main`）。
 - 設定開發者目錄：`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
 - 列出可用模擬器：`xcrun simctl list devices available`
 - 設定模擬器 UDID（可換可用 iPhone）：`export UDID=9435BA6D-674B-42F0-A060-AC1FB0A28B81`
@@ -21,7 +21,7 @@
 - 測試詞典與片語索引：`python3 -m unittest discover -s tools/ContentKit -p test_index_vocabulary.py`（新批次含片語證據，既有批次維持原稿與雜湊）
 - 準備剩餘詞條（每批新名稱；同時最多三批，先用 offset 0/25/50 全部備妥後逐批匯入）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --count 25 --offset 0`（可將 count 與 offset 換成 `--words WORD ...`）
 - 更新未匯入批次的規則及證據：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --refresh`（含原詞條版本未變的修訂批；僅改 input.json，保留原詞序及證據鍵值；作者更新 input_hash 和稿件後重審）
-- 已匯入詞條修訂（新批名、每批最多 25 詞）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --revise --words WORD ...`（依 input.json 的 current_article、修訂規則交完整稿，照常獨立複核和匯入；詞性與釋義相同保留 ID，省略的舊義撤回）
+- 已匯入詞條修訂（新批名、每批最多 25 詞）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --revise --words WORD ...`（完整稿及獨立複核每義皆填 `sense_id`：同詞性同義沿用 current_article 的 ID，含改寫；新增、改義、改詞性、拆分或合併填 `"new"`，未沿用的舊義撤回）
 - 派稿：`shasum -a 256 "content/jobs/vocabulary/$BATCH/input.json"`（依 `content/prompts/vocabulary/writer.md` 讀此檔並寫同目錄 `draft.json`）
 - 獨立複核：`shasum -a 256 "content/jobs/vocabulary/$BATCH/draft.json"`（另一代理依 `content/prompts/vocabulary/reviewer.md` 讀兩檔、寫 `review.json`，退件改稿後重審；原始詞表、分級與對照資料只留本機）
 - 安裝 Antigravity CLI（本機 `.agent/tools/`，以 manifest 的 SHA-512 驗證）：`mkdir -p .agent/tools && curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json -o .agent/tools/manifest.json && curl -fL -o .agent/tools/cli_mac_arm64.tar.gz "$(jq -r .url .agent/tools/manifest.json)" && test "$(shasum -a 512 .agent/tools/cli_mac_arm64.tar.gz | cut -d' ' -f1)" = "$(jq -r .sha512 .agent/tools/manifest.json)" && tar -xzf .agent/tools/cli_mac_arm64.tar.gz -C .agent/tools && chmod +x .agent/tools/antigravity && rm .agent/tools/cli_mac_arm64.tar.gz .agent/tools/manifest.json`
@@ -30,17 +30,25 @@
 - 建置本機私人詞庫：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build-private --root content --out ".agent/vocabulary-$BATCH"`（限本機，輸出目錄不可重用）
 - 檢查本機詞庫：`make check-vocabulary VOCABULARY=".agent/vocabulary-$BATCH/LexvaneVocabulary.json"`
 - 依已核准來源建立詞彙包：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（不覆寫舊包；輸入說明：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary --help`）
+- Xcode Command‑R（Debug）完整詞庫：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary build --root content --out .agent/vocabulary-release`（建置時若無 `.agent/vocabulary-release/LexvaneVocabulary.json` 則使用範例詞庫）
 - 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）
-- 發行前檢查：`make check-release`（通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不安裝、不上傳，不能取代真機及授權驗收）
-- 正式封存：僅限本人明確批准簽名後執行 `make archive-release`（先通過 `check-release`，沿用既有簽名設定，檢查 `.agent/Lexvane.xcarchive` 內的正式回報通道及詞庫；不覆寫、不上傳）。
-- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
+- 發行前檢查：`make check-release`（自動在模擬器跑 UI 測試，再建置通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不在真機安裝、不上傳，不能取代真機及授權驗收）。
+- 正式封存：僅限本人明確批准簽名後執行 `make archive-release`（已包含 `check-release`，可直接執行；沿用既有簽名設定，檢查 `.agent/Lexvane.xcarchive` 內的正式回報通道及詞庫；不覆寫、不上傳）。
+- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件），Lexvane target 的 Release 預設值分別為 `https://github.com/woodengrass/lexvane/blob/main/docs/privacy.md`、`service@lexvane.app`（信箱須與 `services/site/release.json` 的 `contactEmail` 一致，環境變數可覆寫；政策連結在官網上線後再改回網站網址，本機與分支須先合併至 `main` 連結才可達）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
-- 執行固定種子等時對照：`.agent/learning-simulation`
+- 執行固定種子等時對照：`.agent/learning-simulation`；獨立驗證可指定不同種子：`.agent/learning-simulation 1019 2027 3037 4051 5059 6073`
 - 安裝回報服務開發工具：`npm --prefix services/reports ci --no-audit --no-fund`
 - 測試本機 Worker 與 D1：`make check-reports`（完整 `make check` 也會執行；首次使用先用 Node 24.22+ 安裝上列工具）
 - 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`
 - 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（同時初始化本機正式與 beta 兩個 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
 - 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
+- 模擬器搖晃：`xcrun simctl spawn "$UDID" notifyutil -p com.apple.UIKit.SimulatorShake`
+- 問題回報在非 Debug 直送正式區；合併後的 `node services/reports/deploy.js` 先以 `schema.sql` 遷移兩個 D1，再部署 Worker，`reports-production` 的 Cloudflare 權杖須含帳戶的 D1 Write 權限。
+- 安裝官網工具（Node 24.22+）：`npm --prefix services/site ci --no-audit --no-fund`
+- 官網檢查：`make check-site`（也包含在 `make check`；建置頁面並檢查站內連結，缺發布資料時使用示範值）
+- 建置官網：`npm --prefix services/site run build`（`services/site/release.json` 的蒐集者、聯絡信箱及生效日必填）
+- 本機預覽官網：`npm --prefix services/site run preview`（`http://127.0.0.1:8788/privacy` 顯示隱私權政策即可，Ctrl-C 停止）
+- 正式官網部署僅限合併到 `main`、檢查通過並確認發布資料後：`npm --prefix services/site run deploy`；CI 的 `site-production` 環境需 `CLOUDFLARE_ACCOUNT_ID` 變數與 `CLOUDFLARE_API_TOKEN` 密鑰（帳戶 Workers Scripts Write；用 Workers 角色時首次建立需帳戶級 Workers Admin。`lexvane.app` zone 需 Zone Read 與 Workers Routes Write）；Cloudflare Custom Domains 自動為 `lexvane.app` 與 `www.lexvane.app` 建立 DNS 與 TLS。
 - 以 OpenRouter 複核詞批（金鑰放 `.agent/openrouter.key`，已 gitignore）：`python3 tools/ContentKit/review_batch.py "$BATCH" --backend openrouter --model google/gemini-4-hydrogen --effort high`（每次呼叫的 token 與 USD 記入 `receipt.json`）
 - 修改 `content/vocabulary/phrase-only-pos.jsonl` 前先取得匯入鎖（`until mkdir .agent/import.lock; do sleep 3; done` … `rmdir .agent/import.lock`），否則並行的匯入會以舊版覆寫

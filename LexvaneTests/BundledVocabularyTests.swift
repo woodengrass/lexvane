@@ -46,10 +46,16 @@ final class BundledVocabularyTests: XCTestCase {
         func load(_ document: [String: Any]) throws -> BundledVocabulary {
             let bytes = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
             let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-            return try BundledVocabulary(data: Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8))
+            let data = Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(sha)\"}".utf8)
+            let original = try BundledVocabulary(data: data)
+            let index = try VocabularyIndex(VocabularyPack.decode(data)).encoded(source: data)
+            let digest = VocabularyIndex.digest(index)
+            let fast = try BundledVocabulary.indexed(data: data, index: index, digest: digest)
+            XCTAssertEqual(fast.catalog.words, original.catalog.words)
+            XCTAssertThrowsError(try BundledVocabulary.indexed(data: data + Data([0]), index: index, digest: digest))
+            return fast
         }
         let pack = try load(payload)
-        XCTAssertEqual(pack.denominator, 1)
         XCTAssertEqual(pack.sources.map(\.id), ["S01", "Z1"])
         XCTAssertEqual(pack.catalog.version, "2")
         let matches = pack.catalog.search("GLIMS")
@@ -58,6 +64,7 @@ final class BundledVocabularyTests: XCTestCase {
         XCTAssertEqual(matches.first?.example, "")
         XCTAssertEqual(matches.first?.translation, "")
         XCTAssertEqual(matches.first?.usageDetail(), .usage(english: "a glim", translation: nil))
+        XCTAssertEqual(pack.catalog.dictionary[core]?.senses.first?.collocations.map(\.english), ["a glim"])
         XCTAssertEqual(matches.last?.firstUsage, .example)
         XCTAssertEqual(matches.last?.usageDetail(), .usage(english: "Light the glim.", translation: "點燈。"))
         let correction = try XCTUnwrap(pack.catalog.corrections.first)

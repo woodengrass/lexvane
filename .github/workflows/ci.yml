@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,8 +19,8 @@ defaults:
     shell: bash
 
 jobs:
-  check:
-    name: Lexvane checks
+  check-app:
+    name: Lexvane app checks
     runs-on: xcode-27
     timeout-minutes: 30
     outputs:
@@ -40,9 +41,82 @@ jobs:
         with:
           node-version: '^24.22.0'
           cache: npm
-          cache-dependency-path: services/reports/package-lock.json
+          cache-dependency-path: |
+            services/reports/package-lock.json
+            services/site/package-lock.json
       - run: npm --prefix services/reports ci --no-audit --no-fund
-      - run: make check
+      - run: npm --prefix services/site ci --no-audit --no-fund
+      - name: Check reports Worker
+        run: make check-reports
+      - name: Check site
+        run: make check-site
+      - name: Build Release app
+        run: make check-release-simulator
+
+  check-debug-unit:
+    name: Lexvane Debug unit tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test Debug app without UI tests
+        run: make check-debug-unit
+
+  check-debug-ui:
+    name: Lexvane Debug UI tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Boot iPhone 17 simulator
+        run: |
+          UDID=$(xcrun simctl list devices available --json |
+            jq -r '[.devices[][] | select(.name == "iPhone 17")][0].udid // empty')
+          xcrun simctl bootstatus "${UDID:?No available iPhone 17 simulator}" -b
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Test Debug app UI
+        run: make check-debug-ui
+
+  check-tools:
+    name: Lexvane tools checks
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test Swift packages and build tools
+        run: make check-tools
+
+  check:
+    name: Lexvane checks
+    needs: [check-app, check-debug-unit, check-debug-ui, check-tools]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reports: ${{ needs.check-app.outputs.reports }}
+    steps:
+      - name: Require checks for this event to succeed
+        env:
+          APP_RESULT: ${{ needs.check-app.result }}
+          UNIT_RESULT: ${{ needs.check-debug-unit.result }}
+          UI_RESULT: ${{ needs.check-debug-ui.result }}
+          TOOLS_RESULT: ${{ needs.check-tools.result }}
+        run: |
+          printf 'App checks: %s\nDebug unit tests: %s\nDebug UI tests: %s\nTools checks: %s\n' \
+            "$APP_RESULT" "$UNIT_RESULT" "$UI_RESULT" "$TOOLS_RESULT"
+          [[ "$APP_RESULT" == success && "$UNIT_RESULT" == success && "$TOOLS_RESULT" == success ]] || exit 1
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|push) [[ "$UI_RESULT" == skipped ]] ;;
+            workflow_dispatch) [[ "$UI_RESULT" == success ]] ;;
+            *) exit 1 ;;
+          esac
 
   deploy:
     name: Deploy reports Worker

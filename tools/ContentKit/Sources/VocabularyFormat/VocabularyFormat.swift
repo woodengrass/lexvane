@@ -1,6 +1,229 @@
 import CryptoKit
 import Foundation
 
+#if !SWIFT_PACKAGE
+// Only the build host needs the editorial evidence. The signed fingerprint
+// covers both the canonical pack's hash and the complete runtime projection.
+struct VocabularyIndex {
+    struct Row {
+        let id, entryID, word, partOfSpeech, meaning: String
+        let aliases, excludedSenseIDs: [String]
+        let primaryExample, primaryTranslation: String
+        let firstUsage: VocabularyPack.FirstUsage?
+        let examples, collocations: [VocabularyPack.Usage.Pair]
+
+        fileprivate func write(to fields: inout Writer) {
+            for text in [id, entryID, word, partOfSpeech, meaning, primaryExample, primaryTranslation] {
+                fields.string(text)
+            }
+            fields.list(aliases)
+            switch firstUsage {
+            case nil: fields.number(0)
+            case .example: fields.number(1)
+            case let .phrase(text, translation):
+                fields.number(translation == nil ? 2 : 3)
+                fields.string(text)
+                if let translation { fields.string(translation) }
+            }
+            fields.list(excludedSenseIDs)
+            for pairs in [examples, collocations] {
+                fields.number(pairs.count)
+                for pair in pairs {
+                    fields.string(pair.english)
+                    fields.string(pair.translation)
+                }
+            }
+        }
+
+        fileprivate init(_ fields: inout Reader, previous: inout Previous) throws {
+            id = try fields.string()
+            entryID = try fields.reuse(&previous.entryID, decode: { try $0.string() })
+            word = try fields.string()
+            partOfSpeech = try fields.string()
+            meaning = try fields.string()
+            primaryExample = try fields.string()
+            primaryTranslation = try fields.string()
+            aliases = try fields.reuse(&previous.aliases, decode: { try $0.list() })
+            switch try fields.number() {
+            case 0: firstUsage = nil
+            case 1: firstUsage = .example
+            case 2: firstUsage = .phrase(try fields.string(), translation: nil)
+            case 3: firstUsage = .phrase(try fields.string(), translation: try fields.string())
+            default: throw VocabularyPack.Invalid.integrity
+            }
+            excludedSenseIDs = try fields.list()
+            examples = try fields.pairs()
+            collocations = try fields.pairs()
+        }
+
+        init(_ word: VocabularyPack.Word) {
+            id = word.id
+            entryID = word.entryID
+            self.word = word.word
+            partOfSpeech = word.partOfSpeech
+            meaning = word.meaning
+            aliases = word.aliases
+            excludedSenseIDs = word.excludedSenseIDs
+            primaryExample = word.primaryExample
+            primaryTranslation = word.primaryTranslation
+            firstUsage = word.firstUsage
+            examples = Array(word.usage?.examples.dropFirst() ?? [])
+            collocations = word.usage?.collocations ?? []
+        }
+    }
+    let sources: [VocabularyPack.Source]
+    let wordlist: VocabularyPack.Wordlist?
+    let version: String
+    let corrections: [VocabularyPack.Correction]
+    let rows: [Row]
+
+    init(_ pack: VocabularyPack) {
+        sources = pack.sources
+        wordlist = pack.wordlist
+        version = pack.version
+        corrections = pack.corrections
+        rows = pack.words.map(Row.init)
+    }
+
+    fileprivate struct Writer {
+        var data = Data()
+        mutating func number(_ n: Int) {
+            withUnsafeBytes(of: UInt32(n).littleEndian) { data.append(contentsOf: $0) }
+        }
+        mutating func string(_ text: String) {
+            number(text.utf8.count)
+            data.append(contentsOf: text.utf8)
+        }
+        mutating func list(_ values: [String]) {
+            number(values.count)
+            for value in values { string(value) }
+        }
+    }
+
+    fileprivate struct Previous {
+        var entryID: Field<String>?
+        var aliases: Field<[String]>?
+    }
+
+    fileprivate struct Field<Value> {
+        let offset: Int
+        let count: Int
+        let value: Value
+    }
+
+    fileprivate struct Reader {
+        let bytes: UnsafeBufferPointer<UInt8>
+        var offset = 0
+
+        mutating func reuse<Value>(_ previous: inout Field<Value>?,
+                                   decode: (inout Self) throws -> Value) rethrows -> Value {
+            // Adjacent senses can share fields if their complete wire bytes match an already validated field.
+            if let previous, previous.count <= bytes.count - offset,
+               memcmp(bytes.baseAddress!.advanced(by: previous.offset),
+                      bytes.baseAddress!.advanced(by: offset), previous.count) == 0 {
+                offset += previous.count
+                return previous.value
+            }
+            let start = offset
+            let value = try decode(&self)
+            previous = Field(offset: start, count: offset - start, value: value)
+            return value
+        }
+
+        mutating func number() throws -> Int {
+            guard bytes.count - offset >= 4 else { throw VocabularyPack.Invalid.integrity }
+            defer { offset += 4 }
+            let value = UnsafeRawPointer(bytes.baseAddress!).loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            return Int(UInt32(littleEndian: value))
+        }
+        mutating func string() throws -> String {
+            let n = try number()
+            guard n <= bytes.count - offset else { throw VocabularyPack.Invalid.integrity }
+            let field = UnsafeBufferPointer(rebasing: bytes[offset..<(offset + n)])
+            guard let text = String(validating: field, as: UTF8.self) else { throw VocabularyPack.Invalid.integrity }
+            offset += n
+            return text
+        }
+        mutating func list() throws -> [String] {
+            let count = try number()
+            guard count <= (bytes.count - offset) / 4 else { throw VocabularyPack.Invalid.integrity }
+            var result = [String]()
+            result.reserveCapacity(count)
+            for _ in 0..<count { result.append(try string()) }
+            return result
+        }
+        mutating func pairs() throws -> [VocabularyPack.Usage.Pair] {
+            let count = try number()
+            guard count <= (bytes.count - offset) / 8 else { throw VocabularyPack.Invalid.integrity }
+            var result = [VocabularyPack.Usage.Pair]()
+            result.reserveCapacity(count)
+            for _ in 0..<count {
+                result.append(try .init(english: string(), translation: string()))
+            }
+            return result
+        }
+    }
+
+    struct Header: Codable {
+        let sources: [VocabularyPack.Source]
+        let wordlist: VocabularyPack.Wordlist?
+        let version: String
+        let corrections: [VocabularyPack.Correction]
+    }
+
+    func encoded(source: Data) throws -> Data {
+        var fields = Writer()
+        fields.number(1)
+        fields.data.append(contentsOf: SHA256.hash(data: source))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version, corrections: corrections))
+        fields.number(header.count)
+        fields.data.append(header)
+        for row in rows { row.write(to: &fields) }
+        return fields.data
+    }
+
+    static func digest(_ index: Data) -> String {
+        SHA256.hash(data: index).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func decode<Value>(index: Data, digest: String, source: Data? = nil,
+                              mapRow: (Row) -> Value) throws -> (header: Header, rows: [Value]) {
+        guard Self.digest(index) == digest else { throw VocabularyPack.Invalid.integrity }
+        return try index.withUnsafeBytes { bytes in
+            var fields = Reader(bytes: bytes.bindMemory(to: UInt8.self))
+            guard try fields.number() == 1, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
+            if let source, !bytes[4..<36].elementsEqual(SHA256.hash(data: source)) { throw VocabularyPack.Invalid.integrity }
+            fields.offset = 36
+            let n = try fields.number()
+            guard n <= bytes.count - fields.offset else { throw VocabularyPack.Invalid.integrity }
+            let header = try JSONDecoder().decode(Header.self, from: Data(bytes[fields.offset..<(fields.offset + n)]))
+            fields.offset += n
+            var rows = [Value]()
+            var previous = Previous()
+            while fields.offset < bytes.count { rows.append(mapRow(try Row(&fields, previous: &previous))) }
+            guard !rows.isEmpty else { throw VocabularyPack.Invalid.integrity }
+            return (header, rows)
+        }
+    }
+}
+#endif
+
+public enum ChineseGloss {
+    // T is part of the Taiwanese name. In contrast, S 號 already has the equivalent 小號.
+    private static let intrinsicLatin: Set<String> = ["T 恤"]
+    private static let latin = try! NSRegularExpression(pattern: #"\p{Latin}"#)
+
+    public static func containsLatin(_ text: String) -> Bool {
+        latin.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    public static func hasEnglishAnnotation(_ text: String) -> Bool {
+        !intrinsicLatin.contains(text) && containsLatin(text)
+    }
+}
+
 /// The bundled resource is a canonical JSON document. The digest detects damage;
 /// ContentKit verifies the document against the local rights and review records.
 public struct VocabularyPack: Sendable {
@@ -92,14 +315,22 @@ public struct VocabularyPack: Sendable {
         }
     }
 
-    public struct Mapping: Codable, Sendable {
-        public let originalID: String
-        public let term: String
-        public let senseIDs: [String]
+    public struct Wordlist: Codable, Sendable, Equatable {
+        public let id, title, publisher, locator: String
 
-        public init(originalID: String, term: String, senseIDs: [String]) {
-            self.originalID = originalID; self.term = term; self.senseIDs = senseIDs
+        public init(locator: String) {
+            id = "S01"
+            title = "高中英文參考詞彙表（111 學年度起適用）"
+            publisher = "大考中心"
+            self.locator = locator
         }
+    }
+
+    // Only v1/v2 decoding needs these fields to verify the original bytes.
+    private struct LegacyMapping: Codable, Sendable {
+        let originalID: String
+        let term: String
+        let senseIDs: [String]
     }
 
     public struct Correction: Codable, Sendable {
@@ -153,8 +384,9 @@ public struct VocabularyPack: Sendable {
         let schema: String
         let version: String
         let sources: [Source]
-        let denominator: Int
-        let coverage: [Mapping]
+        let wordlist: Wordlist?
+        let denominator: Int?
+        let coverage: [LegacyMapping]?
         let words: [Word]
         let index: [String: [String]]
         let corrections: [Correction]
@@ -168,8 +400,7 @@ public struct VocabularyPack: Sendable {
     private let payload: Payload
     public var version: String { payload.version }
     public var sources: [Source] { payload.sources }
-    public var denominator: Int { payload.denominator }
-    public var coverage: [Mapping] { payload.coverage }
+    public var wordlist: Wordlist? { payload.wordlist }
     public var words: [Word] { payload.words }
     public var index: [String: [String]] { payload.index }
     public var corrections: [Correction] { payload.corrections }
@@ -183,10 +414,10 @@ public struct VocabularyPack: Sendable {
     }
 
     #if SWIFT_PACKAGE
-    package static func encode(version: String, sources: [Source], denominator: Int, coverage: [Mapping],
+    package static func encode(version: String, sources: [Source], wordlist: Wordlist?,
                                words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
-        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v2", version: version, sources: sources,
-                                        denominator: denominator, coverage: coverage, words: words,
+        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v3", version: version, sources: sources,
+                                        wordlist: wordlist, denominator: nil, coverage: nil, words: words,
                                         index: index, corrections: corrections))
         try pack.validate()
         return try pack.bytes()
@@ -223,12 +454,23 @@ public struct VocabularyPack: Sendable {
             Self.isReleaseLabel(s) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
         }
         let legacy = payload.schema == "lexvane.vocabulary.v1"
-        guard legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
+        let current = payload.schema == "lexvane.vocabulary.v3"
+        guard current || legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
             throw Invalid.manifest
         }
         let sourceIDs = Set(sources.map(\.id))
         let citations = Set(sources.filter { $0.license == Source.referenceNotice }.map(\.id))
-        guard sourceIDs.count == sources.count, sourceIDs.contains("S01"), sources.allSatisfy({
+        if current {
+            guard payload.denominator == nil, payload.coverage == nil, !sourceIDs.contains("S01") else {
+                throw Invalid.manifest
+            }
+            if let wordlist {
+                guard wordlist == Wordlist(locator: wordlist.locator),
+                      let url = URL(string: wordlist.locator), url.scheme == "https", url.host != nil
+                else { throw Invalid.sources }
+            }
+        } else if wordlist != nil || !sourceIDs.contains("S01") { throw Invalid.sources }
+        guard sourceIDs.count == sources.count, sources.allSatisfy({
             identifier($0.id) && Self.isReleaseLabel($0.version) && present($0.attribution) && present($0.license)
                 && digest($0.sourceVersion) && (citations.contains($0.id)
                     ? $0.id != "S01" && $0.contentSHA256.isEmpty : digest($0.contentSHA256))
@@ -246,7 +488,7 @@ public struct VocabularyPack: Sendable {
                   forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
                   ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"].contains(word.partOfSpeech),
                   word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
-                  word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
+                  current || word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
                   entries[word.entryID, default: word.word] == word.word
             else { throw Invalid.word(word.id) }
@@ -285,11 +527,23 @@ public struct VocabularyPack: Sendable {
                   word.excludedSenseIDs.allSatisfy({ $0 != word.id && byID[$0]?.excludedSenseIDs.contains(word.id) == true })
             else { throw Invalid.exclusion(word.id) }
         }
-        guard denominator > 0, coverage.count == denominator,
+        if !current { try validateLegacyCoverage(byID: byID, entries: entries) }
+        for correction in corrections {
+            guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
+                  Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,
+                  Set(correction.affectedSenseIDs).count == correction.affectedSenseIDs.count else { throw Invalid.correction }
+            _ = try correction.referencedSenseIDs()
+        }
+    }
+
+    private func validateLegacyCoverage(byID: [String: Word], entries: [String: String]) throws {
+        guard let denominator = payload.denominator, let coverage = payload.coverage,
+              denominator > 0, coverage.count == denominator,
               Set(coverage.map(\.originalID)).count == denominator else { throw Invalid.coverage }
         var covered = Set<String>()
         for row in coverage {
-            guard present(row.originalID), let candidates = index[Self.key(row.term)],
+            guard !row.originalID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let candidates = index[Self.key(row.term)],
                   !row.senseIDs.isEmpty, Set(row.senseIDs).count == row.senseIDs.count,
                   let entry = row.senseIDs.first.flatMap({ byID[$0]?.entryID }),
                   row.senseIDs.allSatisfy({ candidates.contains($0) && byID[$0]?.entryID == entry
@@ -297,11 +551,5 @@ public struct VocabularyPack: Sendable {
             covered.insert(entry)
         }
         guard covered == Set(entries.keys) else { throw Invalid.coverage }
-        for correction in corrections {
-            guard identifier(correction.fromVersion), correction.fromVersion != version, chinese(correction.explanation),
-                  Set(correction.withdrawnQuestionIDs).count == correction.withdrawnQuestionIDs.count,
-                  Set(correction.affectedSenseIDs).count == correction.affectedSenseIDs.count else { throw Invalid.correction }
-            _ = try correction.referencedSenseIDs()
-        }
     }
 }

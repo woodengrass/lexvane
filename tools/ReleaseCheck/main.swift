@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import CryptoKit
 
 guard CommandLine.arguments.count == 2 else {
     print("用法：xcrun swift tools/ReleaseCheck/main.swift <Lexvane.app>")
@@ -28,6 +29,11 @@ func plist(_ name: String) -> DictionaryValue? {
     return try? PropertyListSerialization.propertyList(from: data, format: nil) as? DictionaryValue
 }
 
+func isFalse(_ value: Any?) -> Bool {
+    guard let value = value as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+    return !value.boolValue
+}
+
 func validIcon(_ info: DictionaryValue) -> Bool {
     guard let icons = info["CFBundleIcons"] as? DictionaryValue,
           let primary = icons["CFBundlePrimaryIcon"] as? DictionaryValue,
@@ -44,8 +50,7 @@ func validIcon(_ info: DictionaryValue) -> Bool {
 
 func validPrivacyManifest() -> Bool {
     guard let manifest = plist("PrivacyInfo.xcprivacy"),
-          let tracking = manifest["NSPrivacyTracking"] as? NSNumber,
-          CFGetTypeID(tracking) == CFBooleanGetTypeID(), !tracking.boolValue,
+          isFalse(manifest["NSPrivacyTracking"]),
           manifest["NSPrivacyTrackingDomains"] == nil || manifest["NSPrivacyTrackingDomains"] as? [String] == [],
           let accessed = manifest["NSPrivacyAccessedAPITypes"] as? [DictionaryValue],
           let collected = manifest["NSPrivacyCollectedDataTypes"] as? [DictionaryValue] else { return false }
@@ -55,20 +60,21 @@ func validPrivacyManifest() -> Bool {
               let reasons = api["NSPrivacyAccessedAPITypeReasons"] as? [String], !reasons.isEmpty,
               reasons.allSatisfy({ $0.wholeMatch(of: #/[A-Z0-9]{4}\.[0-9]+/#) != nil }) else { return false }
     }
+    guard accessed.contains(where: {
+        $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults" &&
+        ($0["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains("CA92.1") == true
+    }) else { return false }
+    var types = Set<String>()
     for item in collected {
         guard let type = item["NSPrivacyCollectedDataType"] as? String,
-              type.hasPrefix("NSPrivacyCollectedDataType"),
-              let linked = item["NSPrivacyCollectedDataTypeLinked"] as? NSNumber,
-              CFGetTypeID(linked) == CFBooleanGetTypeID(),
-              let tracked = item["NSPrivacyCollectedDataTypeTracking"] as? NSNumber,
-              CFGetTypeID(tracked) == CFBooleanGetTypeID(), !tracked.boolValue,
-              let purposes = item["NSPrivacyCollectedDataTypePurposes"] as? [String], !purposes.isEmpty,
-              purposes.allSatisfy({ $0.hasPrefix("NSPrivacyCollectedDataTypePurpose") }) else { return false }
+              types.insert(type).inserted,
+              isFalse(item["NSPrivacyCollectedDataTypeLinked"]),
+              isFalse(item["NSPrivacyCollectedDataTypeTracking"]),
+              item["NSPrivacyCollectedDataTypePurposes"] as? [String] == ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]
+        else { return false }
     }
-    return collected.contains {
-        $0["NSPrivacyCollectedDataType"] as? String == "NSPrivacyCollectedDataTypeOtherUserContent" &&
-        ($0["NSPrivacyCollectedDataTypePurposes"] as? [String])?.contains("NSPrivacyCollectedDataTypePurposeAppFunctionality") == true
-    }
+    return types == ["NSPrivacyCollectedDataTypeCustomerSupport", "NSPrivacyCollectedDataTypePhotosorVideos",
+                     "NSPrivacyCollectedDataTypeOtherDiagnosticData"]
 }
 
 print("本機未簽名 Release 產品檢查；授權、人工審查、真機 QA、簽名及 Apple 審核須另行確認。")
@@ -89,14 +95,17 @@ require(policy?.scheme?.lowercased() == "https" && policy?.host?.isEmpty == fals
 let contact = info["LexvanePrivacyContact"] as? String ?? ""
 require(contact.wholeMatch(of: #/[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}/#) != nil,
         "LexvanePrivacyContact 缺失或不是有效的電子郵件地址")
-require(validPrivacyManifest(), "PrivacyInfo.xcprivacy 缺失、結構錯誤、宣告追蹤或未申報 OtherUserContent 用於 AppFunctionality")
+require(isFalse(info["ITSAppUsesNonExemptEncryption"]), "ITSAppUsesNonExemptEncryption 必須為 NO")
+require(validPrivacyManifest(), "PrivacyInfo.xcprivacy 須宣告 CA92.1 及三種回報資料用於 AppFunctionality（未連結、不追蹤）")
 require(matchesSource("FSRS-LICENSE.txt"), "FSRS-LICENSE.txt 缺失或與原始授權檔不符")
 require(matchesSource("planning/v1/contracts/policy-v1.json"), "policy-v1.json 缺失或與產品規則不符")
 
 let previewMarkers = ["demo-3", "demo-01", "The climbers had to abandon their attempt to reach the summit."]
 if info["CFBundleExecutable"] as? String == "Lexvane", let binary = resource("Lexvane") {
-    let production = "https://reports.lexvane.app/v1/reports"
-    require(binary.range(of: Data((production + "\0").utf8)) != nil, "執行檔找不到正式回報端點 \(production)")
+    // Only ReportPost's production configuration embeds this full URL. The bug URL is derived from it.
+    let contentEndpoint = "https://reports.lexvane.app/v1/reports"
+    require(binary.range(of: Data((contentEndpoint + "\0").utf8)) != nil,
+            "正式內容回報未啟用：執行檔找不到 \(contentEndpoint)")
     for forbidden in ["reports.lexvane.app/beta", "127.0.0.1:8787", "localhost:8787"] + previewMarkers {
         require(binary.range(of: Data(forbidden.utf8)) == nil, "執行檔含測試標記：\(forbidden)")
     }
@@ -104,12 +113,14 @@ if info["CFBundleExecutable"] as? String == "Lexvane", let binary = resource("Le
     failures.append("缺少 Lexvane 執行檔或 CFBundleExecutable 錯誤")
 }
 
-if let vocabulary = resource("LexvaneVocabulary.json"), !vocabulary.isEmpty {
+if let vocabulary = resource("LexvaneVocabulary.index"), !vocabulary.isEmpty {
+    let hash = SHA256.hash(data: vocabulary).map { String(format: "%02x", $0) }.joined()
+    require(info["LexvaneIndexSHA256"] as? String == hash, "正式詞庫指紋不符")
     for marker in previewMarkers {
-        require(vocabulary.range(of: Data(marker.utf8)) == nil, "LexvaneVocabulary.json 含 Debug 詞條標記：\(marker)")
+        require(vocabulary.range(of: Data(marker.utf8)) == nil, "LexvaneVocabulary.index 含 Debug 詞條標記：\(marker)")
     }
 } else {
-    failures.append("缺少正式詞庫 LexvaneVocabulary.json 或檔案為空，無法驗證詞庫")
+    failures.append("缺少正式詞庫 LexvaneVocabulary.index 或檔案為空，無法驗證詞庫")
 }
 for failure in failures { print("阻塞：\(failure)") }
 if !failures.isEmpty { exit(1) }

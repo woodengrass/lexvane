@@ -9,6 +9,7 @@ private struct Policy: Decodable {
 private struct Totals: Encodable {
     var choices = 0
     var cards = [String: Int]()
+    var latinLabels = 0
 }
 
 private struct Result: Encodable {
@@ -31,7 +32,7 @@ private struct Summary: Encodable {
     let version: String
     let policyVersion: String
     let choiceCount: Int
-    let denominator: Int
+    let entries: Int
     let senses: Int
     let searchable: Int
     let sensesWithExclusions: Int
@@ -46,7 +47,16 @@ private func check(_ path: String) throws {
     let policy = try decoder.decode(Policy.self, from: Data(contentsOf: policyURL))
     let count = policy.product.practice.choiceCount
     guard (2...8).contains(count) else { throw CocoaError(.fileReadCorruptFile) }
-    let pack = try BundledVocabulary(data: Data(contentsOf: URL(fileURLWithPath: path)))
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let pack: BundledVocabulary
+    if CommandLine.arguments.count == 3 {
+        let index = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let canonical = try VocabularyIndex(VocabularyPack.decode(data))
+        guard try canonical.encoded(source: data) == index else { throw VocabularyPack.Invalid.integrity }
+        pack = try BundledVocabulary.indexed(data: data, index: index, digest: VocabularyIndex.digest(index))
+    } else {
+        pack = try BundledVocabulary(data: data)
+    }
     let catalog = pack.catalog
     let paused = Set(catalog.corrections.flatMap(\.withdrawnQuestions))
     let cache = Exercise.OptionCache()
@@ -83,6 +93,15 @@ private func check(_ path: String) throws {
                               paused: paused, mode: .choice, direction: direction, cache: cache)
             }
             let question = make(paused: paused)
+            let chineseLabels = switch question.direction {
+            case .chineseToEnglish: [question.prompt]
+            case .englishToChinese:
+                question.mode == .card ? [question.label(for: word)] : question.options.map(question.label(for:))
+            }
+            if let label = chineseLabels.first(where: ChineseGloss.hasEnglishAnnotation) {
+                throw GlossFailure(id: word.id, direction: direction, label: label)
+            }
+            totals[direction.rawValue, default: Totals()].latinLabels += chineseLabels.filter(ChineseGloss.containsLatin).count
             let ids = question.options.map(\.id)
             var reason: String?
             if question.mode == .card {
@@ -110,7 +129,7 @@ private func check(_ path: String) throws {
         }
     }
     try emit(Summary(version: catalog.version, policyVersion: policy.policyVersion, choiceCount: count,
-                     denominator: pack.denominator, senses: catalog.words.count, searchable: searchable,
+                     entries: Set(catalog.dictionary.values.map(\.id)).count, senses: catalog.words.count, searchable: searchable,
                      sensesWithExclusions: withExclusions, withdrawnQuestions: paused.count, directions: totals))
 }
 
@@ -120,8 +139,17 @@ private struct LookupFailure: Error, CustomStringConvertible {
     var description: String { "\(id) 查不到詞形：\(forms.joined(separator: "、"))" }
 }
 
-guard CommandLine.arguments.count == 2 else {
-    FileHandle.standardError.write(Data("用法（專案根目錄）：VocabularyCheck <LexvaneVocabulary.json>\n".utf8))
+private struct GlossFailure: Error, CustomStringConvertible {
+    let id: String
+    let direction: Exercise.Direction
+    let label: String
+    var description: String {
+        "\(id) \(direction.rawValue)：中文題面須去除英文註解：\(label)（content/meanings-without-english-notes.adr.md）"
+    }
+}
+
+guard (2...3).contains(CommandLine.arguments.count) else {
+    FileHandle.standardError.write(Data("用法（專案根目錄）：VocabularyCheck <LexvaneVocabulary.json> [LexvaneVocabulary.index]\n".utf8))
     exit(2)
 }
 do {

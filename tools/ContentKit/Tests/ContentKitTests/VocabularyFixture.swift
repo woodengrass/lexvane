@@ -6,7 +6,7 @@ import Foundation
 /// No license, review or material from the repository is used.
 enum VocabularyFixture {
     enum Variant {
-        case standard, agents, ignoredVerb, bothParts, missingVerb, pureReference, mixedUse
+        case standard, agents, ignoredVerb, bothParts, missingVerb, pureReference, mixedUse, independent
         var count: Int { self == .ignoredVerb ? 5 : terms.count }
         var compound: Bool { self == .bothParts || self == .missingVerb }
     }
@@ -106,9 +106,10 @@ enum VocabularyFixture {
                         reviewerModel: String = "simulated-human", reviewerSession: String = "local-reviewer",
                         auditChange: (inout [String: Any]) -> Void = { _ in }) throws {
         try release(root, version: version, count: variant.count)
-        let versions = try SourceRegistry.validate(at: root.appendingPathComponent("sources/registry.jsonl")).sourceVersions
+        var versions = try SourceRegistry.validate(at: root.appendingPathComponent("sources/registry.jsonl")).sourceVersions
+        if variant == .independent { versions["S01"] = nil }
         let sources = try SourceRegistry.read(at: root.appendingPathComponent("sources/registry.jsonl"))
-        let edges = Dictionary(uniqueKeysWithValues: sources.map { ($0.sourceID, $0.ancestors) })
+        let edges = Dictionary(uniqueKeysWithValues: sources.map { ($0.sourceID, $0.ancestors) }).filter { versions[$0.key] != nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let ancestry = try CKHash.sha256Hex(of: encoder.encode(edges))
@@ -134,7 +135,7 @@ enum VocabularyFixture {
         for n in 1...variant.count {
             let ids = n == 1 ? [1, 7] : [n]
             let word = try document("entry", entry(n), [
-                "entry_kind": "word", "lemma": terms[n - 1], "sense_ids": ids.map(sense),
+                "entry_kind": "word", "lemma": variant == .independent && n == 6 ? "unlisted" : terms[n - 1], "sense_ids": ids.map(sense),
                 "aliases": n == 1 ? [["text": "glims", "entry_id": entry(n)]] : [], "variants": [],
                 "provenance_refs": ids.map { "lesson/\($0)" }, "status": status])
             try register(word, kind: .word)
@@ -142,6 +143,7 @@ enum VocabularyFixture {
                 let ref = "lesson/\(i)"
                 var origins: [[String: Any]] = [["source_id": "S01", "operations": ["extract"]],
                                                ["source_id": "AUTH", "operations": ["adapt"]]]
+                if variant == .independent { origins.removeFirst() }
                 if variant == .pureReference || variant == .mixedUse {
                     origins.insert(["source_id": "BASE", "operations": ["reference"]], at: 0)
                 }

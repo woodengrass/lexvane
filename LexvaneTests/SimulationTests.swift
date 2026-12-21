@@ -19,10 +19,12 @@ final class SimulationTests: XCTestCase {
 
     func testSeedReplaysDecisionsAndResultsAtEqualActualTime() throws {
         let scenario = LearningSimulation(seed: 123, days: 14, count: 48, minutes: 2, interrupted: true)
-        let pair = scenario.run()
-        XCTAssertEqual(pair, scenario.run())
+        let pair = scenario.run(includeBasic: true)
+        XCTAssertEqual(pair, scenario.run(includeBasic: true))
+        XCTAssertEqual(pair.basic.days.map(\.seconds), pair.fixed.days.map(\.seconds))
+        XCTAssertNotEqual(pair.basic.days.map(\.decisions), pair.fixed.days.map(\.decisions))
         XCTAssertEqual(pair.fixed.days.map(\.seconds), pair.personalized.days.map(\.seconds))
-        for arm in [pair.fixed, pair.personalized] {
+        for arm in [pair.basic, pair.fixed, pair.personalized] {
             let missed = arm.days.filter { $0.seconds == 0 }
             XCTAssertEqual(missed.count, 4)
             XCTAssertTrue(missed.allSatisfy { $0.graded == 0 && $0.completed == 0 })

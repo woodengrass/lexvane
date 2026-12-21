@@ -6,6 +6,7 @@ struct DataSettings: View {
     let session: StudySession?
     let version: String
     let sources: [VocabularyPack.Source]
+    let wordlist: VocabularyPack.Wordlist?
     let replaced: (StudySession) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var document: BackupDocument?
@@ -14,65 +15,32 @@ struct DataSettings: View {
     @State private var backup: StudyBackup?
     @State private var deleting = false
     @State private var clearingHistory = false
-    @State private var confirmingDeletion = false
     @State private var busy = false
     @State private var message: String?
+    @State private var reportingBug = false
 
     var body: some View {
         NavigationStack {
             Form {
-                backupSection
-                if let session {
-                    Section {
-                        Button("清除查詢紀錄", systemImage: "clock.arrow.circlepath", role: .destructive) {
-                            clearingHistory = true
-                        }
-                        .disabled(!session.hasLookupHistory)
-                    } footer: {
-                        Text(session.hasLookupHistory ? "保留作答、學習進度、考試與時間設定。" : "目前沒有查詢紀錄。")
-                    }
-                    .alert("清除查詢紀錄？", isPresented: $clearingHistory) {
-                        Button("清除", role: .destructive) {
-                            perform {
-                                replaced(try session.clearingLookupHistory())
-                                message = "已清除這台裝置上的查詢紀錄。"
-                            }
-                        }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text("將刪除最近查詢、暫不推薦與待診斷的查詢紀錄。已看過答案的題目仍依原規則評分。已匯出的備份不受影響。")
-                    }
-                }
-                deletionSection
-                Section("關於 Lexvane") {
-                    NavigationLink("隱私與資料") { PrivacyView() }
-                    if let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                        LabeledContent("App 版本", value: appVersion)
+                privacySection
+                Section("關於") {
+                    if let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                       let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                        LabeledContent("App 版本", value: "\(appVersion) (\(build))")
                     }
                     LabeledContent("詞庫版本", value: version)
-                    #if DEBUG
-                    Text("範例詞庫 · 未審核").foregroundStyle(.secondary)
-                    #else
-                    NavigationLink("詞庫來源與授權") {
-                        List(sources, id: \.id) { source in
-                            Section("\(source.id) · \(source.version)") {
-                                Text(source.attribution)
-                                Text(source.license)
-                            }
-                        }
-                        .navigationTitle("詞庫來源與授權")
+                    if sources.isEmpty {
+                        Text("範例詞庫").foregroundStyle(.secondary)
                     }
-                    #endif
-                    NavigationLink("FSRS 授權") {
-                        ScrollView {
-                            if let url = Bundle.main.url(forResource: "FSRS-LICENSE", withExtension: "txt"),
-                               let license = try? String(contentsOf: url, encoding: .utf8) {
-                                Text(license).padding().textSelection(.enabled)
-                            } else {
-                                Text("無法讀取授權文件。")
-                            }
-                        }
-                        .navigationTitle("FSRS 授權")
+                    if let contact = PrivacyContact.email {
+                        Link(destination: contact) { Label("聯絡支援", systemImage: "envelope") }
+                    } else {
+                        LabeledContent("聯絡支援", value: "尚未設定")
+                    }
+                    NavigationLink {
+                        AcknowledgementsView(sources: sources, wordlist: wordlist)
+                    } label: {
+                        Label("授權與致謝", systemImage: "doc.text")
                     }
                 }
             }
@@ -94,18 +62,50 @@ struct DataSettings: View {
             } message: { Text($0) }
         }
         .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $reportingBug) { BugReportView(screen: .settings) }
     }
 
-    private var backupSection: some View {
-        Section {
+    private var privacySection: some View {
+        Section("資料與隱私") {
             if session != nil {
                 Button("匯出備份", systemImage: "square.and.arrow.up", action: export)
             }
             Button("從備份還原", systemImage: "arrow.counterclockwise") { importing = true }
-        } header: {
-            Text("學習資料")
-        } footer: {
-            Text("備份包含查詢紀錄、學習進度、考試與時間設定。檔案未加密，上限為 256 MiB。請存放在安全的位置，只還原自己的備份。")
+            if let session {
+                Button("清除查詢紀錄", systemImage: "clock.arrow.circlepath", role: .destructive) {
+                    clearingHistory = true
+                }
+                .disabled(!session.hasLookupHistory)
+                .alert("清除查詢紀錄？", isPresented: $clearingHistory) {
+                    Button("清除", role: .destructive) {
+                        perform {
+                            replaced(try session.clearingLookupHistory())
+                            message = "已清除這台裝置上的查詢紀錄。"
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("清除後無法復原，學習進度與考試會保留。")
+                }
+            }
+            Button("清除本機資料", systemImage: "trash", role: .destructive) { deleting = true }
+                .alert("清除本機資料？", isPresented: $deleting) {
+                    Button("永久清除", role: .destructive) { replace(with: nil) }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("將永久清除本機查詢、學習、考試與時間設定，保留詞庫。")
+                }
+            Button("回報問題", systemImage: "ladybug") { reportingBug = true }
+            NavigationLink {
+                PrivacyView()
+            } label: {
+                Label("隱私權政策", systemImage: "hand.raised")
+            }
+            NavigationLink {
+                ReportDeletionView()
+            } label: {
+                Label("申請刪除回報", systemImage: "envelope")
+            }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) {
             switch $0 {
@@ -123,32 +123,13 @@ struct DataSettings: View {
         .alert("還原備份？", isPresented: presented($backup), presenting: backup) { selected in
             Button("取代並還原", role: .destructive) { replace(with: selected) }
             Button("取消", role: .cancel) {}
-        } message: { selected in
-            Text("備份含 \(selected.events.count) 筆紀錄。還原會取代這台裝置上的學習與查詢資料，無法復原。")
+        } message: { _ in
+            Text("備份會取代這台 iPhone 上的學習與查詢資料。")
         }
     }
 
     private var filename: String {
-        let localDate = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
-        return "Lexvane-\(Date.now.formatted(localDate)).lexvane"
-    }
-
-    private var deletionSection: some View {
-        Section {
-            Button("清除個人資料", systemImage: "trash", role: .destructive) { deleting = true }
-        } footer: {
-            Text("保留內建詞庫。已匯出的檔案及系統備份需另行管理。")
-        }
-        .confirmationDialog("清除這台裝置上的個人資料？", isPresented: $deleting, titleVisibility: .visible) {
-            Button("繼續清除", role: .destructive) { confirmingDeletion = true }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("確定永久清除？", isPresented: $confirmingDeletion) {
-            Button("永久清除", role: .destructive) { replace(with: nil) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("所有查詢紀錄、學習進度、考試與時間設定都會刪除。此操作無法復原。")
-        }
+        "Lexvane-\(ChineseDate.label(.now, includingYear: true)).lexvane"
     }
 
     private func presented<T>(_ value: Binding<T?>) -> Binding<Bool> {

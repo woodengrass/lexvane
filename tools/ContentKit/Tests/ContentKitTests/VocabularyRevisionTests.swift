@@ -58,16 +58,20 @@ final class VocabularyRevisionTests: XCTestCase {
     }
 
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
-                        lemma: String = "glim", aliases: [String] = []) throws {
+                        lemma: String = "glim", aliases: [String] = [],
+                        ids: [String: String] = [:], reviewed: [String: String]? = nil) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
-                    "暗示（a glim）": "S28:2.1", "亮光": "S28:2.2"]
+                    "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
+                    "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
-            return ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
+            var sense: [String: Any] = ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
                         "english": edited ? "I saw a faint glim." : "There was a \(lemma).",
                         "translation": "看見了\(meaning)。"]]]]
+            sense["sense_id"] = ids[meaning]
+            return sense
         }
         let draft: [String: Any] = ["input_hash": try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent("input.json")),
                                     "session": "writer", "model": "author-model",
@@ -75,7 +79,11 @@ final class VocabularyRevisionTests: XCTestCase {
         let bytes = try JSONSerialization.data(withJSONObject: draft)
         try bytes.write(to: dir.appendingPathComponent("draft.json"))
         let checks = Dictionary(uniqueKeysWithValues: ["zh-Hant", "usage", "exclusions", "priority", "sources"].map { ($0, "已核對") })
-        let decisions: [[String: Any]] = meanings.map { _ in ["verdict": verdict, "checks": checks] }
+        let decisions: [[String: Any]] = meanings.map { meaning in
+            var decision: [String: Any] = ["verdict": verdict, "checks": checks]
+            decision["sense_id"] = (reviewed ?? ids)[meaning]
+            return decision
+        }
         let review: [String: Any] = ["draft_hash": CKHash.sha256Hex(of: bytes), "session": "reviewer", "model": "agent",
                                      "entries": [["lemma": lemma, "senses": decisions]]]
         try JSONSerialization.data(withJSONObject: review).write(to: dir.appendingPathComponent("review.json"))
@@ -120,15 +128,29 @@ final class VocabularyRevisionTests: XCTestCase {
         try VocabularyBatch.run(["import", "--root", root.path, "--batch", "initial"])
         let result = try pack()
         XCTAssertEqual(result.words.map(\.partOfSpeech), ["名詞"])
-        XCTAssertEqual(result.coverage.first?.senseIDs, result.words.map(\.id))
+        XCTAssertEqual(result.index["glim"], result.words.map(\.id))
     }
 
     func testPhraseEvidenceCannotSupplyAWordAnswerEvenAfterReview() throws {
         try setUpBatch()
         try prepare("phrase", revision: false)
-        XCTAssertThrowsError(try submit("phrase", ["暗示（a glim）"])) {
+        XCTAssertThrowsError(try submit("phrase", ["給人暗示"])) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_usage_or_source:glim#1")
         }
+    }
+
+    func testImportRejectsLatinAnnotationsEvenInPassedReviews() throws {
+        for (batch, meaning) in [("annotation", "微光（glim）"), ("fullwidth", "Ｔ恤（ｇｌｉｍ）")] {
+            try setUpBatch()
+            try prepare(batch, revision: false)
+            XCTAssertThrowsError(try submit(batch, [meaning])) {
+                XCTAssertEqual(($0 as? ContractFailure)?.reason, "latin_in_meaning:glim#1:content/meanings-without-english-notes.adr.md")
+            }
+        }
+        try setUpBatch()
+        try prepare("intrinsic", revision: false)
+        try submit("intrinsic", ["T 恤"])
+        XCTAssertEqual(try pack().words.map(\.meaning), ["T 恤"])
     }
 
     func testWordEvidenceDistinguishesCollocationsAndTheTwoGrammaticalExceptions() {
@@ -163,17 +185,19 @@ final class VocabularyRevisionTests: XCTestCase {
         let entries = try XCTUnwrap(packet["entries"] as? [[String: Any]])
         let current = try XCTUnwrap(entries.first?["current_article"] as? [String: Any])
         XCTAssertEqual((current["senses"] as? [[String: Any]])?.compactMap { $0["meaning"] as? String }, ["微光", "訊號", "火花"])
+        XCTAssertEqual((current["senses"] as? [[String: Any]])?.compactMap { $0["sense_id"] as? String },
+                       ["微光", "訊號", "火花"].compactMap { old[$0] })
 
         let replacement = ["暗示", "訊號", "微光"]
-        XCTAssertThrowsError(try submit("edit", replacement, verdict: "changes_requested")) {
+        let ids = ["暗示": "new", "訊號": old["訊號"]!, "微光": old["微光"]!]
+        XCTAssertThrowsError(try submit("edit", replacement, verdict: "changes_requested", ids: ids)) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "review_not_passed:glim#1:changes_requested")
         }
         XCTAssertEqual(try IdentityLedger.audit(at: ledger).terminalHash, before.terminalHash)
-        try submit("edit", replacement)
+        try submit("edit", replacement, ids: ids)
         let updated = try pack()
         let now = Dictionary(uniqueKeysWithValues: updated.words.map { ($0.meaning, $0.id) })
         XCTAssertEqual(updated.words.count, replacement.count)
-        XCTAssertEqual(updated.denominator, 1)
         XCTAssertEqual(now["微光"], old["微光"])
         XCTAssertEqual(now["訊號"], old["訊號"])
         XCTAssertFalse(old.values.contains(try XCTUnwrap(now["暗示"])))
@@ -192,14 +216,45 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(articles.count, 1)
         XCTAssertTrue(articles[0].contains("暗示"))
         XCTAssertFalse(articles[0].contains("火花"))
-        XCTAssertThrowsError(try submit("obsolete", replacement)) {
+        XCTAssertThrowsError(try submit("obsolete", replacement, ids: ids)) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_batch_or_stale_verdict")
         }
         XCTAssertThrowsError(try VocabularyBatch.run(["prepare", "--root", root.path, "--batch", "obsolete", "--refresh"])) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "changed_published_article:glim")
         }
         try prepare("later", revision: true)
-        try submit("later", ["訊號", "微光", "暗示"])
+        try submit("later", ["訊號", "微光", "暗示"], ids: now)
         XCTAssertEqual(try pack().corrections.map(\.fromVersion), [original.version])
+    }
+
+    func testWordingRevisionNeedsOneConfirmedPredecessorAndRetainsItsIdentity() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "火花"])
+        let old = try Dictionary(uniqueKeysWithValues: pack().words.map { ($0.meaning, $0.id) })
+        let light = try XCTUnwrap(old["微光"])
+        let before = try IdentityLedger.audit(at: ledger)
+        try prepare("edit", revision: true)
+        let meanings = ["暗示", "一絲微光"]
+        let ids = ["暗示": "new", "一絲微光": light]
+        XCTAssertThrowsError(try submit("edit", meanings)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_sense_identity:glim#1")
+        }
+        XCTAssertThrowsError(try submit("edit", meanings, ids: ids, reviewed: ["暗示": "new", "一絲微光": "new"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_sense_identity:glim#2")
+        }
+        XCTAssertThrowsError(try submit("edit", meanings, ids: ["暗示": light, "一絲微光": light])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_sense_identity:glim#2")
+        }
+        XCTAssertEqual(try IdentityLedger.audit(at: ledger).terminalHash, before.terminalHash)
+        try submit("edit", meanings, ids: ids)
+        let result = try pack()
+        XCTAssertEqual(result.words.first { $0.meaning == "一絲微光" }?.id, light)
+        XCTAssertFalse(old.values.contains(try XCTUnwrap(result.words.first { $0.meaning == "暗示" }?.id)))
+        let after = try IdentityLedger.audit(at: ledger)
+        XCTAssertEqual(after.records[light]?.revision, 2)
+        XCTAssertEqual(after.records[light]?.semanticHash, before.records[light]?.semanticHash)
+        XCTAssertEqual(after.retiredIds, [old["火花"]!])
+        XCTAssertEqual(result.corrections.first?.affectedSenseIDs, [old["火花"]!])
     }
 }

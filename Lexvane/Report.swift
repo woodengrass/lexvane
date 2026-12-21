@@ -64,19 +64,15 @@ enum ReportResult {
 struct ReportPost {
     #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
     static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
-    static let notice = "僅供本機測試，不會送到正式服務。"
     static let receipt = "本機測試已收到回報"
     #elseif DEBUG
     static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
-    static let notice = "點「送出」後，回報會送到 Lexvane 測試區，用來測試回報功能和查核詞庫。回報保留 90 天，不影響你的學習進度。"
     static let receipt = "Lexvane 測試區已收到回報"
     #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
-    static let notice = "送至 Lexvane 查核詞庫，滿 90 天後每日清理。"
     static let receipt = "已收到回報"
     #else
     static let endpoint: URL? = nil
-    static let notice = ""
     static let receipt = ""
     #endif
 
@@ -113,17 +109,23 @@ struct ReportPost {
             fields["mode"] = exercise.mode.rawValue
             fields["direction"] = exercise.direction.rawValue
         }
+        self.init(fields: fields, limit: 8192, retry: retry)
+    }
+
+    init?(fields: [String: Any], limit: Int, retry: ReportPost?) {
+        var fields = fields
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
         if let retry {
             fields["id"] = retry.id
-            if (try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)) == retry.body {
+            if (try? JSONSerialization.data(withJSONObject: fields, options: options)) == retry.body {
                 self = retry
                 return
             }
         }
         id = UUID().uuidString.lowercased()
         fields["id"] = id
-        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys),
-              data.count <= 8192 else { return nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: options),
+               data.count <= limit else { return nil }
         body = data
     }
 
@@ -136,6 +138,10 @@ struct ReportPost {
 
     func send(transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
         guard let url = Self.endpoint else { return .failed }
+        return await send(to: url, transport: transport)
+    }
+
+    func send(to url: URL, transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -204,8 +210,7 @@ struct ReportButton: View {
 
     var body: some View {
         if case .missing = target, target.missingTerm == nil {
-            Text("一次只能回報一個英文單字或短片語（最多 4 個詞、60 字元）。清單請用「批次加入」，每行一個。")
-                .font(.footnote)
+            EmptyView()
         } else {
             Group {
                 if case .entry = target {
@@ -225,7 +230,7 @@ struct ReportView: View {
     let target: ReportTarget
     let version: String
     var localAnswer: (session: StudySession, id: UUID)?
-    static let pauseExplanation = "只在本機暫停這組題目，保留作答紀錄，只排除這次評分。再遇到相同方向和選項時會改用單字卡。即使未送出回報，暫停仍會生效。"
+    static let pauseExplanation = "這次作答不計分。"
     @State private var confirmingPause = false
     @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
@@ -274,15 +279,6 @@ struct ReportView: View {
                 Text("選項：\(exercise.options.map(\.id).joined(separator: "、"))")
             }
             .font(.subheadline)
-        }
-    }
-
-    private var attachment: String {
-        switch target {
-        case .missing: "缺詞"
-        case .entry: "詞條編號"
-        case .question: "題目與選項編號、題型和翻譯方向"
-        case .prompt: "題幹、題型和翻譯方向"
         }
     }
 
@@ -335,8 +331,8 @@ struct ReportView: View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
         return VStack(spacing: 10) {
             if result != .received {
-                Text("請勿填寫姓名、學校或其他個資。")
-                    .foregroundStyle(.secondary)
+                ReportPrivacyNotice(summary: privacySummary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if note.count > ReportTarget.noteLimit {
                 Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
@@ -352,12 +348,24 @@ struct ReportView: View {
                 .controlSize(.large)
                 .simultaneousGesture(TapGesture().onEnded { noteFocused = false })
                 .disabled(text == nil)
-                Text("點「送出」開啟系統分享，自選收件人。對方可能看到你的帳號。")
-                    .foregroundStyle(.secondary)
             }
         }
         .font(.footnote)
         .multilineTextAlignment(.center)
+    }
+
+    private var privacySummary: String {
+        let context = switch target {
+        case .missing: "缺詞"
+        case .entry: "詞條"
+        case .question, .prompt: "題目"
+        }
+        let data = "\(context)、錯誤類型、詞庫版本及備註"
+        switch ReportPost.endpoint?.scheme {
+        case "https": return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
+        case "http": return "按「送出」才將\(data)送到本機測試服務。"
+        default: return "按「送出」才開啟分享；由你決定是否分享\(data)。"
+        }
     }
 
     var body: some View {
@@ -366,10 +374,6 @@ struct ReportView: View {
             Form {
                 Section {
                     reportItem
-                } footer: {
-                    if ReportPost.endpoint != nil {
-                        Text("\(ReportPost.notice)\n附上\(attachment)、詞庫版本、錯誤類型、選填備註與隨機回報編號。")
-                    }
                 }
                 Section {
                     Picker("錯誤類型", selection: $issue) {
@@ -406,8 +410,6 @@ struct ReportView: View {
                                 Text(Self.pauseExplanation)
                             }
                         }
-                    } footer: {
-                        Text("本機暫停與送出回報分開處理。")
                     }
                 }
                 if inline {

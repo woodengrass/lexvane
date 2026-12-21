@@ -3,6 +3,21 @@ import SQLite3
 @testable import Lexvane
 
 final class PlanningTests: XCTestCase {
+    func testTimeLimitedReviewsFavorHigherReturnButEventuallyServeExpensiveWords() {
+        var memory = MemoryModel()
+        let start = now.addingTimeInterval(-7 * 86400)
+        let ids = words.prefix(2).map(\.id)
+        for id in ids {
+            memory.review(id, direction: .englishToChinese, correct: false, at: start, day: start, eligible: true)
+        }
+        func first(_ wait: Int) -> String? {
+            planner.decisions(words: Array(words.prefix(2)), memory: memory, exams: [], diagnostics: [],
+                              seen: [ids[0]: wait, ids[1]: 0], at: now, budget: 30,
+                              costs: [ids[0]: 30, ids[1]: 5]).first?.id
+        }
+        XCTAssertEqual(first(1), ids[1])
+        XCTAssertEqual(first(100), ids[0])
+    }
     private let planner = LearningPlanner()
     private let words = Array(StudyWord.previewWords.prefix(6))
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -72,6 +87,12 @@ final class PlanningTests: XCTestCase {
         XCTAssertEqual(constrained, order([near, later], 10))
         XCTAssertEqual(order([exam([3], days: -1)], 60), words.map(\.id))
         XCTAssertEqual(order([exam([3], days: 1)], 60).first, words[3].id)
+        var important = exam([5], days: 1)
+        important.important = true
+        XCTAssertEqual(order([exam([0], days: 1), important], 50).first, words[5].id)
+        var expired = exam([5], days: -1)
+        expired.important = true
+        XCTAssertEqual(order([expired], 60), words.map(\.id))
     }
 
     func testOverdueFailuresShareEarlyBudgetWithNewExamCoverage() {
@@ -212,6 +233,12 @@ final class PlanningTests: XCTestCase {
         let busy = admissions(catalog.suffix(4))
         XCTAssertGreaterThan(busy, 0)
         XCTAssertLessThan(busy, admissions(catalog.prefix(0)))
+        var memory = MemoryModel()
+        for word in catalog.prefix(6) { memory.expose(word.id, at: now) }
+        let ranked = planner.decisions(words: Array(catalog.prefix(18)), memory: memory, exams: [],
+                                       diagnostics: [], seen: [:], at: now, budget: 60, costs: costs)
+        let recent = Set(catalog.prefix(6).map(\.id))
+        XCTAssertEqual(ranked.prefix(6).filter { !recent.contains($0.id) }.count, 1)
     }
 
     func testChineseOptionsShareTheAnswerFormatWhenPossible() {

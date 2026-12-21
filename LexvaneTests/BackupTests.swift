@@ -16,6 +16,140 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    @MainActor
+    func testNinetyMinuteSettingSurvivesBackupAndIncreasesThePlan() async throws {
+        let source = store("source")
+        let study = try source.open()
+        let longer = try XCTUnwrap(DailyPlan.selectableMinutes.first { $0 == 90 })
+        try study.add(words)
+        try study.prepareToday()
+
+        try await study.updateBudget(.normal(60))
+        let shortPlan = study.todayTarget
+        try await study.updateBudget(.normal(longer))
+        XCTAssertGreaterThan(study.todayTarget, shortPlan)
+
+        try await study.updateBudget(.today(60))
+        let shortOverride = study.todayTarget
+        try await study.updateBudget(.today(longer))
+        XCTAssertGreaterThan(study.todayTarget, shortOverride)
+        let longPlan = study.todayTarget
+
+        let reopened = try source.open()
+        let restored = try store("target").prepare(StudyBackup(data: source.export()))
+        for session in [reopened, restored] {
+            XCTAssertEqual(session.normalMinutes, 90)
+            XCTAssertEqual(session.todayMinutes, 90)
+            XCTAssertEqual(session.todayTarget, longPlan)
+        }
+    }
+
+    func testRemovingAWordKeepsItsReviewAndResumesItAfterBackupRestore() throws {
+        let source = store("source")
+        let session = try source.open()
+        try session.add(words)
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let card = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: card.id)
+        try session.rate(true, for: card.id)
+        try session.present(XCTUnwrap(session.current))
+        let question = try XCTUnwrap(session.presentation)
+        let word = question.exercise.entry
+        try session.answer(word.id, for: question.id)
+        let review = try XCTUnwrap(session.feedback?.date)
+        try session.removeAdditions([word.id])
+        try session.prepareNext()
+        XCTAssertFalse(session.queue.contains(word))
+        XCTAssertNotEqual(session.current, word)
+        XCTAssertEqual(session.answers.map(\.presentationID), [question.id])
+
+        let target = store("target")
+        try target.install(target.prepare(StudyBackup(data: source.export())), replacing: nil)
+        let reopened = try target.open(history: .recent)
+        let restored = try target.open(history: .recent)
+        XCTAssertEqual(restored.queue, reopened.queue)
+        XCTAssertFalse(restored.enrolled.contains(word.id))
+        XCTAssertFalse(restored.additionBatches.flatMap(\.words).contains(word))
+        let direction = question.exercise.direction
+        let date = session.now()
+        let status = restored.memory.status(word.id, direction: direction, at: date)
+        XCTAssertEqual(status.lastReview, review)
+        XCTAssertNotNil(status.probability)
+        try restored.addFromDictionary(word)
+        let resumed = restored.memory.status(word.id, direction: direction, at: date)
+        XCTAssertEqual(resumed.lastReview, review)
+        XCTAssertEqual(resumed.probability, status.probability)
+        XCTAssertTrue(restored.queue.contains(word))
+    }
+
+    func testDictionaryDayAndSubmissionsStaySeparateAndBatchRemovalKeepsExamEnrollment() throws {
+        let source = store("source")
+        let session = try source.open()
+        try session.addFromDictionary(words[0])
+        try session.add(Array(words[1...2]))
+        try session.addFromDictionary(words[3])
+        try session.add([words[4]])
+        let exam = StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
+                             items: [words[1], words[5]].map { ExamItem(term: $0.word, wordID: $0.id) })
+        try session.saveExam(exam)
+        try session.prepareToday()
+        let batches = session.additionBatches
+        XCTAssertEqual(batches.map(\.words), [[words[4]], [words[0], words[3]], Array(words[1...2])])
+        try session.removeAdditions(batch: try XCTUnwrap(batches.last).id)
+        try session.prepareToday()
+        XCTAssertFalse(session.queue.contains(words[2]))
+        XCTAssertTrue(session.queue.contains(words[1]))
+        XCTAssertTrue(session.queue.contains(words[5]))
+        XCTAssertEqual(session.exams, [exam])
+
+        let target = store("target")
+        let restored = try target.prepare(StudyBackup(data: source.export()))
+        XCTAssertEqual(restored.additionBatches.map(\.words), [[words[4]], [words[0], words[3]]])
+        XCTAssertEqual(restored.exams, [exam])
+        XCTAssertEqual(restored.enrolled, session.enrolled)
+        XCTAssertEqual(restored.queue, session.queue)
+    }
+
+    func testLegacyDeletedExamStillReplaysAnAnswerRecordedAfterDeletion() throws {
+        let source = store("source")
+        let session = try source.open()
+        let exam = StudyExam(id: UUID(), name: "Quiz", deadline: Date.now.addingTimeInterval(86400), timeZoneID: "UTC",
+                             items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
+        try session.saveExam(exam)
+        try session.prepareNext()
+        try session.present(XCTUnwrap(session.current))
+        let card = try XCTUnwrap(session.presentation)
+        try session.reveal(true, for: card.id)
+        try session.rate(true, for: card.id)
+        try session.present(XCTUnwrap(session.current))
+        let question = try XCTUnwrap(session.presentation)
+        try session.answer(question.exercise.entry.id, for: question.id)
+        let answer = try XCTUnwrap(session.feedback)
+
+        // Old clients could plan and answer with the exam already gone.
+        var legacy = try StudyBackup(data: source.export())
+        legacy.events = try legacy.events.flatMap { data -> [Data] in
+            switch try JSONDecoder().decode(StudyEvent.self, from: data) {
+            case .exam: [data, try JSONEncoder().encode(StudyEvent.removeExam(exam.id))]
+            case .reconcileExamEnrollment: []
+            default: [data]
+            }
+        }
+        let target = store("target")
+        try target.install(target.prepare(legacy), replacing: nil)
+        let restored = try target.open(history: .recent)
+        XCTAssertTrue(restored.enrolled.isEmpty)
+        XCTAssertNil(restored.presentation)
+        XCTAssertEqual(restored.answers.map(\.presentationID), [answer.presentationID])
+        try restored.add([question.exercise.entry])
+        let reopened = try target.open()
+        XCTAssertEqual(reopened.enrolled, [question.exercise.entry.id])
+        XCTAssertEqual(reopened.answers.map(\.presentationID), [answer.presentationID])
+        XCTAssertEqual(reopened.memory.status(question.exercise.entry.id, direction: question.exercise.direction,
+                                               at: Date.now).lastReview, answer.date)
+    }
+
     func testRemovedDictionaryAnswerAndPreviousSuspensionSurviveBatchedRestore() throws {
         try roundTripRemovedAnswer(fromExam: false)
     }
@@ -132,6 +266,35 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(restored.enrolled, [words[1].id])
         let unrelated = store("foreign", catalog: Catalog(words: Array(words.dropFirst(2)), version: revised.version))
         XCTAssertThrowsError(try unrelated.prepare(backup)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
+    }
+
+    func testVersionedWithdrawalIsVisibleOnUpgradeAndRestoreEvenBeforeFirstQuestion() throws {
+        let source = store("source")
+        let old = try source.open()
+        let retired = words[0], retained = words[1]
+        try old.add([retired, retained])
+        try old.open(retained)
+        let exam = StudyExam(id: UUID(), name: "期中考", deadline: .distantFuture, timeZoneID: "UTC",
+                             items: [retired, retained].map { ExamItem(term: $0.word, wordID: $0.id) })
+        try old.saveExam(exam)
+        let backup = try StudyBackup(data: source.export())
+        let correction = CatalogCorrection(fromVersion: source.catalog.version, withdrawnQuestions: [],
+                                           affectedSenseIDs: [retired.id], explanation: "已撤回舊義項。")
+        let catalog = Catalog(words: Array(words.dropFirst()), version: "next", corrections: [correction])
+        let target = store("target", catalog: catalog)
+        let foreign = StudyBackup(catalogVersion: "unrelated", events: backup.events)
+        XCTAssertThrowsError(try target.prepare(foreign)) { XCTAssertEqual($0 as? BackupFailure, .incompatible) }
+        func check(_ session: StudySession) {
+            XCTAssertEqual(session.correctionNotices, [correction.explanation])
+            XCTAssertEqual(session.additionBatches.flatMap(\.words), [retained])
+            XCTAssertEqual(session.enrolled, [retained.id])
+            XCTAssertEqual(session.exams, [exam])
+            XCTAssertEqual(session.exams.first?.progress(memory: session.memory, at: .now,
+                                                        availableIDs: session.enrolled).missing, [exam.items[0]])
+            XCTAssertNotNil(session.memory.status(retained.id, direction: .englishToChinese, at: .now).lastExposure)
+        }
+        check(try store("source", catalog: catalog).open())
+        check(try target.prepare(backup))
     }
 
     func testClearLookupsKeepsReviewsAndProtectsTheOpenQuestionAcrossBackup() throws {
@@ -321,7 +484,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(retired.answers.map(\.exercise), [question.exercise])
     }
 
-    func testRestoreVersionOneBackupAndReexportAsVersionTwo() throws {
+    func testRestoreVersionOneBackupAndReexportInCurrentFormat() throws {
         // Exported by f644eee after adding demo-02.
         let legacy = try XCTUnwrap(Data(base64Encoded:
             "TGV4dmFuZSBCYWNrdXAKAUJglj95x2pM3D/c1HrDS3TH2LCKrAqVByylFwMrT+8feyJjYXRhbG9nVmVyc2lvbiI6ImRlbW8t" +
@@ -330,7 +493,7 @@ final class BackupTests: XCTestCase {
         let target = store("legacy")
         try target.install(target.prepare(StudyBackup(data: legacy)), replacing: nil)
         XCTAssertEqual(try target.open().enrolled, ["demo-02"])
-        XCTAssertEqual(try target.export()[StudyBackup.signature.count], 2)
+        XCTAssertEqual(try target.export()[StudyBackup.signature.count], 4)
     }
 
     func testInvalidFilesAndUnreplayableEventsLeaveInstallationUntouched() throws {
@@ -341,7 +504,7 @@ final class BackupTests: XCTestCase {
         let source = store("other")
         try source.open().add([words[1]])
         let valid = try source.export()
-        XCTAssertEqual(valid[StudyBackup.signature.count], 2)
+        XCTAssertEqual(valid[StudyBackup.signature.count], 4)
         func reject(_ data: Data, _ reason: BackupFailure) throws {
             XCTAssertThrowsError(try target.prepare(StudyBackup(data: data))) {
                 XCTAssertEqual($0 as? BackupFailure, reason)
@@ -352,7 +515,7 @@ final class BackupTests: XCTestCase {
         try reject(Data(contentsOf: active.file.fileURL), .wrongFormat)
         try reject(valid.dropLast(), .damaged)
         var future = valid
-        future[StudyBackup.signature.count] = 3
+        future[StudyBackup.signature.count] = 5
         try reject(future, .newer)
         var obsolete = valid
         obsolete[StudyBackup.signature.count] = 0

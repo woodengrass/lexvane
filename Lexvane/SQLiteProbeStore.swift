@@ -51,9 +51,55 @@ struct SQLiteFile {
 
     let fileURL: URL
     let schema: String
-    var retired = false
+    var retired = false {
+        didSet { if retired { endPractice() } }
+    }
+    private final class Connection {
+        let handle: OpaquePointer
+        var insert: OpaquePointer?
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit {
+            sqlite3_finalize(insert)
+            sqlite3_close_v2(handle)
+        }
+    }
+    private var practice: Connection?
 
-    private func withConnection<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    init(fileURL: URL, schema: String) {
+        self.fileURL = fileURL
+        self.schema = schema
+    }
+
+    mutating func beginPractice() throws {
+        guard practice == nil else { return }
+        let connection = try openConnection()
+        // Keep each answer independently durable without rewriting the rollback
+        // journal on every tap. Close before the study directory is replaced.
+        try execute(connection.handle, sql: "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL")
+        practice = connection
+    }
+
+    mutating func endPractice() { practice = nil }
+
+    func withEventInsert(_ database: OpaquePointer, _ body: (OpaquePointer) throws -> Void) throws {
+        guard let practice, practice.handle == database else {
+            return try withStatement(database, sql: Self.insertSQL, body)
+        }
+        if practice.insert == nil {
+            try check(sqlite3_prepare_v2(database, Self.insertSQL, -1, &practice.insert, nil),
+                      expected: SQLITE_OK, database: database)
+        }
+        guard let statement = practice.insert else { throw CocoaError(.fileWriteUnknown) }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
+        try body(statement)
+    }
+
+    static let insertSQL = "INSERT INTO events (data, expires) VALUES (?, ?)"
+
+    private func openConnection() throws -> Connection {
         guard !retired else { throw CocoaError(.fileNoSuchFile) }
         var handle: OpaquePointer?
         var flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE
@@ -64,9 +110,23 @@ struct SQLiteFile {
         guard let database = handle else {
             throw Failure.sqlite(code: result, message: "SQLite did not return a connection")
         }
-        defer { sqlite3_close(database) }
+        let connection = Connection(database)
         try check(result, expected: SQLITE_OK, database: database)
-        return try body(database)
+        return connection
+    }
+
+    private func withConnection<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        let connection = try practice ?? openConnection()
+        return try withExtendedLifetime(connection) {
+            let database = connection.handle
+            // A connection may survive multiple answers, never a transaction.
+            defer {
+                if sqlite3_get_autocommit(database) == 0 {
+                    sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
+                }
+            }
+            return try body(database)
+        }
     }
 
     func read<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
@@ -81,7 +141,6 @@ struct SQLiteFile {
 
     func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try withConnection { database in
-            // Closing the connection rolls back a failed migration or write.
             try execute(database, sql: "BEGIN IMMEDIATE")
             let version = try withStatement(database, sql: "PRAGMA user_version") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_ROW, database: database)

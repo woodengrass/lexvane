@@ -22,6 +22,8 @@ struct StudyDay: Codable, Equatable {
 }
 
 struct DailyPlan {
+    static let selectableMinutes = 1...120
+
     let calendar: Calendar
     private let dayStartHour: Int
 
@@ -73,8 +75,10 @@ struct DailyPlan {
 
     func scheduledOrder(words: [StudyWord], decisions: [LearningPlanner.Decision], pending: Set<String>,
                         presented: String?, continuing: Bool, recentWords: [String]) -> [String] {
-        var order = words.map(\.id).filter(pending.contains)
-        order += decisions.map(\.id).filter { !pending.contains($0) }
+        var order = decisions.map(\.id)
+        if !pending.isEmpty {
+            order = words.compactMap { pending.contains($0.id) ? $0.id : nil } + order.filter { !pending.contains($0) }
+        }
         if let presented {
             order.removeAll { $0 == presented }
             order.insert(presented, at: 0)
