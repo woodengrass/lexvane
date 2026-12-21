@@ -78,9 +78,6 @@ private struct StudyRoot: View {
     @State private var failed = false
     @State private var navigationID = UUID()
     @State private var restoredNavigation = false
-    @State private var resumeOnFirstLaunch = false
-    @State private var interacting = false
-    @State private var pendingLookups: [(StudyWord, Date)] = []
     #if DEBUG && targetEnvironment(simulator)
     @State private var qaClockTimes = ProcessInfo.processInfo.environment["LEXVANE_QA_CLOCK_TIMES"]?
         .split(separator: ",").compactMap { TimeInterval($0) } ?? []
@@ -94,9 +91,10 @@ private struct StudyRoot: View {
                     page = .dictionary
                     failed = false
                     loadError = nil
-                    pendingLookups.removeAll()
                     navigationID = UUID()
                     session = replacement
+                    restoredNavigation = true
+                    rememberLocation()
                 }
             }
         }
@@ -104,7 +102,7 @@ private struct StudyRoot: View {
         .onChange(of: scenePhase) { old, new in
             if old == .active {
                 recordDeparture()
-            } else if new == .active, let session {
+            } else if new == .active, inactiveSince != 0, let session {
                 resume(session)
             }
         }
@@ -117,7 +115,7 @@ private struct StudyRoot: View {
     }
 
     private var bugReportScreen: BugReportScreen {
-        if catalog.words.isEmpty || loadError != nil { return .unavailable }
+        if !restoredNavigation || loadError != nil { return .unavailable }
         switch page {
         case .dictionary: return .dictionary
         case .exams: return .exams
@@ -141,38 +139,29 @@ private struct StudyRoot: View {
                     Button("從備份還原或清除資料") { settings = true }
                 }
             }
-        } else {
+        } else if let session, restoredNavigation {
             TabView(selection: $page) {
                 Tab("字典", systemImage: "book", value: Page.dictionary) {
-                    DictionaryView(catalog: catalog, session: session, interacting: $interacting,
-                                   pendingLookups: $pendingLookups, query: $dictionaryQuery,
+                    DictionaryView(catalog: catalog, session: session, query: $dictionaryQuery,
                                    path: $dictionaryPath) { settings = true }
                 }
                 Tab("學習", systemImage: "rectangle.stack", value: Page.study) {
-                    if let session {
-                        PracticeView(session: session, path: $practicePath, showingAdditions: $showingAdditions)
-                    }
-                    else {
-                        NavigationStack {
-                            ProgressView()
-                                .navigationTitle("學習")
-                                .toolbar { ToolbarItem(placement: .topBarTrailing) { BatchAddButton(session: nil) } }
-                        }
-                    }
+                    PracticeView(session: session, path: $practicePath, showingAdditions: $showingAdditions)
                 }
                 Tab("考試", systemImage: "calendar", value: Page.exams) {
-                    if let session { ExamListView(session: session, path: $examPath) }
-                    else { ProgressView() }
+                    ExamListView(session: session, path: $examPath)
                 }
             }
             .id(navigationID)
-            .task { if session == nil { await load() } }
             .onChange(of: page) {
-                interacting = true
-                guard page == .study, let session else { return }
+                guard page == .study else { return }
                 do { try session.prepareToday() } catch { failed = true }
             }
             .modifier(SaveFailure(showing: $failed))
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task { if session == nil { await load() } }
         }
     }
 
@@ -214,6 +203,7 @@ private struct StudyRoot: View {
 
     private func resume(_ session: StudySession) {
         let timestamp = absenceTimestamp()
+        let coldLaunch = !restoredNavigation
         let longAbsence = inactiveSince != 0 &&
             timestamp - inactiveSince >= Self.returnToStudyInterval
         inactiveSince = 0
@@ -223,9 +213,11 @@ private struct StudyRoot: View {
             rememberLocation()
         }
         if longAbsence {
-            do { try session.prepareNext() } catch {
-                failed = true
-                return
+            if !coldLaunch {
+                do { try session.prepareNext() } catch {
+                    failed = true
+                    return
+                }
             }
             settings = false
             clearRoutes()
@@ -237,7 +229,7 @@ private struct StudyRoot: View {
                 page = .study
                 practicePath = session.current == nil ? [] : [restoredMode(in: session)]
             }
-        } else if !restoredNavigation && !interacting {
+        } else if coldLaunch {
             if let lastPage {
                 page = lastPage
                 if let routes = try? JSONDecoder().decode(Routes.self, from: savedRoutes) {
@@ -252,10 +244,12 @@ private struct StudyRoot: View {
                 } else if lastPage == .study && lastPageWasQuiz {
                     practicePath = [restoredMode(in: session)]
                 }
-            } else if resumeOnFirstLaunch {
-                page = .study
-                practicePath = [.today]
             }
+        }
+        if coldLaunch, session.current != nil {
+            page = .study
+            practicePath = [restoredMode(in: session)]
+            showingAdditions = false
         }
     }
 
@@ -266,30 +260,19 @@ private struct StudyRoot: View {
     }
 
     @concurrent
-    nonisolated private static func restore(_ store: StudyStore, firstLaunch: Bool) async throws -> sending (StudySession, Bool) {
+    nonisolated private static func restore(_ store: StudyStore) async throws -> sending StudySession {
         let loaded = try store.open(history: .recent)
-        let wasExtra = loaded.presentation?.extra == true
-        if firstLaunch, loaded.feedback?.correct == true, let shown = loaded.presentation {
-            try loaded.next(shown.id)
-        }
         try loaded.prepareNext()
-        let resume = firstLaunch && !wasExtra && !loaded.enrolledWords.isEmpty && loaded.current != nil &&
-            (loaded.presentation != nil || !loaded.todayFinished)
-        return (loaded, resume)
+        return loaded
     }
 
     private func load() async {
         do {
             let store = StudyStore(folder: storeFolder, catalog: catalog, policy: try .bundled())
             self.store = store
-            let (loaded, resumeOnFirstLaunch) = try await Self.restore(store, firstLaunch: lastPage == nil)
-            while let (word, date) = pendingLookups.first {
-                try loaded.open(word, at: date)
-                pendingLookups.removeFirst()
-            }
-            self.resumeOnFirstLaunch = resumeOnFirstLaunch
+            let loaded = try await Self.restore(store)
             session = loaded
-            if scenePhase == .active { resume(loaded) }
+            resume(loaded)
         } catch SQLiteFile.Failure.unsupportedSchema {
             loadError = "這個版本無法讀取裝置上的資料。請先更新 App，再試一次。"
         } catch {

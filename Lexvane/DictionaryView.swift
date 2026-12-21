@@ -4,18 +4,15 @@ import UniformTypeIdentifiers
 
 struct DictionaryView: View {
     let catalog: Catalog
-    let session: StudySession?
-    @Binding var interacting: Bool
-    @Binding var pendingLookups: [(StudyWord, Date)]
+    let session: StudySession
     @Binding var query: String
     @Binding var path: [String]
     let showSettings: () -> Void
-    @State private var searching = false
     @State private var failed = false
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recent = term.isEmpty ? catalog.dictionaryMatches(session?.recent ?? [], limit: 20) : []
+        let recent = term.isEmpty ? catalog.dictionaryMatches(session.recent, limit: 20) : []
         NavigationStack(path: Binding(get: { path }, set: navigate)) {
             List {
                 if term.isEmpty {
@@ -65,14 +62,12 @@ struct DictionaryView: View {
                 }
             }
             .navigationTitle("字典")
-            .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋英文單字或詞形")
-            .onChange(of: searching) { if searching { interacting = true } }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋英文單字或詞形")
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("設定", systemImage: "gearshape", action: showSettings)
-                        .disabled(session == nil)
                 }
             }
             .navigationDestination(for: String.self) { id in
@@ -87,15 +82,9 @@ struct DictionaryView: View {
     private func navigate(_ destination: [String]) {
         if destination.count > path.count, let id = destination.last,
            let word = catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
-            interacting = true
-            do { try open(word) } catch { failed = true }
+            do { try session.open(word) } catch { failed = true }
         }
         path = destination
-    }
-
-    private func open(_ word: StudyWord) throws {
-        if let session { try session.open(word, at: session.now()) }
-        else { pendingLookups.append((word, Date())) }
     }
 
     private func rows(_ words: [StudyWord]) -> some View {
@@ -112,7 +101,7 @@ struct DictionaryView: View {
                                 Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
-                            let count = group.senses.filter { session?.enrolled.contains($0.id) == true }.count
+                            let count = group.senses.filter { session.enrolled.contains($0.id) }.count
                             if count > 0 {
                                 Text("已加入 \(count)／\(group.senses.count) 個詞義").font(.footnote).foregroundStyle(.tint)
                             }
@@ -121,7 +110,7 @@ struct DictionaryView: View {
                     } else {
                         WordLabel(entry: word, alias: alias)
                         Spacer()
-                        if session?.enrolled.contains(word.id) == true {
+                        if session.enrolled.contains(word.id) {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
                                 .accessibilityLabel("已加入")
                         }

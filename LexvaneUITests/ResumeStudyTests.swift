@@ -25,24 +25,36 @@ final class ResumeStudyTests: XCTestCase {
     }
 
     @MainActor
-    func testColdLaunchRestoresLastTabAtNineFiftyNineAndOpensPracticeAtTenMinutes() {
+    func testColdLaunchOpensPracticeFromDictionaryAndResumesFlippedCardFromExams() {
         continueAfterFailure = false
         let app = newStudy()
         launch(app, clock: [1000, 1010])
         enrollWord(in: app)
+        app.tabBars.buttons["字典"].tap()
+        XCTAssertTrue(dictionaryHome(in: app).waitForExistence(timeout: 5))
 
         leave(app)
         app.terminate()
         launch(app, clock: [1609, 1619])
-        XCTAssertTrue(app.buttons["開始"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["不熟"].exists)
+        XCTAssertTrue(app.buttons["不熟"].waitForExistence(timeout: 5))
+        let front = app.buttons["borrow"]
+        XCTAssertTrue(front.exists)
+        XCTAssertFalse(app.buttons["熟"].isEnabled)
+        capture(app, "cold-practice-from-dictionary")
+        front.tap()
+        let answer = app.staticTexts["借入；借用"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["考試"].tap()
+        XCTAssertTrue(app.buttons["新增考試"].waitForExistence(timeout: 5))
 
         leave(app)
         app.terminate()
         launch(app, clock: [2219])
-        XCTAssertTrue(app.buttons["不熟"].waitForExistence(timeout: 5),
-                      "A cold launch at 10:00 should open the practice question.")
-        capture(app, "warm-cold-after")
+        XCTAssertTrue(answer.waitForExistence(timeout: 5),
+                      "A cold launch from exams should show the same flipped card.")
+        XCTAssertTrue(app.buttons["熟"].isEnabled)
+        capture(app, "cold-flipped-card-from-exams")
     }
 
     @MainActor
@@ -66,7 +78,7 @@ final class ResumeStudyTests: XCTestCase {
     }
 
     @MainActor
-    func testColdReturnRestoresAdditionHistory() {
+    func testColdReturnPrioritizesPracticeOverAdditionHistory() {
         continueAfterFailure = false
         let app = newStudy()
         launch(app, clock: [1000, 1010])
@@ -77,8 +89,9 @@ final class ResumeStudyTests: XCTestCase {
         leave(app)
         app.terminate()
         launch(app, clock: [1030])
-        XCTAssertTrue(history.waitForExistence(timeout: 5))
-        capture(app, "cold-addition-history")
+        XCTAssertTrue(app.buttons["不熟"].waitForExistence(timeout: 5))
+        XCTAssertFalse(history.exists)
+        capture(app, "cold-practice-after-history")
     }
 
     @MainActor
