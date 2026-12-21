@@ -343,6 +343,36 @@ final class PersonalizationTests: XCTestCase {
         XCTAssertEqual(memory.snapshot.retention.days, 0)
     }
 
+    func testBoundedTargetsRequireTimedGainsAndReturnToBaselineOnReversal() throws {
+        var memory = MemoryModel()
+        for i in 0..<128 {
+            let id = "history-\(i)"
+            memory.review(id, direction: direction, correct: true, at: date(-2), day: date(-2), eligible: true, choices: 4)
+            memory.review(id, direction: direction, correct: i % 4 != 0, at: date(-1), day: date(-1), eligible: true, choices: 4)
+        }
+        comparison(&memory, start: 0, win: true)
+        XCTAssertFalse(memory.useBoundedTargets(at: date(30)))
+        comparison(&memory, start: 31, win: true)
+        let result = memory.snapshot.retention
+        XCTAssertTrue(memory.useBoundedTargets(at: date(61)))
+        XCTAssertEqual(result.fixed.seconds, result.dynamic.seconds)
+        XCTAssertEqual(result.fixed.covered, result.dynamic.covered)
+        XCTAssertGreaterThan(result.dynamic.correct, result.fixed.correct)
+        func interval(_ load: Double) throws -> TimeInterval {
+            var copy = memory
+            copy.review("w31:20", direction: direction, correct: true, at: date(62), day: date(62),
+                        eligible: true, load: load, choices: 4)
+            return try XCTUnwrap(copy.status("w31:20", direction: direction, at: date(62)).due).timeIntervalSince(date(62))
+        }
+        let ordinary = try interval(1), crowded = try interval(10)
+        XCTAssertGreaterThan(crowded, ordinary)
+        XCTAssertLessThanOrEqual(crowded, ordinary * 1.1)
+        comparison(&memory, start: 62, win: false)
+        comparison(&memory, start: 93, win: false)
+        XCTAssertFalse(memory.useBoundedTargets(at: date(123)))
+        XCTAssertEqual(memory.target("w93:20", direction: direction, at: date(123), daysLeft: 1, load: 1), 0.9)
+    }
+
     func testDynamicRetentionComparesSameTimedScopeAndLaterProbesIndependentlyOfFit() {
         var memory = MemoryModel()
         comparison(&memory, start: 0, win: true)
