@@ -170,7 +170,8 @@ struct Catalog {
     let dictionary: [String: DictionaryEntry]
 
     static func key(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+        if text.utf8.allSatisfy({ (33...126).contains($0) }) { return text.lowercased() }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     init(words: [StudyWord], version: String, corrections: [CatalogCorrection] = []) {
@@ -200,7 +201,7 @@ struct Catalog {
             for form in [word.word] + word.aliases {
                 let lower = form.lowercased()
                 var prefix = ""
-                for character in lower.prefix(3) {
+                for character in lower.prefix(10) {
                     prefix.append(character)
                     if prefixIndex[prefix]?.last != position { prefixIndex[prefix, default: []].append(position) }
                 }
@@ -236,12 +237,12 @@ struct Catalog {
         var result = headwords[key] ?? []
         var seen = Set(result.map(\.id))
         for word in aliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
-        let prefix = String(key.prefix(3))
+        let prefix = String(key.prefix(10))
         let positions = prefixes[prefix] ?? []
         for position in positions {
             let word = words[position]
             guard !seen.contains(word.id) else { continue }
-            if word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
+            if key == prefix || word.word.lowercased().hasPrefix(key) || word.aliases.contains(where: { $0.lowercased().hasPrefix(key) }) {
                 result.append(word)
             }
         }
@@ -1069,7 +1070,7 @@ enum StudyEvent: Codable {
 
     // Copy-on-write collections make taking a consistent planning snapshot independent of catalog size.
     private func planningSnapshot(at date: Date) -> sending StudySession {
-        let copy = StudySession(catalog: catalog, entries: entries, file: file, policy: policy,
+        let copy = StudySession(catalog: catalog, entries: entries, file: Self.database(at: file.fileURL), policy: policy,
                                 plan: plan, planner: planner, date: date)
         copy.enrollmentIndex = enrollmentIndex
         copy.enrolled = enrolled
@@ -1244,10 +1245,12 @@ enum StudyEvent: Codable {
         if let presentation, phase == .reading || phase == .example || feedback != nil {
             try record(.resumedAnswer(presentation.id, now()))
         }
+        try file.beginPractice()
         activityStart = now()
     }
 
     func stopActivity() throws {
+        defer { file.endPractice() }
         guard activityStart != nil else { return }
         try record(nil)
         activityStart = nil
@@ -1814,9 +1817,11 @@ enum StudyEvent: Codable {
         try file.withDatabase { db in
             // Replay old exams under their original rules until the first write after upgrade.
             if needsExamEnrollmentMigration { try Self.insert(.reconcileExamEnrollment(), into: db) }
-            for event in events {
-                if case .suspended = event { try invalidateCheckpoint(db) }
-                try Self.insert(event, into: db)
+            try file.withEventInsert(db) { statement in
+                for event in events {
+                    if case .suspended = event { try invalidateCheckpoint(db) }
+                    try Self.bindAndInsert(event, original: nil, statement: statement, db: db)
+                }
             }
             if let revision {
                 // The rank and the plan that owns it commit together; the previous tail is obsolete.
@@ -1843,23 +1848,31 @@ enum StudyEvent: Codable {
     }
 
     static func insert(_ event: StudyEvent, original: Data? = nil, into db: OpaquePointer) throws {
+        try withStatement(db, sql: SQLiteFile.insertSQL) { statement in
+            try bindAndInsert(event, original: original, statement: statement, db: db)
+        }
+    }
+
+    private static func bindAndInsert(_ event: StudyEvent, original: Data?, statement: OpaquePointer,
+                                      db: OpaquePointer) throws {
         let data = try original ?? JSONEncoder().encode(event)
-        try withStatement(db, sql: "INSERT INTO events (data, expires) VALUES (?, ?)") { statement in
-            let expiry: Double?
-            switch event {
-            case .opened(_, let date, _), .exposed(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
-            case .insight(let insight): expiry = insight.expires?.timeIntervalSince1970
-            default: expiry = nil
+        let expiry: Double?
+        switch event {
+        case .opened(_, let date, _), .exposed(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
+        case .insight(let insight): expiry = insight.expires?.timeIntervalSince1970
+        default: expiry = nil
+        }
+        if let expiry {
+            try check(sqlite3_bind_double(statement, 2, expiry), expected: SQLITE_OK, database: db)
+        }
+        try data.withUnsafeBytes { bytes in
+            defer {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
             }
-            if let expiry {
-                try check(sqlite3_bind_double(statement, 2, expiry), expected: SQLITE_OK, database: db)
-            }
-            try data.withUnsafeBytes { bytes in
-                defer { sqlite3_clear_bindings(statement) }
-                try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
-                          expected: SQLITE_OK, database: db)
-                try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
-            }
+            try check(sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), nil),
+                      expected: SQLITE_OK, database: db)
+            try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
         }
     }
 

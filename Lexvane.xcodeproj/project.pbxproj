@@ -205,9 +205,9 @@
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/Lexvane/BundleResources.sh", "$(SRCROOT)/docs/privacy.md");
+			inputPaths = ("$(SRCROOT)/Lexvane/BundleResources.sh", "$(SRCROOT)/docs/privacy.md", "$(SRCROOT)/tools/ContentKit/Sources/VocabularyFormat/VocabularyFormat.swift", "$(SRCROOT)/tools/VocabularyIndex/main.swift");
 			name = "Verify and bundle vocabulary";
-			outputPaths = ("$(DERIVED_FILE_DIR)/LexvaneInfo.plist", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/LexvaneVocabulary.json", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/privacy.md");
+			outputPaths = ("$(DERIVED_FILE_DIR)/LexvaneInfo.plist", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/LexvaneVocabulary.json", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/privacy.md", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/LexvaneVocabulary.index");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SCRIPT_INPUT_FILE_0\"";

@@ -4,7 +4,17 @@ cd "$SRCROOT"
 info=$SCRIPT_OUTPUT_FILE_0
 destination=$SCRIPT_OUTPUT_FILE_1
 pack=.agent/vocabulary-release/LexvaneVocabulary.json
-rm -f "$destination"
+rm -f "$destination" "$SCRIPT_OUTPUT_FILE_3"
+
+build_index() {
+    unset SDKROOT SWIFT_EXEC IPHONEOS_DEPLOYMENT_TARGET
+    indexer="$DERIVED_FILE_DIR/vocabulary-index"
+    if [ ! -x "$indexer" ] || [ "$SCRIPT_INPUT_FILE_2" -nt "$indexer" ] || [ "$SCRIPT_INPUT_FILE_3" -nt "$indexer" ]; then
+        xcrun --sdk macosx swiftc "$SCRIPT_INPUT_FILE_2" "$SCRIPT_INPUT_FILE_3" -o "$indexer"
+    fi
+    fingerprint=$("$indexer" "$destination" "$SCRIPT_OUTPUT_FILE_3")
+    plutil -insert LexvaneIndexSHA256 -string "$fingerprint" "$info"
+}
 
 plutil -create xml1 "$info"
 plutil -insert ITSAppUsesNonExemptEncryption -bool NO "$info"
@@ -24,6 +34,7 @@ if [ "$CONFIGURATION" = Debug ] || { [ ! -e "$pack" ] && [ ! -L "$pack" ]; }; th
         cp "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_2"
         if [ -f "$pack" ]; then
             cp "$pack" "$destination"
+            build_index
         fi
     fi
     exit 0
@@ -41,3 +52,4 @@ case "$receipt" in
     "valid=true command=vocabulary-verify "*" scope=records-only sha256=${digest%% *}") mv "$staged" "$destination" ;;
     *) echo "error: 詞庫為模擬資料或與核對結果不符，禁止打包。" >&2; exit 1 ;;
 esac
+build_index

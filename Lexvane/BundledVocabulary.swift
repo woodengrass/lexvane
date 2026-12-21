@@ -6,13 +6,16 @@ struct BundledVocabulary {
     let wordlist: VocabularyPack.Wordlist?
 
     init(data: Data) throws {
-        let pack = try VocabularyPack.decode(data)
-        sources = pack.sources
-        wordlist = pack.wordlist
+        try self.init(index: VocabularyIndex(VocabularyPack.decode(data)))
+    }
+
+    private init(index: VocabularyIndex) throws {
+        sources = index.sources
+        wordlist = index.wordlist
         func pair(_ value: VocabularyPack.Usage.Pair) -> DictionarySense.Pair {
             .init(english: value.english, translation: value.translation)
         }
-        let senses = pack.words.map { word in
+        let senses = index.rows.map { word in
             let usage: StudyWord.FirstUsage? = switch word.firstUsage {
             case .example: .example
             case let .phrase(text, translation): .phrase(text, translation: translation)
@@ -23,10 +26,14 @@ struct BundledVocabulary {
                                   example: word.primaryExample, translation: word.primaryTranslation,
                                   firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
             return DictionarySense(study, entryID: word.entryID,
-                                   additionalExamples: word.usage?.examples.dropFirst().map(pair) ?? [],
-                                   collocations: word.usage?.collocations.map(pair))
+                                   additionalExamples: word.examples.map(pair),
+                                   collocations: word.collocations.map(pair))
         }
-        let corrections = try pack.corrections.map { correction in
+        catalog = try Catalog(senses: senses, version: index.version, corrections: Self.corrections(index.corrections))
+    }
+
+    private static func corrections(_ input: [VocabularyPack.Correction]) throws -> [CatalogCorrection] {
+        try input.map { correction in
             let questions = try correction.withdrawnQuestionIDs.map { id in
                 let parts = id.components(separatedBy: "|")
                 guard parts.count == 3, let direction = Exercise.Direction(rawValue: parts[1]) else {
@@ -39,7 +46,6 @@ struct BundledVocabulary {
                                      affectedSenseIDs: Set(correction.affectedSenseIDs),
                                      explanation: correction.explanation)
         }
-        catalog = Catalog(senses: senses, version: pack.version, corrections: corrections)
     }
 
     static func load(from bundle: Bundle = .main) throws -> BundledVocabulary? {
@@ -50,6 +56,15 @@ struct BundledVocabulary {
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         }
+        if bundle === Bundle.main,
+           let digest = bundle.object(forInfoDictionaryKey: "LexvaneIndexSHA256") as? String,
+           let index = try? Data(contentsOf: root.appending(path: "LexvaneVocabulary.index"), options: .mappedIfSafe),
+           let fast = try? indexed(data: data, index: index, digest: digest) { return fast }
         return try BundledVocabulary(data: data)
+    }
+
+    static func indexed(data: Data, index: Data, digest: String) throws -> BundledVocabulary {
+        guard VocabularyIndex.digest(data, index) == digest else { throw VocabularyPack.Invalid.integrity }
+        return try BundledVocabulary(index: JSONDecoder().decode(VocabularyIndex.self, from: index))
     }
 }

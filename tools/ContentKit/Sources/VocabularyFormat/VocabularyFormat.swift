@@ -1,6 +1,112 @@
 import CryptoKit
 import Foundation
 
+#if !SWIFT_PACKAGE
+// The build validates the full canonical pack once. The signed Info.plist
+// pins the exact pair of pack and runtime index; imports still use decode().
+struct VocabularyIndex: Codable {
+    struct Row: Codable {
+        let id, entryID, word, partOfSpeech, meaning: String
+        let aliases, excludedSenseIDs: [String]
+        let primaryExample, primaryTranslation: String
+        let firstUsage: VocabularyPack.FirstUsage?
+        let examples, collocations: [VocabularyPack.Usage.Pair]
+
+        // Positional rows avoid parsing the same field names for every sense.
+        func encode(to encoder: Encoder) throws {
+            var fields = encoder.unkeyedContainer()
+            try fields.encode(id)
+            try fields.encode(entryID)
+            try fields.encode(word)
+            try fields.encode(partOfSpeech)
+            try fields.encode(meaning)
+            try fields.encode(primaryExample)
+            try fields.encode(primaryTranslation)
+            try fields.encode(aliases)
+            switch firstUsage {
+            case nil: try fields.encodeNil()
+            case .example: try fields.encode(true)
+            case .phrase:
+                try fields.encode(false)
+                try fields.encode(firstUsage)
+            }
+            if !excludedSenseIDs.isEmpty || !examples.isEmpty || !collocations.isEmpty {
+                try fields.encode(excludedSenseIDs)
+                try fields.encode(examples)
+                for pair in collocations {
+                    try fields.encode(pair.english)
+                    try fields.encode(pair.translation)
+                }
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            id = try fields.decode(String.self)
+            entryID = try fields.decode(String.self)
+            word = try fields.decode(String.self)
+            partOfSpeech = try fields.decode(String.self)
+            meaning = try fields.decode(String.self)
+            primaryExample = try fields.decode(String.self)
+            primaryTranslation = try fields.decode(String.self)
+            aliases = try fields.decode([String].self)
+            if let example = try fields.decodeIfPresent(Bool.self) {
+                firstUsage = example ? .example : try fields.decode(VocabularyPack.FirstUsage.self)
+            } else { firstUsage = nil }
+            if fields.isAtEnd {
+                excludedSenseIDs = []
+                examples = []
+                collocations = []
+            } else {
+                excludedSenseIDs = try fields.decode([String].self)
+                examples = try fields.decode([VocabularyPack.Usage.Pair].self)
+                var pairs: [VocabularyPack.Usage.Pair] = []
+                while !fields.isAtEnd {
+                    try pairs.append(.init(english: fields.decode(String.self), translation: fields.decode(String.self)))
+                }
+                collocations = pairs
+            }
+        }
+
+        init(_ word: VocabularyPack.Word) {
+            id = word.id
+            entryID = word.entryID
+            self.word = word.word
+            partOfSpeech = word.partOfSpeech
+            meaning = word.meaning
+            aliases = word.aliases
+            excludedSenseIDs = word.excludedSenseIDs
+            primaryExample = word.primaryExample
+            primaryTranslation = word.primaryTranslation
+            firstUsage = word.firstUsage
+            examples = Array(word.usage?.examples.dropFirst() ?? [])
+            collocations = word.usage?.collocations ?? []
+        }
+    }
+    let sources: [VocabularyPack.Source]
+    let wordlist: VocabularyPack.Wordlist?
+    let version: String
+    let corrections: [VocabularyPack.Correction]
+    let rows: [Row]
+
+    init(_ pack: VocabularyPack) {
+        sources = pack.sources
+        wordlist = pack.wordlist
+        version = pack.version
+        corrections = pack.corrections
+        rows = pack.words.map(Row.init)
+    }
+
+    static func digest(_ data: Data, _ index: Data) -> String {
+        var hash = SHA256()
+        hash.update(data: Data("\(data.count):".utf8))
+        hash.update(data: data)
+        hash.update(data: index)
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+#endif
+
 public enum ChineseGloss {
     // T is part of the Taiwanese name. In contrast, S 號 already has the equivalent 小號.
     private static let intrinsicLatin: Set<String> = ["T 恤"]

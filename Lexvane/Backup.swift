@@ -291,10 +291,11 @@ struct StudyStore: Sendable {
         }
     }
 
-    // The app owns one session, with no connection held between operations.
     // Swap entire directories so even an unreadable DB and its WAL stay together.
     func install(_ prepared: StudySession, replacing old: StudySession?) throws {
         guard prepared.file.fileURL == staging.appending(path: "practice.sqlite") else { throw BackupFailure.replay }
+        old?.file.endPractice()
+        prepared.file.endPractice()
         let flags = FileManager.default.fileExists(atPath: current.path) ? RENAME_SWAP : RENAME_EXCL
         guard renamex_np(staging.path, current.path, UInt32(flags)) == 0 else {
             let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
