@@ -319,6 +319,8 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LexvanePrivacyContact = "service@lexvane.app";
+				LexvanePrivacyPolicyURL = "https://github.com/woodengrass/lexvane/blob/main/docs/privacy.md";
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lexvane;
 				PRODUCT_NAME = "$(TARGET_NAME)";

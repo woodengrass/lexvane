@@ -34,7 +34,7 @@
 - 以 App 引擎檢查詞形與雙向組題：`make check-vocabulary`（可用 `VOCABULARY=/path/to/LexvaneVocabulary.json` 指定工程樣本；結果在 `.agent/vocabulary-check.jsonl`）
 - 發行前檢查：`make check-release`（通用 iPhone 未簽名 Release，明確開啟正式回報，依本機內容證據重建比對；不安裝、不上傳，不能取代真機及授權驗收）
 - 正式封存：僅限本人明確批准簽名後執行 `make archive-release`（先通過 `check-release`，沿用既有簽名設定，檢查 `.agent/Lexvane.xcarchive` 內的正式回報通道及詞庫；不覆寫、不上傳）。
-- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
+- 發行建置讀取 Xcode 設定 `LexvanePrivacyPolicyURL`（HTTPS）、`LexvanePrivacyContact`（電子郵件），Lexvane target 的 Release 預設值分別為 `https://github.com/woodengrass/lexvane/blob/main/docs/privacy.md`、`service@lexvane.app`（信箱須與 `services/site/release.json` 的 `contactEmail` 一致，環境變數可覆寫；政策連結在官網上線後再改回網站網址，本機與分支須先合併至 `main` 連結才可達）；非 Debug 僅封裝通過正式驗證的 `.agent/vocabulary-release/LexvaneVocabulary.json`，缺包時 Archive 會中止。
 - 測試 ProvenanceRepair：`xcrun swift test --package-path tools/ProvenanceRepair`
 - 編譯長期學習模擬：`xcrun swiftc -O -D LEARNING_SIMULATION Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast}.swift LexvaneTests/Simulation.swift tools/LearningSimulation/main.swift -o .agent/learning-simulation`
 - 執行固定種子等時對照：`.agent/learning-simulation`
