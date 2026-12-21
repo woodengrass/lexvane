@@ -562,12 +562,12 @@ final class ChoiceDelayExperimentTests: XCTestCase {
     }
 
     func testStrongEvidenceSurvivesOneMissingProbePer480AtBothStudyVolumes() {
-        for daily in [12, 80] {
+        for (daily, winner) in [(12, 2), (80, 2), (12, 4), (80, 4)] {
             var experiment = warmUp()
             var yesterday: [Trial] = []
             for n in 0..<100 {
                 probe(&experiment, yesterday, at: day(n), correct: {
-                    $0.delay == 2 || ($0.delay == 3 && !$0.block.isMultiple(of: 4))
+                    $0.delay == winner || ($0.delay == 3 && !$0.block.isMultiple(of: 3))
                 })
                 yesterday.removeAll()
                 for i in (daily * n)..<(daily * (n + 1)) {
@@ -577,7 +577,7 @@ final class ChoiceDelayExperimentTests: XCTestCase {
                     if !(i + 1).isMultiple(of: 480) { yesterday.append((String(i), delay, i / 10)) }
                 }
             }
-            XCTAssertEqual(experiment.preferred(at: day(100)), 2, "\(daily) delayed choices per day")
+            XCTAssertEqual(experiment.preferred(at: day(100)), winner, "\(daily) delayed choices per day")
         }
     }
 }

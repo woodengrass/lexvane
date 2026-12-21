@@ -527,13 +527,21 @@ struct ChoiceDelayExperiment: Codable, Sendable {
         var sufficient: Bool {
             recall.count >= 16 && coverage >= 0.25 && Double(seconds.count) / Double(assigned) >= 0.9
         }
-        var efficiency: Double { max(0, recall.mean) / seconds.mean }
+
+        // Equal follow-up rates can still hide opposite outcomes. An unseen
+        // probe's corrected score lies between a binary miss (-1) and a hit.
+        var recallBounds: ClosedRange<Double> {
+            let observed = recall.mean * coverage
+            let missing = 1 - coverage
+            return (observed - missing)...(observed + missing)
+        }
 
         // Upper bound on the first-order error of the ratio: time and recall
         // can be correlated. Allow one answer's worth of uncertainty even
         // when a small group has a perfect record.
         var error: Double {
             let uncertainty = max(recall.standardError, 1 / Double(recall.count))
+            let efficiency = max(0, recallBounds.upperBound) / seconds.mean
             return (uncertainty + efficiency * seconds.standardError) / seconds.mean
         }
     }
@@ -546,39 +554,67 @@ struct ChoiceDelayExperiment: Codable, Sendable {
 
     private struct Batch: Codable, Sendable {
         let start: Date
-        var last: Date
         var count = 0
         var groups: [Int: Group] = [:]
         var pending: [String: Pending] = [:]
 
-        // Close enrollment by assignment count, independent of probe results.
-        var full: Bool { count == 480 }
+        // Allow two enrollment windows and the last 14-day follow-up within
+        // the 90-day horizon. Neither cutoff depends on which probes arrive.
+        func closed(at date: Date) -> Bool {
+            count >= 480 || date.timeIntervalSince(start) >= 28 * 86400
+        }
+
+        func ready(at date: Date) -> Bool {
+            closed(at: date) && pending.values.allSatisfy {
+                date.timeIntervalSince($0.date) > ChoiceDelayExperiment.followUp.upperBound
+            }
+        }
 
         func winner() -> Int {
             let rates = groups.values.map(\.coverage)
             guard groups.count == 3, let baseline = groups[3], groups.values.allSatisfy(\.sufficient),
                   let low = rates.min(), let high = rates.max(), low >= 0.8 * high else { return 3 }
-            var best = (delay: 3, efficiency: baseline.efficiency)
+            let reference = baseline.recallBounds.upperBound
+            let target = max(0, reference) / baseline.seconds.mean
+            var best = (delay: 3, efficiency: target)
             for delay in [2, 4] {
-                guard let group = groups[delay], group.recall.mean >= baseline.recall.mean,
-                      group.efficiency > 1.05 * baseline.efficiency + 1.96 * hypot(group.error, baseline.error),
-                      group.efficiency > best.efficiency else { continue }
-                best = (delay, group.efficiency)
+                guard let group = groups[delay], group.recallBounds.lowerBound >= reference else { continue }
+                let efficiency = group.recallBounds.lowerBound / group.seconds.mean
+                guard efficiency > 1.05 * target + 1.96 * hypot(group.error, baseline.error),
+                      efficiency > best.efficiency else { continue }
+                best = (delay, efficiency)
             }
             return best.delay
         }
     }
 
+    // Checkpoints without this validation must replay their original assignments:
+    // the old winner alone cannot establish robustness to missing probes.
+    private struct Validation: Codable, Sendable {
+        var candidate = 3
+        var previousStart: Date?
+        var confirmedAt: Date?
+
+        mutating func record(_ winner: Int, start: Date, at date: Date) {
+            confirmedAt = nil
+            if winner != 3, winner == candidate, let previousStart,
+               start.timeIntervalSince(previousStart) >= 86400,
+               date.timeIntervalSince(previousStart) <= MemorySnapshot.validationHorizon {
+                confirmedAt = date
+            }
+            previousStart = start
+            candidate = winner
+        }
+    }
+
     private var warmUpRemaining = 20
     private var batches: [Batch] = []
-    private var candidate = 3
-    private var previousStart: Date?
-    private var confirmedAt: Date?
+    private var validation = Validation()
 
     func preferred(at date: Date) -> Int {
-        guard let confirmedAt,
+        guard let confirmedAt = validation.confirmedAt,
               (0...MemorySnapshot.validationHorizon).contains(date.timeIntervalSince(confirmedAt)) else { return 3 }
-        return candidate
+        return validation.candidate
     }
 
     func assigned(at date: Date, id: UUID) -> Int {
@@ -621,39 +657,25 @@ struct ChoiceDelayExperiment: Codable, Sendable {
 
         // Early reveals stay in their assigned group. Include elapsed time
         // even if a lookup or a different direction later prevents a probe.
-        if batches.isEmpty || batches.last?.full == true {
-            if batches.count == 3 {
-                batches.removeFirst()
-                confirmedAt = nil
-                previousStart = nil
-            }
-            batches.append(Batch(start: date, last: date))
+        if batches.isEmpty || batches.last?.closed(at: date) == true {
+            // At capacity keep observing outstanding probes, pausing only enrollment.
+            guard batches.count < 3 else { return }
+            batches.append(Batch(start: date))
         }
         let i = batches.count - 1
-        batches[i].last = date
         batches[i].count += 1
         batches[i].groups[assigned, default: Group()].assigned += 1
         if let seconds, seconds.isFinite, seconds > 0 { batches[i].groups[assigned]?.seconds.add(seconds) }
         batches[i].pending[id] = Pending(direction: direction, date: date, delay: assigned)
     }
 
-    // Let the last assignment have the full probe window. Compare disjoint
-    // batches in enrollment order, even if later probes arrive first.
+    // Compare disjoint batches in enrollment order, even if later probes arrive first.
     private mutating func settle(at date: Date) {
         while let batch = batches.first {
             let stale = date.timeIntervalSince(batch.start) > MemorySnapshot.validationHorizon
-            let finished = batch.pending.isEmpty || date.timeIntervalSince(batch.last) > Self.followUp.upperBound
-            guard stale || (batch.full && finished) else { return }
+            guard stale || batch.ready(at: date) else { return }
             batches.removeFirst()
-            let winner = stale ? 3 : batch.winner()
-            confirmedAt = nil
-            if winner != 3, winner == candidate, let previousStart,
-               batch.start.timeIntervalSince(previousStart) >= 86400,
-               date.timeIntervalSince(previousStart) <= MemorySnapshot.validationHorizon {
-                confirmedAt = date
-            }
-            previousStart = batch.start
-            candidate = winner
+            validation.record(stale ? 3 : batch.winner(), start: batch.start, at: date)
         }
     }
 }
