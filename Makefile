@@ -9,8 +9,13 @@ TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate
 XCTEST := awk '{ print } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
 	END { if (!ran) { print "Missing nonzero XCTest summary" > "/dev/stderr"; exit 1 } }'
 
-.PHONY: check check-reports check-site
+.PHONY: check check-reports check-site check-debug check-release-simulator check-tools
 check: check-reports check-site
+	@$(MAKE) --no-print-directory check-debug
+	@$(MAKE) --no-print-directory check-release-simulator
+	@$(MAKE) --no-print-directory check-tools
+
+check-debug:
 	set -eo pipefail; \
 	if [[ -z "$$UDID" ]]; then \
 		UDID=$$(xcrun simctl list devices available | awk '\
@@ -20,7 +25,11 @@ check: check-reports check-site
 	fi; \
 	$(XCODEBUILD) -configuration Debug -destination "platform=iOS Simulator,id=$${UDID:?No available iOS 18+ iPhone simulator}" \
 		-parallel-testing-enabled NO test 2>&1 | $(XCTEST)
+
+check-release-simulator:
 	$(XCODEBUILD) -configuration Release -destination 'generic/platform=iOS Simulator' build
+
+check-tools:
 	set -o pipefail; xcrun swift test --package-path tools/ContentKit 2>&1 | $(XCTEST)
 	set -o pipefail; xcrun swift test --package-path tools/ProvenanceRepair 2>&1 | $(XCTEST)
 	set -e; for tool in $(TOOLS); do \

@@ -18,8 +18,8 @@ defaults:
     shell: bash
 
 jobs:
-  check:
-    name: Lexvane checks
+  check-app:
+    name: Lexvane app checks
     runs-on: xcode-27
     timeout-minutes: 30
     outputs:
@@ -45,7 +45,42 @@ jobs:
             services/site/package-lock.json
       - run: npm --prefix services/reports ci --no-audit --no-fund
       - run: npm --prefix services/site ci --no-audit --no-fund
-      - run: make check
+      - name: Check reports Worker
+        run: make check-reports
+      - name: Check site
+        run: make check-site
+      - name: Test Debug app
+        run: make check-debug
+      - name: Build Release app
+        run: make check-release-simulator
+
+  check-tools:
+    name: Lexvane tools checks
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test Swift packages and build tools
+        run: make check-tools
+
+  check:
+    name: Lexvane checks
+    needs: [check-app, check-tools]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reports: ${{ needs.check-app.outputs.reports }}
+    steps:
+      - name: Require both check jobs to succeed
+        env:
+          APP_RESULT: ${{ needs.check-app.result }}
+          TOOLS_RESULT: ${{ needs.check-tools.result }}
+        run: |
+          printf 'App checks: %s\nTools checks: %s\n' "$APP_RESULT" "$TOOLS_RESULT"
+          [[ "$APP_RESULT" == success && "$TOOLS_RESULT" == success ]]
 
   deploy:
     name: Deploy reports Worker
