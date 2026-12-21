@@ -54,7 +54,7 @@ struct ExamForecast: Sendable {
         exams = session.exams
         words = session.enrolledWords
         catalog = session.catalog
-        policy = session.policy
+        policy = session.planningPolicy(at: start)
         plan = session.plan
         memory = session.memory
         durations = session.durations
