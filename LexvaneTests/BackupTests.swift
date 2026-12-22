@@ -135,6 +135,50 @@ final class BackupTests: XCTestCase {
                        single.memory.status(merged.id, direction: .englishToChinese, at: now).due)
     }
 
+    func testFurtherMergeAndReversedMergeRetainOriginalSourcesThroughBackup() throws {
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞")
+        let adjective = words[0], person = words[1], third = words[2]
+        let old = Catalog(words: [verb, noun, adjective, person, third], version: "before")
+        let merged = help("merged", "動詞・名詞"), combined = words[3]
+        let middle = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id]),
+                                      DictionarySense(combined, replaces: [adjective.id, person.id]),
+                                      DictionarySense(third)], version: "middle")
+        let final = help("final", "動詞・名詞"), restoredAdjective = words[4], restoredPerson = words[5]
+        let latest = Catalog(senses: [DictionarySense(final, replaces: [merged.id, third.id]),
+                                      DictionarySense(restoredAdjective, replaces: [adjective.id]),
+                                      DictionarySense(restoredPerson, replaces: [person.id])], version: "latest")
+        let source = store("source", catalog: old)
+        let session = try source.open()
+        try session.add([verb, noun, adjective, third])
+        let now = Date()
+        try session.saveExam(StudyExam(id: UUID(), name: "test", deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
+                                       items: [ExamItem(term: person.word, wordID: person.id)]))
+        try session.prepareToday()
+        let card = Exercise(entry: person, mode: .card, direction: .englishToChinese, options: [])
+        let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: now, delaySeconds: 0)
+        try session.record(.shown(shown))
+        try session.reveal(true, for: shown.id)
+        let before = try StudyBackup(data: source.export())
+        let intermediate = store("source", catalog: middle)
+        _ = try intermediate.open(history: .recent)
+        let resumed = try intermediate.open(history: .recent)
+        XCTAssertEqual(try StudyBackup(data: intermediate.export()).events, before.events)
+        try resumed.rate(true, for: shown.id)
+        try resumed.setDailyMinutes(12)
+        let backup = try StudyBackup(data: intermediate.export())
+        XCTAssertTrue(backup.events.starts(with: before.events))
+        let updated = store("source", catalog: latest)
+        let target = store("copy", catalog: latest)
+        for s in [try updated.open(history: .recent), try updated.open(), try target.prepare(backup)] {
+            XCTAssertEqual(s.additionIDs, [final.id, restoredAdjective.id])
+            XCTAssertEqual(s.examEnrollmentIDs, [restoredPerson.id])
+            XCTAssertEqual(s.todayCompleted, 1)
+            XCTAssertEqual(s.memory.lastExposure(restoredPerson.id), session.memory.lastExposure(person.id))
+            XCTAssertNil(s.memory.lastExposure(restoredAdjective.id))
+            XCTAssertEqual(Set(s.queue.dropFirst(s.index).map(\.id)), [final.id, restoredAdjective.id])
+        }
+    }
+
     func testMergedSensesReplayBothHistoriesAndResumeOneItemAfterUpgradeAndRestore() throws {
         let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
         let defaultHelp = StudyWord(id: "default", word: "help", aliases: [], partOfSpeech: "動詞",
