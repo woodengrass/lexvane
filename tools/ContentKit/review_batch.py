@@ -241,7 +241,8 @@ def main():
     }
     overview = [
         {"lemma": e["lemma"],
-         "senses": [{"pos": s["pos"], "meaning": s["meaning"]} for s in e["senses"]]}
+         "senses": [{k: s[k] for k in ("pos", "additional_pos", "noun_form", "meaning") if k in s}
+                    for s in e["senses"]]}
         for e in draft["entries"]
     ]
 

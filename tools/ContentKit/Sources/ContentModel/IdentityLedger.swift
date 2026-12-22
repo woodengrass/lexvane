@@ -89,6 +89,7 @@ public struct IdentityEvent: Codable {
 public struct IdentitySnapshot {
     public var records: [String: IdentityRecord] = [:]
     public var retiredIds: Set<String> = []
+    public var mergedFrom: [String: [String]] = [:]
     public var eventCount = 0
     public var terminalHash: String?
     public static var empty: Self { Self() }
@@ -149,6 +150,9 @@ public enum IdentityLedger {
                       Set(event.predecessors.compactMap { state.records[$0]?.kind }).count == 1,
                       event.records.allSatisfy({ $0.kind == state.records[event.predecessors[0]]?.kind }) else {
                     throw IdentityFailure("invalid_transition")
+                }
+                if !split {
+                    state.mergedFrom[event.records[0].id] = event.predecessors.flatMap { [$0] + (state.mergedFrom[$0] ?? []) }
                 }
                 state.retiredIds.formUnion(event.predecessors)
             }
@@ -250,7 +254,7 @@ public enum IdentityLedger {
     /// Replay checks each predecessor and revision before the single append.
     @discardableResult
     package static func apply(_ registrations: [IdentityRegistration], revisions: [IdentityObservation],
-                              withdrawing: [String], at url: URL) throws -> [IdentityRecord] {
+                              withdrawing: [String], merging: [String: [String]] = [:], at url: URL) throws -> [IdentityRecord] {
         return try transaction(at: url) { events, state, handle in
             var current = state
             var keys = Set(state.records.values.map(\.issuanceKey))
@@ -277,6 +281,11 @@ public enum IdentityLedger {
                     result.append(old); continue
                 }
                 guard keys.insert(candidate.issuanceKey).inserted else { throw IdentityFailure("issuance_key_conflict") }
+                if let ids = merging[candidate.id] {
+                    event = IdentityEvent(sequence: event.sequence, previousHash: event.previousHash, eventHash: "",
+                        operation: .merge, records: [candidate], predecessors: ids, reason: "reviewed vocabulary merge",
+                        evidenceRefs: registration.evidenceRefs)
+                }
                 event.eventHash = try digest(event)
                 pending.append(event); adoptions[candidate.id] = event; result.append(candidate)
                 current.records[candidate.id] = candidate

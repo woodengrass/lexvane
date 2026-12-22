@@ -40,7 +40,8 @@ extension VocabularyBatch {
                     let definition = article.senses[index]
                     guard let sense = senses[key], sense.payload.entryId == id,
                           definition.senseId == nil || definition.senseId == key,
-                          sense.payload.pos == definition.pos, sense.payload.coreMeaningZhHant == definition.meaning else {
+                           sense.payload.parts == definition.parts, sense.payload.nounForm == definition.nounForm,
+                           sense.payload.coreMeaningZhHant == definition.meaning else {
                         throw ContractFailure("published_sense_mismatch:\(key)")
                     }
                     // Older dictionary rows stored the ID only in the approved records.

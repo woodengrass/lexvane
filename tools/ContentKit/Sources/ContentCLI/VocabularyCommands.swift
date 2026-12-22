@@ -22,7 +22,8 @@ enum VocabularyCommands {
         The writer must update input_hash and obtain a new review before import.
         --revise includes current_article with sense_id for each sense. Both draft and review
         must use that ID for the same sense and POS (including wording edits), or "new" for
-        new, changed, split or merged senses. Unclaimed IDs are withdrawn. An intervening
+        new, changed, split or merged senses. For a merge both list the predecessor IDs
+        in replaces; preserve that list on wording edits. Unclaimed IDs are withdrawn. An intervening
         edit of the same entry invalidates the draft.
         Build and verify require distribution rights for included content. S01 is attribution only.
         Only build-private checks the local CEEC mapping and private_pack rights.
@@ -31,7 +32,8 @@ enum VocabularyCommands {
           build-private only: sources/originals/S01, \(CoverageMap.localPath) and coverage/ceec-rule.json
           vocabulary/records.jsonl (approved entry and sense documents)
           vocabulary/lessons.jsonl (one provenance and usage record per sense; usage.examples and
-            usage.collocations are arrays of {english,translation}; at least one example required.
+            usage.collocations are arrays of {english,translation,pos}; pos required for multi-POS
+            senses, with at least one example per part of speech.
             Optional usage.card selects the first "example" or "collocation".)
           vocabulary/reviews.jsonl (passed sense reviews) and their local receipts
           vocabulary/audit.json (kind: agent, inputsSHA256 covering all independently reviewed senses)
@@ -212,6 +214,12 @@ enum VocabularyBuilder {
             let key = SearchIndex.normalizeKey(e.lemma)
             guard headwords.insert(key).inserted else { throw ContractFailure("duplicate_headword:\(key)") }
             var refs = Set<String>()
+            let aliases = (e.aliases + e.variants).map(\.text)
+            let nounForms = Set(e.senseIds.compactMap { senses[$0]?.payload }.flatMap {
+                [$0.nounForm].compactMap { $0 } + ($0.nounAliases ?? [])
+            })
+            guard nounForms.isSubset(of: aliases) else { throw ContractFailure("unknown_noun_form:\(key)") }
+            let baseForms = aliases.filter { !nounForms.contains($0) }
             for id in e.senseIds {
                 guard let sense = senses.removeValue(forKey: id), sense.payload.entryId == entry.recordId,
                       sense.payload.provenanceRefs.count == 1, let ref = sense.payload.provenanceRefs.first,
@@ -224,12 +232,18 @@ enum VocabularyBuilder {
                 let ancestry = try rights.check(s.sourceRefs, method: value.method, versions: value.sourceVersions)
                 let reviewHash = try reviews.accept(entry: entry, sense: sense, lesson: value, hash: lesson.hash,
                                                     ancestry: ancestry)
-                words.append(.init(id: id, entryID: entry.recordId, word: e.lemma,
-                    aliases: (e.aliases + e.variants).map(\.text), partOfSpeech: s.pos.label,
-                    meaning: s.coreMeaningZhHant, usage: value.usage,
+                let noun = s.parts == [.noun] ? s.nounForm : nil
+                let forms = (noun == nil ? baseForms : []) + (noun == nil ? [s.nounForm].compactMap { $0 } : []) + (s.nounAliases ?? [])
+                let usage = try value.usage.labeled { raw in
+                    guard let part = PartOfSpeech(rawValue: raw) else { throw ContractFailure("unknown_usage_pos:\(id)") }
+                    return part.label
+                }
+                words.append(.init(id: id, entryID: entry.recordId, word: noun ?? e.lemma,
+                    aliases: forms, partOfSpeech: s.parts.map(\.label).joined(separator: "・"),
+                    meaning: s.coreMeaningZhHant, usage: usage,
                     priority: priority, priorityReason: s.priorityReason,
                     excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.filter { $0 != "S01" }.sorted(),
-                    reviewSHA256: reviewHash))
+                    reviewSHA256: reviewHash, replaces: ledger.mergedFrom[id], nounForm: s.nounForm))
             }
             guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
         }
@@ -261,13 +275,13 @@ enum VocabularyBuilder {
         for row in rows {
             guard let item = row.item, let id = row.entryId, let matches = grouped[id],
                   let candidates = index[SearchIndex.normalizeKey(item.headword)],
-                  matches.allSatisfy({ candidates.contains($0.id) }) else {
+                  matches.allSatisfy({ candidates.contains($0.id) || ($0.word == $0.nounForm && index[SearchIndex.normalizeKey($0.word)]?.contains($0.id) == true) }) else {
                 throw ContractFailure("coverage_spelling_mismatch:\(row.item?.originalId ?? "unknown")")
             }
             let parts = item.pos.components(separatedBy: "/")
             let labels = parts.compactMap(PartOfSpeech.label)
-            let core = matches.filter { $0.priority == .foundational && labels.contains($0.partOfSpeech) }
-            let missing = Set(labels).subtracting(core.map(\.partOfSpeech))
+            let core = matches.filter { $0.priority == .foundational }
+            let missing = Set(labels).subtracting(core.flatMap(\.parts))
             guard labels.count == parts.count, missing.isSubset(of: phraseOnly[item.headword] ?? []) else {
                 throw ContractFailure("missing_core_pos:\(item.originalId)")
             }
