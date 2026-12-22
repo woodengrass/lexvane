@@ -489,6 +489,7 @@ private struct MissingReportButton: View {
         .buttonStyle(.borderless)
         .disabled(status == .sending || status == .queued)
         .accessibilityLabel("\(label)：\(term)")
+        .accessibilityValue(status == .unreported || status == .failed ? "未回報" : "")
         .accessibilityHint(accessibilityHint(status))
         .accessibilityAction(named: Text("補充說明")) { showDetails = true }
         .contextMenu {
@@ -509,7 +510,7 @@ private struct MissingReportButton: View {
 
     private func accessibilityHint(_ status: MissingReports.Status) -> String {
         switch status {
-        case .unreported, .failed: "未回報。點一下立即送出。"
+        case .unreported, .failed: "點一下立即送出。"
         case .reported: "查看回報編號。"
         default: ""
         }
