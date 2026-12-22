@@ -62,7 +62,8 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
                         lemma: String = "glim", aliases: [String] = [],
-                        ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun") throws {
+                        ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun",
+                        supplementary: String? = nil) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
@@ -70,7 +71,8 @@ final class VocabularyRevisionTests: XCTestCase {
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
-            var sense: [String: Any] = ["meaning": meaning, "pos": pos, "priority": "foundational", "reason": "日常辨義",
+            var sense: [String: Any] = ["meaning": meaning, "pos": pos,
+                    "priority": meaning == supplementary ? "supplementary" : "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
                         "english": pos == "adverb" ? "She spoke softly." : example,
                         "translation": pos == "adverb" ? "她輕聲說話。" : "看見了\(meaning)。"]]]]
@@ -96,6 +98,21 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func pack() throws -> VocabularyPack {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testRevisedSenseOrderSurvivesPriorityAndIdentifierSortingInPackAndIndex() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "訊號", "火花"])
+        // Put the larger core ID first regardless of the UUIDs the coordinator issued.
+        let source = try pack().words.sorted { $0.id > $1.id }
+        let ids = Dictionary(uniqueKeysWithValues: source.map { ($0.meaning, $0.id) })
+        try prepare("ordered", revision: true)
+        try submit("ordered", source.map(\.meaning), aliases: ["glims"], ids: ids, supplementary: source[1].meaning)
+        let rebuilt = try pack()
+        XCTAssertEqual(rebuilt.words.map(\.id), source.map(\.id))
+        XCTAssertEqual(rebuilt.words.first { $0.priority == .foundational }?.id, source[0].id)
+        XCTAssertEqual(rebuilt.index["glims"], source.map(\.id))
     }
 
     func testExplicitAdverbImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {
