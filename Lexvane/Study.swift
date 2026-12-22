@@ -236,6 +236,10 @@ struct Catalog {
 
     func currentID(_ id: String) -> String { replacements[id] ?? id }
 
+    func predecessors(of id: String) -> [String] {
+        dictionary[id]?.senses.first { $0.id == id }?.replaces ?? []
+    }
+
     func currentIDs(_ ids: [String]) -> [String] {
         var seen = Set<String>()
         return ids.map(currentID).filter { seen.insert($0).inserted }
@@ -2031,8 +2035,7 @@ enum StudyEvent: Codable {
             else { advance(shown, at: date, day: plan.day(containing: date)) }
         }
         let removed = Set(originals.map(catalog.currentID)).filter { id in
-            let predecessors = catalog.dictionary[id]?.senses.first { $0.id == id }?.replaces ?? []
-            return !predecessors.contains { additions[$0] != nil || examEnrollmentIDs.contains($0) }
+            !catalog.predecessors(of: id).contains { additions[$0] != nil || examEnrollmentIDs.contains($0) }
         }
         guard !removed.isEmpty else { return }
         enrolled.subtract(removed)
@@ -2505,7 +2508,7 @@ enum StudyEvent: Codable {
     private enum Evidence {
         case correction(String)
         case exposure(String, Date, practice: Bool, afterSubmission: Bool)
-        case answer(Int)
+        case answer(Int, merged: Bool)
         case delayObservation(Int, assigned: Int?, seconds: Double?)
         case endDelayObservation(String)
         indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
@@ -2570,7 +2573,7 @@ enum StudyEvent: Codable {
                 return answer.correct
             }
             durations.observe(estimate, slices: slices, manual: manual, correct: correct)
-        case .answer(let index):
+        case .answer(let index, let merged):
             let answer = answers[index]
             let id = answer.exercise.entry.id
             let direction = answer.exercise.direction
@@ -2592,15 +2595,23 @@ enum StudyEvent: Codable {
             }
             let prior = pendingCorrections.contains(id)
                 ? memory.status(id, direction: direction, at: answer.date).delayedSuccesses : nil
-            let gap = evidence?.reviewGap ?? evidence?.lastExposure.map {
+            var gap = evidence?.reviewGap ?? evidence?.lastExposure.map {
                 ReviewGap(shown: evidence?.presentedAt ?? answer.date, exposure: $0)
+            }
+            var spaced = evidence?.spacedAtPresentation
+            // The recorded gap includes lookups that may have expired, but
+            // could not include practice of another predecessor.
+            if merged, let exposure = memory.lastExposure(id) {
+                let shared = ReviewGap(shown: evidence?.presentedAt ?? answer.date, exposure: exposure)
+                gap = min(gap ?? shared, shared)
+                spaced = spaced != false && memory.hasSpacing(id)
             }
             memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
                           day: evidence?.day.start ?? plan.day(containing: answer.date),
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
-                          spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load,
+                          spacedAtPresentation: spaced, load: evidence?.load,
                           timing: .recorded(gap), choices: answer.exercise.options.count)
             if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
                 pendingCorrections.remove(id)
@@ -2811,7 +2822,9 @@ enum StudyEvent: Codable {
                                         reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
             applyCorrections(to: presentation)
-            remember(.answer(answers.count - 1))
+            let entryID = presentation.exercise.entry.id
+            let merged = (originalEntryID ?? entryID) != entryID && catalog.predecessors(of: entryID).count > 1
+            remember(.answer(answers.count - 1, merged: merged))
             if !answer.correct {
                 rememberExposure(option.id, at: date, practice: true)
             }

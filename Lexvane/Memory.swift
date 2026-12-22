@@ -121,8 +121,8 @@ struct MemoryKey: Hashable, Codable, Sendable {
     let direction: Exercise.Direction
 }
 
-/// Only these distinctions affect grading. No original exposure time is needed.
-enum ReviewGap: Codable, Sendable, Equatable {
+/// Ordered from least to most spacing. No original exposure time is needed.
+enum ReviewGap: Codable, Sendable, Comparable {
     case revealed, tooSoon, short, days(Double)
 
     init(shown: Date, exposure: Date) {
