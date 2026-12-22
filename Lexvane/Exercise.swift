@@ -57,11 +57,15 @@ struct Exercise: Codable, Equatable {
     func unambiguous(in catalog: Catalog) -> Bool {
         guard mode != .card else { return true }
         let index = catalog.optionCache.index(for: catalog.words)
-        guard let target = index.positions[entry.id] else { return false }
-        return options.filter { $0.id != entry.id }.allSatisfy { option in
-            guard let row = index.positions[option.id] else { return false }
-            return index.compatible(target, row, english: direction == .chineseToEnglish)
-        } && questionID.optionIDs.count == options.count
+        guard let target = index.positions[entry.id], !index.options[target].revealsAnswer,
+              questionID.optionIDs.contains(entry.id), questionID.optionIDs.count == options.count else { return false }
+        let rows = options.compactMap { index.positions[$0.id] }
+        let english = direction == .chineseToEnglish
+        return rows.count == options.count && rows.indices.allSatisfy { i in
+            rows[..<i].allSatisfy { j in
+                index.compatible(rows[i], j, english: english, distractors: rows[i] != target && j != target)
+            }
+        }
     }
 
     var prompt: String {
@@ -155,7 +159,7 @@ struct Exercise: Codable, Equatable {
             target = keys.option
             related = index.related(to: keys)[...]
         }
-        guard target.valid else { return nil }
+        guard target.valid, !target.revealsAnswer else { return nil }
 
         // Swift's hashValue changes between launches.
         var id = entry.id
@@ -817,6 +821,12 @@ struct Exercise: Codable, Equatable {
                 return text.lowercased()
             }
             let spelling = normalized(word.word)
+            // An intrinsic letter (e.g. T in T 恤 and T-shirt) can reveal
+            // which word or Chinese label to choose.
+            let latinTokens = word.meaning.split { !$0.isASCII || !$0.isLetter }.map { $0.lowercased() }
+            let revealsAnswer = !latinTokens.isEmpty && spelling.split { !$0.isASCII || !$0.isLetter }.contains {
+                latinTokens.contains(String($0))
+            }
             var forms = [spelling]
             for alias in word.aliases { forms.append(normalized(alias)) }
             forms.removeAll(where: \.isEmpty)
@@ -832,7 +842,7 @@ struct Exercise: Codable, Equatable {
             }
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
                             valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
-                            hasSemicolon: hasSemicolon,
+                            hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer,
                             englishLength: word.word.count, chineseLength: chineseLength)
         }
     }
@@ -846,6 +856,7 @@ struct Exercise: Codable, Equatable {
         let valid: Bool
         let initial: Character?
         let hasSemicolon: Bool
+        let revealsAnswer: Bool
         let englishLength: Int
         let chineseLength: Int
 

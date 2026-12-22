@@ -250,6 +250,22 @@ enum VocabularyBuilder {
                 shared[id, default: []].formUnion(ids.filter { senses[id]?.payload.entryId != senses[$0]?.payload.entryId })
             }
         }
+        // These are judged translation overlaps, even when the two editors
+        // cited different English senses. Key by gloss so new words using
+        // either translation participate automatically.
+        let overlaps = root.appendingPathComponent("vocabulary/choice-overlaps.json")
+        if FileManager.default.fileExists(atPath: overlaps.path) {
+            let pairs = try JSONDecoder().decode([[String]].self, from: Data(contentsOf: overlaps))
+            let byGloss = Dictionary(grouping: senses.keys) { senses[$0]!.payload.coreMeaningZhHant }
+            for pair in pairs {
+                guard pair.count == 2, pair[0] != pair[1],
+                      let left = byGloss[pair[0]], let right = byGloss[pair[1]] else {
+                    throw ContractFailure("unknown_choice_overlap:\(pair)")
+                }
+                for id in left { shared[id, default: []].formUnion(right) }
+                for id in right { shared[id, default: []].formUnion(left) }
+            }
+        }
         var words: [VocabularyPack.Word] = []
         var headwords = Set<String>()
         let dictionary = root.appendingPathComponent("vocabulary/dictionary.jsonl")
