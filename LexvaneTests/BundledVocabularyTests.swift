@@ -3,6 +3,47 @@ import XCTest
 @testable import Lexvane
 
 final class BundledVocabularyTests: XCTestCase {
+    func testSharedSpellingsUseEditorialDefaultInBatchAndExam() throws {
+        let digest = String(repeating: "a", count: 64)
+        func id(_ number: Int, kind: String = "sense") -> String {
+            "lx:\(kind):00000000-0000-0000-0000-00000000000\(number)"
+        }
+        func word(_ n: Int, _ spelling: String, _ aliases: [String], _ meaning: String, _ part: String) -> [String: Any] {
+            ["id": id(n), "entryID": id(n, kind: "word"), "word": spelling, "aliases": aliases, "meaning": meaning,
+             "partOfSpeech": part, "priority": "foundational", "priorityReason": "編輯分級",
+             "sourceIDs": ["Z1"], "reviewSHA256": digest, "excludedSenseIDs": [String](),
+             "usage": ["card": "example",
+                       "examples": [["english": "Here is an example.", "translation": "這裡有一個例子。"]],
+                       "collocations": []]]
+        }
+        let payload: [String: Any] = [
+            "schema": "lexvane.vocabulary.v4", "version": "2",
+            "sources": [["id": "Z1", "version": "1", "sourceVersion": digest, "contentSHA256": digest,
+                         "attribution": "自造", "license": "本機測試"]],
+            "words": [word(1, "build", ["building"], "建造", "動詞"), word(2, "building", [], "建築物", "名詞"),
+                      word(3, "saw", [], "用鋸子鋸", "動詞"), word(4, "see", ["saw"], "看見", "動詞")],
+            "index": ["build": [id(1)], "building": [id(1), id(2)], "saw": [id(3), id(4)], "see": [id(4)]],
+            "preferredSenses": ["saw": id(4)], "corrections": []
+        ]
+        let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let data = Data("{\"payload\":".utf8) + bytes + Data(",\"sha256\":\"\(hash)\"}".utf8)
+        let index = try VocabularyIndex(VocabularyPack.decode(data)).encoded(source: data)
+        let fast = try BundledVocabulary.indexed(data: data, index: index, digest: VocabularyIndex.digest(index))
+        for catalog in [try BundledVocabulary(data: data).catalog, fast.catalog] {
+            let text = "SAW\nbuilding"
+            let batch = catalog.preview(text, enrolled: [])
+            XCTAssertEqual(batch.rows.map { $0.core.map(\.word) }, [["see", "saw"], ["building", "build"]])
+            XCTAssertEqual(batch.newWords.map(\.id), [id(4), id(2)])
+            XCTAssertEqual(catalog.dictionaryMatches(catalog.search("saw")).map(\.word), ["saw", "see"])
+            XCTAssertEqual(catalog.preview("saw", enrolled: [id(4)]).newWords, [])
+            let scope = ExamScope(catalog: catalog)
+            XCTAssertEqual(scope.resolve(text, selections: [:]).items.compactMap(\.wordID), [id(4), id(2)])
+            let saved = [ExamItem(term: "saw", wordID: id(3))]
+            XCTAssertEqual(scope.resolve("", selections: [:], keeping: saved).items, saved)
+        }
+    }
+
     func testOnlyRootResourceLoadsAndDamageIsNotAbsence() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).bundle")
         let nested = root.appending(path: "en.lproj")

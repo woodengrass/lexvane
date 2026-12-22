@@ -165,6 +165,31 @@ enum VocabularyBuilder {
         }
     }
 
+    private struct SpellingPreferences: Decodable {
+        struct Choice: Decodable {
+            let word: String
+            let part: String?
+            let meaning: String?
+
+            func matches(_ candidate: VocabularyPack.Word) -> Bool {
+                candidate.word == word && (part.map(candidate.parts.contains) ?? true)
+                    && (meaning.map { $0 == candidate.meaning } ?? true)
+            }
+        }
+
+        let additionalForms: [String: [String: PartOfSpeech]]
+        let restrictedForms: [String: [String: [String]]]
+        let defaults: [String: Choice]
+
+        static func read(root: URL) throws -> Self {
+            let file = root.appendingPathComponent("vocabulary/spelling-preferences.json")
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                return .init(additionalForms: [:], restrictedForms: [:], defaults: [:])
+            }
+            return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+        }
+    }
+
     private static func assemble(root: URL, rights: VocabularySources, createAudit: Bool) throws -> Data {
         let ledger = try IdentityLedger.audit(at: root.appendingPathComponent("ids/ledger.jsonl"))
         let releaseData = try Data(contentsOf: root.appendingPathComponent("vocabulary/release.json"))
@@ -173,6 +198,9 @@ enum VocabularyBuilder {
         let publishing = rights.purpose == .distribution && !rights.simulation
         let version = publishing ? release.publicVersion(release.version) : release.version
         guard version.hasPrefix("local-") != publishing else { throw ContractFailure("wrong_vocabulary_scope") }
+        let spelling = try SpellingPreferences.read(root: root)
+        var unusedForms = spelling.additionalForms
+        var unusedRestrictedForms = spelling.restrictedForms
         for change in release.corrections {
             guard try change.referencedSenseIDs().allSatisfy({ ledger.records[$0]?.kind == .sense }) else {
                 throw ContractFailure("unknown_historical_sense:\(change.fromVersion)")
@@ -265,6 +293,19 @@ enum VocabularyBuilder {
                 var forms = noun == nil ? baseForms : []
                 if noun == nil, let form = s.nounForm { forms.append(form) }
                 forms += s.nounAliases ?? []
+                if noun == nil, let additions = spelling.additionalForms[e.lemma] {
+                    for (form, part) in additions.sorted(by: { $0.key < $1.key }) where s.parts.contains(part) {
+                        if !forms.contains(form) { forms.append(form) }
+                        unusedForms[e.lemma]?.removeValue(forKey: form)
+                    }
+                }
+                if noun == nil, let additions = spelling.restrictedForms[e.lemma] {
+                    for (form, meanings) in additions.sorted(by: { $0.key < $1.key })
+                        where meanings.contains(s.coreMeaningZhHant) {
+                        if !forms.contains(form) { forms.append(form) }
+                        unusedRestrictedForms[e.lemma]?[form]?.removeAll { $0 == s.coreMeaningZhHant }
+                    }
+                }
                 let exclusions = value.excludedSenseIDs + (shared[id] ?? []).subtracting(value.excludedSenseIDs)
                 let usage = try value.usage.labeled { raw in
                     guard let part = PartOfSpeech(rawValue: raw) else { throw ContractFailure("unknown_usage_pos:\(id)") }
@@ -280,6 +321,12 @@ enum VocabularyBuilder {
             guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
         }
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
+        guard unusedForms.values.allSatisfy(\.isEmpty) else {
+            throw ContractFailure("unmatched_editorial_forms:\(unusedForms.filter { !$0.value.isEmpty }.keys.sorted())")
+        }
+        guard unusedRestrictedForms.values.allSatisfy({ $0.values.allSatisfy(\.isEmpty) }) else {
+            throw ContractFailure("unmatched_restricted_editorial_forms:\(unusedRestrictedForms)")
+        }
         try reviews.validateAudit(words: words)
         // Stable sorting by article alone preserves the editorial order,
         // including the first core sense and interleaved tiers.
@@ -291,6 +338,16 @@ enum VocabularyBuilder {
                 index[SearchIndex.normalizeKey(form), default: []].append(word.id)
             }
         }
+        let byID = Dictionary(uniqueKeysWithValues: words.map { ($0.id, $0) })
+        var defaults: [String: String] = [:]
+        for (form, choice) in spelling.defaults {
+            guard let match = index[form]?.compactMap({ byID[$0] }).first(where: {
+                $0.priority == .foundational && choice.matches($0)
+            }) else {
+                throw ContractFailure("unmatched_spelling_default:\(form)")
+            }
+            defaults[form] = match.id
+        }
         if !rows.isEmpty {
             try auditCoverage(rows, words: words, index: index, phraseOnly: PhraseOnlyPOS.labels(root: root))
         }
@@ -300,7 +357,7 @@ enum VocabularyBuilder {
                 explanation: change.explanation)
         }
         return try VocabularyPack.encode(version: version, sources: rights.sources, wordlist: rights.wordlist,
-            words: words, index: index, corrections: corrections)
+            words: words, index: index, corrections: corrections, preferredSenses: defaults)
     }
 
     private static func auditCoverage(_ rows: [CoverageRow], words: [VocabularyPack.Word],

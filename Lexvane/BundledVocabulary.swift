@@ -8,14 +8,15 @@ struct BundledVocabulary {
     init(data: Data) throws {
         let index = try VocabularyIndex(VocabularyPack.decode(data))
         try self.init(sources: index.sources, wordlist: index.wordlist, senses: index.rows.map(Self.sense),
-                      version: index.version, corrections: index.corrections)
+                      version: index.version, corrections: index.corrections, preferredSenses: index.preferredSenses)
     }
 
     private init(sources: [VocabularyPack.Source], wordlist: VocabularyPack.Wordlist?, senses: [DictionarySense],
-                 version: String, corrections: [VocabularyPack.Correction]) throws {
+                 version: String, corrections: [VocabularyPack.Correction], preferredSenses: [String: String]?) throws {
         self.sources = sources
         self.wordlist = wordlist
-        catalog = try Catalog(senses: senses, version: version, corrections: Self.corrections(corrections))
+        catalog = try Catalog(senses: senses, version: version, corrections: Self.corrections(corrections),
+                              preferredSenses: preferredSenses ?? [:])
     }
 
     private static func sense(_ word: VocabularyIndex.Row) -> DictionarySense {
@@ -74,6 +75,7 @@ struct BundledVocabulary {
     static func indexed(data: Data? = nil, index: Data, digest: String) throws -> BundledVocabulary {
         let (header, senses) = try VocabularyIndex.decode(index: index, digest: digest, source: data, mapRow: Self.sense)
         return try BundledVocabulary(sources: header.sources, wordlist: header.wordlist, senses: senses,
-                                     version: header.version, corrections: header.corrections)
+                                     version: header.version, corrections: header.corrections,
+                                     preferredSenses: header.preferredSenses)
     }
 }

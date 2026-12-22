@@ -97,6 +97,7 @@ struct VocabularyIndex {
     let wordlist: VocabularyPack.Wordlist?
     let version: String
     let corrections: [VocabularyPack.Correction]
+    let preferredSenses: [String: String]?
     let rows: [Row]
 
     init(_ pack: VocabularyPack) {
@@ -104,6 +105,7 @@ struct VocabularyIndex {
         wordlist = pack.wordlist
         version = pack.version
         corrections = pack.corrections
+        preferredSenses = pack.preferredSenses
         rows = pack.words.map(Row.init)
     }
 
@@ -195,6 +197,7 @@ struct VocabularyIndex {
         let wordlist: VocabularyPack.Wordlist?
         let version: String
         let corrections: [VocabularyPack.Correction]
+        let preferredSenses: [String: String]?
     }
 
     func encoded(source: Data) throws -> Data {
@@ -203,7 +206,8 @@ struct VocabularyIndex {
         fields.data.append(contentsOf: SHA256.hash(data: source))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version, corrections: corrections))
+        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version,
+                                               corrections: corrections, preferredSenses: preferredSenses))
         fields.number(header.count)
         fields.data.append(header)
         for row in rows { row.write(to: &fields) }
@@ -428,6 +432,7 @@ public struct VocabularyPack: Sendable {
         let words: [Word]
         let index: [String: [String]]
         let corrections: [Correction]
+        let preferredSenses: [String: String]?
     }
 
     private struct File: Decodable {
@@ -442,6 +447,7 @@ public struct VocabularyPack: Sendable {
     public var words: [Word] { payload.words }
     public var index: [String: [String]] { payload.index }
     public var corrections: [Correction] { payload.corrections }
+    public var preferredSenses: [String: String]? { payload.preferredSenses }
 
     public static func decode(_ data: Data) throws -> Self {
         let file = try JSONDecoder().decode(File.self, from: data)
@@ -453,13 +459,16 @@ public struct VocabularyPack: Sendable {
 
     #if SWIFT_PACKAGE
     package static func encode(version: String, sources: [Source], wordlist: Wordlist?,
-                               words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
+                               words: [Word], index: [String: [String]], corrections: [Correction],
+                               preferredSenses: [String: String] = [:]) throws -> Data {
         func payload(version: String) -> Payload {
             Payload(schema: "lexvane.vocabulary.v4", version: version, sources: sources, wordlist: wordlist,
-                    denominator: nil, coverage: nil, words: words, index: index, corrections: corrections)
+                    denominator: nil, coverage: nil, words: words, index: index, corrections: corrections,
+                    preferredSenses: preferredSenses.isEmpty ? nil : preferredSenses)
         }
         // Corrections name the reviewed edition; the suffix identifies the exact
         // pack, including editorial ordering and changes to the runtime data.
+        guard !corrections.contains(where: { $0.fromVersion == version }) else { throw Invalid.correction }
         let fingerprint = Self.digest(try Self.payloadBytes(payload(version: version)))
         let pack = Self(payload: payload(version: "\(version):\(fingerprint.prefix(16))"))
         try pack.validate()
@@ -587,6 +596,9 @@ public struct VocabularyPack: Sendable {
         guard retired.isDisjoint(with: byID.keys) else { throw Invalid.correction }
         guard usedSources == sourceIDs else { throw Invalid.sources }
         guard expected == index else { throw Invalid.index }
+        guard (preferredSenses ?? [:]).allSatisfy({ spelling, id in
+            index[spelling]?.contains(id) == true && byID[id]?.priority == .foundational
+        }) else { throw Invalid.index }
         for word in words {
             guard Set(word.excludedSenseIDs).count == word.excludedSenseIDs.count,
                   word.excludedSenseIDs.allSatisfy({ $0 != word.id && byID[$0]?.excludedSenseIDs.contains(word.id) == true })

@@ -238,6 +238,7 @@ struct Catalog {
     let dictionary: [String: DictionaryEntry]
     let replacements: [String: String]
     private let otherSenseIDs: Set<String>
+    private let preferredSenses: [String: String]
 
     func currentID(_ id: String) -> String { replacements[id] ?? id }
 
@@ -259,7 +260,8 @@ struct Catalog {
         self.init(senses: words.map { DictionarySense($0) }, version: version, corrections: corrections)
     }
 
-    init(senses: [DictionarySense], version: String, corrections: [CatalogCorrection] = []) {
+    init(senses: [DictionarySense], version: String, corrections: [CatalogCorrection] = [],
+         preferredSenses: [String: String] = [:]) {
         var bySense = [String: DictionaryEntry](minimumCapacity: senses.count)
         for (id, group) in Dictionary(grouping: senses, by: \.entryID) {
             let entry = DictionaryEntry(id: id, senses: group)
@@ -273,6 +275,7 @@ struct Catalog {
         words = senses.map(\.study)
         self.version = version
         self.corrections = corrections
+        self.preferredSenses = preferredSenses
         var exact = [String: [StudyWord]](minimumCapacity: words.count / 2)
         var forms = [String: AliasMatches](minimumCapacity: words.count / 2)
         var prefixIndex = [Prefix: [Int]]()
@@ -466,7 +469,11 @@ struct Catalog {
         var seen = Set<String>()
         let matches = ((candidates[key] ?? []) + (overlappingAliases[key] ?? []) + saved)
             .filter { seen.insert($0.id).inserted }
-        let core = matches.filter { !otherSenseIDs.contains($0.id) }
+        var core = matches.filter { !otherSenseIDs.contains($0.id) }
+        if let preferred = preferredSenses[key], let offset = core.firstIndex(where: { $0.id == preferred }) {
+            let first = core.remove(at: offset)
+            core.insert(first, at: 0)
+        }
         let other = matches.filter { otherSenseIDs.contains($0.id) }
         let fallback = core.first.map { Set([$0.id]) } ?? []
         return ImportRow(term: term, core: core, other: other,
