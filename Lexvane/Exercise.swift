@@ -102,6 +102,7 @@ struct Exercise: Codable, Equatable {
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
         let catalogRow = position.flatMap { words[$0] == entry ? $0 : nil }
+        if scope != nil && catalogRow == nil { return nil }
         if let i = catalogRow {
             target = index.options[i]
             related = index.neighbors[target.related]
@@ -131,10 +132,9 @@ struct Exercise: Codable, Equatable {
                         scope.candidates.available($0, at: scope.date, exposures: scope.exposures)
                     }
                     if !complete || selected.contains(where: { scope.exposed($0, english: english) != seen }) {
-                        if let group = scope.match(row, pool: pool, exam: exam, english: english, seen: seen,
-                                                   count: selected.count, random: &random) {
-                            for slot in selected.indices { selected[slot] = group[slot] }
-                        } else if !complete { return nil }
+                        guard let group = scope.match(row, pool: pool, exam: exam, english: english, seen: seen,
+                                                      count: selected.count, random: &random) else { return nil }
+                        for slot in selected.indices { selected[slot] = group[slot] }
                     }
                 } else if count != selected.count { return nil }
                 return result(index, target, UnsafeBufferPointer(selected), &random)
@@ -151,8 +151,8 @@ struct Exercise: Codable, Equatable {
             var count = 0
             var matchLength = true
             func eligible(_ i: Int) -> Bool {
-                if english, let row = catalogRow {
-                    guard index.compatible(i, row) else { return false }
+                if let row = catalogRow {
+                    guard index.compatible(i, row, english: english) else { return false }
                 } else {
                     let option = index.options[i]
                     guard option.valid, option.id != position,
@@ -167,13 +167,7 @@ struct Exercise: Codable, Equatable {
                 }
                 for slot in 0..<count {
                     let other = selected[slot]
-                    if english {
-                        if !index.compatible(i, other, close: matchLength) { return false }
-                    } else {
-                        let previous = index.options[other], option = index.options[i]
-                        if previous.id == option.id || index.neighbors[option.related].contains(other) ||
-                            previous.excluded?.contains(words[i].id) == true { return false }
-                    }
+                    if !index.compatible(i, other, close: english && matchLength, english: english, distractors: true) { return false }
                 }
                 return true
             }
@@ -250,13 +244,13 @@ struct Exercise: Codable, Equatable {
         fileprivate let familiar: OptionIndex
         fileprivate var exams = [String: [(deadline: Date, index: OptionIndex)]]()
         private let enrolled: Set<String>
-        private let expires: Date
+        let expires: Date
 
         init(catalog: Catalog, enrolled: Set<String>, exams: [StudyExam], memory: borrowing MemoryModel, at date: Date) {
             self.enrolled = enrolled
             let full = catalog.optionCache.index(for: catalog.words)
             var ids = enrolled
-            var expiry = Date.distantFuture
+            var expiry = exams.lazy.map(\.deadline).filter { $0 > date }.min() ?? Date.distantFuture
             for (id, exposure) in memory.exposures where !enrolled.contains(id) {
                 let until = exposure.addingTimeInterval(90 * 86400)
                 if until > date {
@@ -265,11 +259,10 @@ struct Exercise: Codable, Equatable {
                 }
             }
             expires = expiry
-            familiar = ids.count == full.positions.count && ids.allSatisfy { full.positions[$0] != nil }
-                ? full : OptionIndex(full, ids: ids)
+            familiar = catalog.optionCache.subset(full, ids: ids)
             for exam in exams.sorted(by: { ($0.deadline, $0.id.uuidString) < ($1.deadline, $1.id.uuidString) }) {
                 let members = Set(exam.items.compactMap(\.wordID)).intersection(enrolled)
-                let index = members == ids ? familiar : OptionIndex(full, ids: members)
+                let index = members == ids ? familiar : catalog.optionCache.subset(full, ids: members)
                 for id in members { self.exams[id, default: []].append((exam.deadline, index)) }
             }
         }
@@ -318,9 +311,12 @@ struct Exercise: Codable, Equatable {
             var matchingInside = 0
             let bands = english ? all.allEnglish : all.allChinese
             for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
-                let start = Int.random(in: band.rows.indices, using: &random)
-                for offset in band.rows.indices {
-                    let i = band.rows[(start + offset) % band.rows.count]
+                for head in band.rows.shuffled(using: &random) {
+                    // The familiar head can differ from the sense selected for the exam.
+                    let i: Int
+                    if english, let inside, let family = options[head].spellingSenses {
+                        i = family.first(where: inside.contains) ?? head
+                    } else { i = head }
                     guard i != row, candidates.available(i, at: date, exposures: exposures) else { continue }
                     if exposed(i, english: english) == seen {
                         matching.append(i)
@@ -350,14 +346,15 @@ struct Exercise: Codable, Equatable {
                             abs(n - (english ? options[$0].englishLength : options[$0].chineseLength)) > OptionIndex.lengthTolerance
                         }) { continue }
                     }
-                    guard index.compatible(i, row), result.allSatisfy({ index.compatible(i, $0) }) else { continue }
+                    guard index.compatible(i, row, english: english),
+                          result.allSatisfy({ index.compatible(i, $0, english: english, distractors: true) }) else { continue }
                     result.append(i)
                     if search(max(0, needed - 1), outside - cost, same, close, needed == 1 ? 0 : j + 1) { return true }
                     result.removeLast()
                 }
                 return false
             }
-            for needed in stride(from: min(matching.count, count), through: 0, by: -1) {
+            for needed in stride(from: min(matching.count, count), through: 1, by: -1) {
                 for outside in 0...(exam == nil ? 0 : 1) where needed <= matchingInside + outside {
                     for close in [true, false] {
                         if search(needed, outside, true, close) { return result }
@@ -373,6 +370,20 @@ struct Exercise: Codable, Equatable {
     // even if a later import reuses its version string.
     final class OptionCache: Sendable {
         private let stored = Mutex<OptionIndex?>(nil)
+        private let subsets = Mutex([(base: OptionIndex, ids: Set<String>, index: OptionIndex)]())
+
+        // Keep the last enrollment and exam bands across replans. Exposure is
+        // read separately, never part of this cache or its rotation plans.
+        fileprivate func subset(_ base: OptionIndex, ids: Set<String>) -> OptionIndex {
+            if ids.count == base.positions.count && ids.allSatisfy({ base.positions[$0] != nil }) { return base }
+            return subsets.withLock { recent in
+                if let hit = recent.first(where: { $0.base === base && $0.ids == ids }) { return hit.index }
+                let index = OptionIndex(base, ids: ids)
+                if recent.count == 2 { recent.removeFirst() }
+                recent.append((base, ids, index))
+                return index
+            }
+        }
 
         fileprivate func index(for words: [StudyWord]) -> OptionIndex {
             stored.withLock { cached in
@@ -481,12 +492,13 @@ struct Exercise: Codable, Equatable {
             return options[i].spellingSenses?.contains(where: overlaps) ?? overlaps(i)
         }
 
-        func compatible(_ i: Int, _ j: Int, close: Bool = false) -> Bool {
+        func compatible(_ i: Int, _ j: Int, close: Bool = false, english: Bool = true, distractors: Bool = false) -> Bool {
             let a = options[i], b = options[j]
             guard a.valid, b.valid, a.id != b.id,
                   !close || abs(a.englishLength - b.englishLength) <= Self.lengthTolerance,
                   a.excluded?.contains(words[j].id) != true, b.excluded?.contains(words[i].id) != true,
-                  !spellingsOverlap(i, j) else { return false }
+                  !english || !spellingsOverlap(i, j) else { return false }
+            if !english && distractors { return !neighbors[a.related].contains(j) }
             // A shared neighbor can be another sense of either word.
             let other = neighbors[b.related]
             return !neighbors[a.related].contains(where: other.contains)

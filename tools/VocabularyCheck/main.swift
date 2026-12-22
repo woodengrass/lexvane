@@ -271,10 +271,10 @@ private struct FamiliarScore {
             violations += 1
         }
         for option in question.options {
-            for part in option.meaning.split(whereSeparator: { ";；、，,／/\n".contains($0) }) {
-                let text = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !text.isEmpty && !meanings.insert(text).inserted { violations += 1 }
-            }
+            let parts = option.meaning.split(whereSeparator: { ";；、，,／/\n".contains($0) })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+            if !meanings.isDisjoint(with: parts) { violations += 1 }
+            meanings.formUnion(parts)
         }
     }
 }
@@ -324,8 +324,9 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                     failed = failed || exceeds
                     let line = "QA42 \(concentrated ? "集中" : "隨機") \(direction.rawValue) \(size) 字，已練 \(practiced)："
                         + "選擇 \(score.choices)/\(score.attempts)，眼熟 \(pct(score.familiar.expectedCorrect))，唯一 \(score.only)，"
-                        + "同考 \(pct(score.exam.expectedCorrect))，選練過 \(pct(score.seen.expectedCorrect))，選沒練過 \(pct(score.unseen.expectedCorrect))，"
-                        + String(format: "各自正解 %.2f/%.2f，", 100 * score.onSeen / Double(max(1, score.practiced)),
+                        + (practiced == 0 ? "同考 \(pct(score.exam.expectedCorrect))，" : "同考 —，")
+                        + "選練過 \(pct(score.seen.expectedCorrect))，選沒練過 \(pct(score.unseen.expectedCorrect))，"
+                        + String(format: "限各自為正解 %.2f%%/%.2f%%，", 100 * score.onSeen / Double(max(1, score.practiced)),
                                  100 * score.onFresh / Double(max(1, score.unpracticed)))
                         + "唯一練過 \(score.isolated)/\(score.practiced)，唯一沒練過 \(score.reversed)/\(score.unpracticed)，違規 \(score.violations)\(exceeds ? "，超標" : "")\n"
                     try FileHandle.standardError.write(contentsOf: Data(line.utf8))

@@ -289,6 +289,7 @@ final class ExamTests: XCTestCase {
         try session.setTodayMinutes(2)
         let card = try completeNext(session, familiar: false)
         XCTAssertEqual(session.queue.last, card.entry)
+        try session.record(.exposed(words.filter { $0 != card.entry }.map(\.id), now))
         try session.startActivity()
         for _ in 0..<3 {
             try session.prepareNext()

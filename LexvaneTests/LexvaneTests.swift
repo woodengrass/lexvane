@@ -443,6 +443,7 @@ final class StudyTests: XCTestCase {
             if word == words[1] { try session.pause(shown.id) }
             try session.next(shown.id)
         }
+        try session.record(.exposed([words[3].id], now))
         try session.present(words[3])
         let current = try XCTUnwrap(session.presentation)
         try session.prepareToday()

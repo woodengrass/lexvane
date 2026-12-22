@@ -459,6 +459,10 @@ struct Catalog {
 }
 
 struct Presentation: Codable, Identifiable {
+    static let fallbackReason = "，缺少可用選項或題目已暫停，改用單字卡"
+    // The reveal itself can change which alternatives would be available now.
+    var choiceUnavailable: Bool { exercise.mode == .card && reason?.hasSuffix(Self.fallbackReason) == true }
+
     let id: UUID
     let exercise: Exercise
     let version: String
@@ -680,9 +684,11 @@ enum StudyEvent: Codable {
     let now: () -> Date
     @ObservationIgnored private var optionCandidates: Exercise.Candidates?
     func practicePlanner(at date: Date) -> LearningPlanner {
-        if optionCandidates == nil {
-            optionCandidates = Exercise.Candidates(catalog: catalog, enrolled: enrolled, exams: exams, memory: memory, at: date)
+        if let cached = optionCandidates, date < cached.expires {
+            return LearningPlanner(candidates: cached)
         }
+        optionCandidates = Exercise.Candidates(catalog: catalog, enrolled: enrolled, exams: exams, memory: memory, at: date)
+        newWordCosts = nil
         return LearningPlanner(candidates: optionCandidates)
     }
     private(set) var generation = 0
@@ -1738,7 +1744,9 @@ enum StudyEvent: Codable {
             let pending = shown.id == presentation?.id && feedback == nil && shown.exercise.mode != .card
             guard closed || pending || shown.reason?.contains("查詢") == true else { return nil }
             if closed { shown.delayObservationClosed = true }
-            if shown.reason?.contains("查詢") == true { shown.reason = "一般複習" }
+            if shown.reason?.contains("查詢") == true {
+                shown.reason = "一般複習" + (shown.choiceUnavailable ? Presentation.fallbackReason : "")
+            }
             if pending { shown.reviewGap = reviewGap(for: shown) }
             return .shown(shown)
         case .planned(let day, let order, let target, let reasons, let load, let comparison, let keep, let runs):
@@ -1788,6 +1796,7 @@ enum StudyEvent: Codable {
             for id in otherSenses { rememberExposure(id, at: date) }
             rememberExposure(entry.id, at: date)
             moveToRecent(entry.id)
+            newWordCosts = nil
             generation += 1
             return
         }
@@ -1964,8 +1973,13 @@ enum StudyEvent: Codable {
             reason = "詞庫更正後重新確認"
         } else if retries[entry.id] != nil || priority[entry.id] != nil {
             reason = "不熟，優先補練同方向"
-        } else if exercise.mode == .card, Exercise.initialMix(step: step).mode != .card {
-            reason += "，缺少可用選項或題目已暫停，改用單字卡"
+        }
+        if exercise.mode == .card {
+            let options = practicePlanner(at: date).candidates?.snapshot(memory: memory, at: date)
+            let choice = Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
+                                       paused: paused, mode: .choice, direction: exercise.direction,
+                                       cache: catalog.optionCache, scope: options)
+            if choice.mode == .card { reason += Presentation.fallbackReason }
         }
         // Shown events never expire. An explicit reference distinguishes reuse from legacy missing evidence.
         let snapshot = memory.snapshot(at: date)

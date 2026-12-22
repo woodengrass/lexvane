@@ -68,6 +68,7 @@ final class SessionTests: XCTestCase {
         }
         let card = try show(study)
         try study.reveal(true, for: card.id)
+        XCTAssertEqual(study.presentation?.choiceUnavailable, card.choiceUnavailable)
         try study.rate(true, for: card.id)
         check(group[0], expected: .card)
         try study.open(group[1])
@@ -504,7 +505,7 @@ final class SessionTests: XCTestCase {
             try study.add(words)
             try study.saveExam(exam)
         }
-        try revised.setDailyMinutes(2)
+        try revised.setDailyMinutes(1)
         now.addTimeInterval(2 * 86400)
         try revised.prepareToday()
         try direct.prepareToday()
@@ -1111,7 +1112,7 @@ final class SessionTests: XCTestCase {
     func testLongerDelayDrawCannotStartOverBudgetOrRedrawOnRepeatedPreparation() throws {
         let study = try session(delay: 3)
         try study.add(Array(words.prefix(2)))
-        try study.record(.exposed([words[2].id, words[4].id], now))
+        try study.record(.exposed([words[0].id, words[1].id, words[2].id, words[4].id], now))
         try study.startActivity()
         for step in 0..<65 {
             try study.prepareNext()
