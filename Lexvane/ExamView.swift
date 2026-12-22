@@ -305,9 +305,11 @@ private struct ExamEditor: View {
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
         let missing = draft.items.count - known.count
+        let unlisted = Set(draft.items.lazy.filter { $0.wordID == nil }.map { Catalog.key($0.term) })
         return Section {
             ForEach(draft.rows) { row in
-                ImportSenseRow(row: row, unavailable: draft.unavailable.contains(row.id)) {
+                ImportSenseRow(row: row, unavailable: draft.unavailable.contains(row.id),
+                               missingReportVersion: unlisted.contains(row.id) ? session.catalog.version : nil) {
                     selections[row.id] = $0
                 }
                 .swipeActions {
@@ -396,13 +398,23 @@ private struct ExamDetail: View {
     }
 
     private func breakdown(_ exam: StudyExam, _ progress: ExamProgress, active: Bool) -> some View {
-        List {
+        let newlyListed = exam.items.filter { item in
+            item.connectedByUpdate == true && item.wordID.map(session.enrolled.contains) == true
+        }
+        return List {
             Section("範圍") {
                 itemLink(.all, exam: exam, progress: progress)
                 LabeledContent("可學", value: "\(progress.available) / \(progress.total)")
                 itemLink(.missing, exam: exam, progress: progress)
                 itemLink(.unseen, exam: exam, progress: progress)
                 if !active { itemLink(.atRisk, exam: exam, progress: progress) }
+            }
+            if !newlyListed.isEmpty {
+                Section("詞庫新收錄") {
+                    ForEach(newlyListed, id: \.self) { item in
+                        Label(item.term, systemImage: "checkmark.circle")
+                    }
+                }
             }
             direction("看英文選中文", progress.english, list: .english, exam: exam, progress: progress)
             direction("看中文選英文", progress.chinese, list: .chinese, exam: exam, progress: progress)
@@ -430,6 +442,8 @@ private struct ExamDetail: View {
         List(list.items(in: exam, progress: progress), id: \.self) { item in
             if let id = item.wordID, let word = session.catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
                 WordLabel(entry: word)
+            } else if list == .missing, item.wordID == nil {
+                UnlistedExamTerm(term: item.term, reportVersion: session.catalog.version)
             } else {
                 LabeledContent(item.term, value: "未收錄")
             }
