@@ -20,6 +20,7 @@ enum VocabularyBatch {
         let coverageHash: String
         let entries: [String: Lexeme]
         let phrases: [String: [String: String]]?
+        let adverbs: [String: Lexeme]?
     }
     struct Packet: Codable {
         let evidenceVersion: Int?
@@ -28,6 +29,7 @@ enum VocabularyBatch {
         let writerHash: String
         let reviewerHash: String
         let entries: [Lexeme]
+        let additionalAdverbs: Bool?
     }
     struct Draft: Codable {
         let inputHash: String
@@ -98,6 +100,7 @@ enum VocabularyBatch {
         let refresh = preparing && options.elementsEqual(["--refresh"])
         let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
         let revising = options.starts(with: ["--revise", "--words"]) || saved?.entries.first?.currentArticle != nil
+        let additionalAdverbs = options.first == "--adverbs" || saved?.additionalAdverbs == true
         let (_, rows) = try CoverageMap.read(at: coverage)
         // Stable sort preserves source order within each level. Several CEEC
         // rows can supply different parts of speech for one dictionary article.
@@ -108,7 +111,8 @@ enum VocabularyBatch {
             return revising ? published : (published == nil ? group.first : nil)
         }
         let available = items.filter { lookup[$0.headword]?.originalId == $0.originalId }.map(\.headword)
-        let words = try saved?.entries.map(\.lemma) ?? select(Array(options.dropFirst(revising ? 1 : 0)), from: available)
+        let words = try saved?.entries.map(\.lemma) ?? (additionalAdverbs
+            ? Array(options.dropFirst()) : select(Array(options.dropFirst(revising ? 1 : 0)), from: available))
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
         }
@@ -121,12 +125,29 @@ enum VocabularyBatch {
             policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-phrases.md"), encoding: .utf8)
         }
         let directory = root.appendingPathComponent("vocabulary")
+        let dictionary = directory.appendingPathComponent("dictionary.jsonl")
+        let existingHeadwords: Set<String>
+        if additionalAdverbs, FileManager.default.fileExists(atPath: dictionary.path) {
+            existingHeadwords = try Set(CKJSONL.readLines(at: dictionary).map {
+                try JSONDecoder().decode(DictionaryEntry.self, from: Data($0.utf8)).article.lemma
+            })
+        } else {
+            existingHeadwords = []
+        }
         let published = try revising ? Published.read(directory: directory, words: words,
                                                        lookup: lookup, mappings: mappings) : [:]
         if revising {
             policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-revision.md"), encoding: .utf8)
         }
         let entries = try words.map { word -> Lexeme in
+            if additionalAdverbs {
+                guard groups[word] == nil, !existingHeadwords.contains(word),
+                      let entry = index.adverbs?[word], entry.lemma == word, entry.pos == "adv.",
+                      !entry.evidence.isEmpty else {
+                    throw ContractFailure("unavailable_or_already_imported:\(word)")
+                }
+                return entry
+            }
             guard lookup[word] != nil, let group = groups[word] else {
                 throw ContractFailure("unavailable_or_already_imported:\(word)")
             }
@@ -154,7 +175,7 @@ enum VocabularyBatch {
         let packet = try Packet(evidenceVersion: withPhrases ? 2 : nil, versions: index.versions, policy: policy,
             writerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/writer.md")),
             reviewerHash: CKHash.sha256Hex(ofFileAt: root.appendingPathComponent("prompts/vocabulary/reviewer.md")),
-            entries: entries)
+            entries: entries, additionalAdverbs: additionalAdverbs ? true : nil)
         let bytes = try JobLedger.bytes(packet)
         if preparing {
             if refresh, let saved {
@@ -202,9 +223,8 @@ enum VocabularyBatch {
         var batch = Importer(output: output, rights: rights, packet: packet, draft: draft, review: review,
                              receipt: receipt, receiptHash: CKHash.sha256Hex(of: receiptBytes))
         for (i, word) in words.enumerated() {
-            guard let group = groups[word] else { throw ContractFailure("missing_item:\(word)") }
             let id = try batch.append(i, replacing: published[word])
-            for item in group { mappings[item.originalId] = id }
+            for item in groups[word] ?? [] { mappings[item.originalId] = id }
         }
         try batch.replaceArticles()
         var corrections = previousRelease?.corrections ?? []
@@ -226,7 +246,8 @@ enum VocabularyBatch {
         } else {
             try files.moveItem(at: output, to: directory)
         }
-        print("imported=\(words.count) total=\(mappings.count) version=\(release.version)")
+        let coverageLabel = additionalAdverbs ? "ceec_mappings" : "total"
+        print("imported=\(words.count) \(coverageLabel)=\(mappings.count) version=\(release.version)")
     }
 
     private static func select(_ args: [String], from available: [String]) throws -> [String] {

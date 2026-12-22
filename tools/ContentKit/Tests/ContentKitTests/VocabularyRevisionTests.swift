@@ -40,9 +40,12 @@ final class VocabularyRevisionTests: XCTestCase {
                                                  "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
         let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
                                      "evidence": ["S28:2.2": "lumo · noun: a light"]]
+        let adverb: [String: Any] = ["lemma": "softly", "pos": "adv.", "forms": [], "variants": [], "reserved": [],
+                                     "evidence": ["S28:3.1": "softly · adv: in a quiet voice"]]
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
-                                    "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
-                                    "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
+                                     "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
+                                     "adverbs": ["softly": adverb],
+                                     "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
         try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
         for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
                      "prompts/vocabulary/writer.md", "prompts/vocabulary/reviewer.md"] {
@@ -59,17 +62,18 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
                         lemma: String = "glim", aliases: [String] = [],
-                        ids: [String: String] = [:], reviewed: [String: String]? = nil) throws {
+                        ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun") throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
-                    "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1"]
+                    "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "輕聲地": "S28:3.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
-            var sense: [String: Any] = ["meaning": meaning, "pos": "noun", "priority": "foundational", "reason": "日常辨義",
+            let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
+            var sense: [String: Any] = ["meaning": meaning, "pos": pos, "priority": "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
-                        "english": edited ? "I saw a faint glim." : "There was a \(lemma).",
-                        "translation": "看見了\(meaning)。"]]]]
+                        "english": pos == "adverb" ? "She spoke softly." : example,
+                        "translation": pos == "adverb" ? "她輕聲說話。" : "看見了\(meaning)。"]]]]
             sense["sense_id"] = ids[meaning]
             return sense
         }
@@ -92,6 +96,40 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func pack() throws -> VocabularyPack {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testExplicitAdverbImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"])
+        let map = root.appendingPathComponent(CoverageMap.localPath)
+        let mapBefore = try Data(contentsOf: map)
+        let release = root.appendingPathComponent("vocabulary/release.json")
+        let before = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
+        let command = ["prepare", "--root", root.path, "--batch", "additional"]
+        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--words", "softly"]))
+        try VocabularyBatch.run(command + ["--adverbs", "softly"])
+        try VocabularyBatch.run(command + ["--refresh"])
+        XCTAssertThrowsError(try submit("additional", ["輕聲地"], lemma: "softly")) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "missing_adverb:softly")
+        }
+        try submit("additional", ["輕聲地"], lemma: "softly", pos: "adverb")
+        let after = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
+        XCTAssertEqual(after.privateMappings, before.privateMappings)
+        XCTAssertEqual(after.denominator, before.denominator)
+        XCTAssertEqual(try Data(contentsOf: map), mapBefore)
+        let result = try pack()
+        let added = try XCTUnwrap(result.words.first { $0.word == "softly" })
+        XCTAssertEqual(result.index["softly"], [added.id])
+        XCTAssertEqual(added.partOfSpeech, "副詞")
+        let records = root.appendingPathComponent("vocabulary/records.jsonl")
+        let sense = try XCTUnwrap(CKJSONL.readLines(at: records).map { try ContractJSON.decode(Data($0.utf8)) }
+            .first { $0.recordId == added.id })
+        guard case .sense(let record) = sense else { return XCTFail("Expected a sense") }
+        XCTAssertEqual(record.payload.sourceRefs.map(\.sourceId), ["S28"])
+        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--adverbs", "softly"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "unavailable_or_already_imported:softly")
+        }
     }
 
     func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {

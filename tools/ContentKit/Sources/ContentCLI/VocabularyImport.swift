@@ -61,6 +61,13 @@ extension VocabularyBatch {
             let source = packet.entries[i], decisions = review.entries[i].senses
             var article = draft.entries[i]
             let word = article.lemma
+            let fromWordlist = packet.additionalAdverbs != true
+            if !fromWordlist {
+                guard article.senses.allSatisfy({ $0.pos == .adverb }),
+                      article.senses.contains(where: { $0.priority == .foundational }) else {
+                    throw ContractFailure("missing_adverb:\(word)")
+                }
+            }
             guard !article.senses.isEmpty, decisions.count == article.senses.count,
                   Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
                 throw ContractFailure("missing_or_duplicate_senses:\(word)")
@@ -121,8 +128,8 @@ extension VocabularyBatch {
                         pages.insert("https://en.wiktionary.org/wiki/\(page)#English")
                     } else { throw ContractFailure("unknown_lexical_reference:\(label)") }
                 }
-                let origins = [["source_id": "S01", "operations": ["extract"]] as [String: Any]]
-                    + lexical.sorted().map { ["source_id": $0, "operations": ["extract", "adapt"]] }
+                var origins = lexical.sorted().map { ["source_id": $0, "operations": ["extract", "adapt"]] as [String: Any] }
+                if fromWordlist { origins.insert(["source_id": "S01", "operations": ["extract"]], at: 0) }
                 let old = matches[j].flatMap { previous?.senses[$0] }
                 var revision = old?.revision ?? 1
                 if let previous, let index = matches[j],
@@ -137,7 +144,7 @@ extension VocabularyBatch {
                 try register(sense, kind: .sense, previous: old)
                 guard case .sense(let document) = sense else { throw ContractFailure("invalid_sense:\(label)") }
                 if lexical.contains("S16") { lexical.insert("S17") }
-                let versions = packet.versions.filter { $0.key == "S01" || lexical.contains($0.key) }
+                let versions = packet.versions.filter { (fromWordlist && $0.key == "S01") || lexical.contains($0.key) }
                 for (key, version) in versions where key != "S01" { articleSources[key] = version }
                 let ancestry = try rights.check(document.payload.sourceRefs, method: .aiGenerated, versions: versions)
                 let lesson = VocabularyBuilder.Lesson(ref: lessons[j], author: draft.session, method: .aiGenerated,
