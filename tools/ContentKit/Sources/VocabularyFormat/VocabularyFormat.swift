@@ -64,7 +64,8 @@ struct VocabularyIndex {
 
         init(_ word: VocabularyPack.Word) {
             id = word.id
-            entryID = word.entryID
+            // A derived noun has its own dictionary heading within the source article.
+            entryID = word.nounForm == word.word ? "\(word.entryID)/\(word.word)" : word.entryID
             self.word = word.word
             func label(_ part: String) -> String {
                 if part == "名詞", let noun = word.nounForm, word.parts.count > 1 { return "名詞（\(noun)）" }

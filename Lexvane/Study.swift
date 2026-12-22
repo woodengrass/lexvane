@@ -117,20 +117,24 @@ struct DictionarySense: Identifiable {
     struct Pair {
         let english: String
         let translation: String?
+        var part: String?
     }
     let entryID: String
     let study: StudyWord
     var id: String { study.id }
     let examples: [Pair]
     let collocations: [Pair]
+    let replaces: [String]
 
-    init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil) {
+    init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil,
+         primaryPart: String? = nil, replaces: [String] = []) {
         self.study = study
+        self.replaces = replaces
         self.entryID = entryID ?? Catalog.key(study.word)
         if study.example.isEmpty {
             examples = additionalExamples
         } else {
-            var examples = [Pair(english: study.example, translation: study.translation)]
+            var examples = [Pair(english: study.example, translation: study.translation, part: primaryPart)]
             examples.append(contentsOf: additionalExamples)
             self.examples = examples
         }
@@ -225,6 +229,9 @@ struct Catalog {
     private let overlappingAliases: [String: [StudyWord]]
     let candidates: [String: [StudyWord]]
     let dictionary: [String: DictionaryEntry]
+    let replacements: [String: String]
+
+    func currentID(_ id: String) -> String { replacements[id] ?? id }
 
     static func key(_ text: String) -> String {
         if text.utf8.allSatisfy({ (33...126).contains($0) }) { return text.lowercased() }
@@ -242,6 +249,9 @@ struct Catalog {
             for sense in group { bySense[sense.id] = entry }
         }
         dictionary = bySense
+        replacements = Dictionary(uniqueKeysWithValues: senses.flatMap { sense in
+            sense.replaces.map { ($0, sense.id) }
+        })
         words = senses.map(\.study)
         self.version = version
         self.corrections = corrections

@@ -233,7 +233,7 @@ private struct StudyRoot: View {
             if let lastPage {
                 page = lastPage
                 if let routes = try? JSONDecoder().decode(Routes.self, from: savedRoutes) {
-                    dictionaryPath = Array(routes.dictionary.prefix { catalog.dictionary[$0] != nil })
+                    dictionaryPath = Array(routes.dictionary.map(catalog.currentID).prefix { catalog.dictionary[$0] != nil })
                     dictionaryQuery = routes.query
                     let examIDs = Set(session.exams.map(\.id))
                     examPath = Array(routes.exams.prefix { examIDs.contains($0.examID) })

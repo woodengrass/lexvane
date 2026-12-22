@@ -267,14 +267,26 @@ private struct EntryView: View {
 
     private func usage(_ sense: DictionarySense) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let first = sense.examples.first {
-                examples(first, for: sense)
-            }
-            if !sense.collocations.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(sense.collocations, id: \.english) { collocation($0) }
+            if sense.study.partOfSpeech.contains("・") {
+                ForEach(sense.study.partOfSpeech.components(separatedBy: "・"), id: \.self) { part in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(part).font(.caption.weight(.semibold)).foregroundStyle(supportingText)
+                        ForEach(sense.examples.filter { $0.part == part }, id: \.english) { example($0) }
+                        ForEach(sense.collocations.filter { $0.part == part }, id: \.english) { collocation($0) }
+                    }
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
                 }
-                .padding(.leading, 12)
+            } else {
+                if let first = sense.examples.first {
+                    examples(first, for: sense)
+                }
+                if !sense.collocations.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(sense.collocations, id: \.english) { collocation($0) }
+                    }
+                    .padding(.leading, 12)
+                }
             }
         }
     }

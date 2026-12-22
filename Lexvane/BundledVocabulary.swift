@@ -20,7 +20,7 @@ struct BundledVocabulary {
 
     private static func sense(_ word: VocabularyIndex.Row) -> DictionarySense {
         func pair(_ value: VocabularyPack.Usage.Pair) -> DictionarySense.Pair {
-            .init(english: value.english, translation: value.translation)
+            .init(english: value.english, translation: value.translation, part: value.pos)
         }
         let usage: StudyWord.FirstUsage? = switch word.firstUsage {
         case .example: .example
@@ -33,7 +33,8 @@ struct BundledVocabulary {
                               firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
         return DictionarySense(study, entryID: word.entryID,
                                additionalExamples: word.examples.map(pair),
-                               collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair))
+                               collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair),
+                               primaryPart: word.primaryPart, replaces: word.replaces)
     }
 
     private static func corrections(_ input: [VocabularyPack.Correction]) throws -> [CatalogCorrection] {
