@@ -209,7 +209,7 @@ private struct ExamEditor: View {
                 Section {
                     TextEditor(text: $text)
                         .focused($editingScope)
-                        .frame(minHeight: min(scopeEditorHeight, 160))
+                        .frame(minHeight: min(scopeEditorHeight, 160), maxHeight: 240)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityLabel("英文單字或片語，每行一項")
                         .overlay(alignment: .topLeading) {

@@ -516,7 +516,7 @@ struct BatchView: View {
                 Section("英文單字或片語 · 每行一項") {
                     TextEditor(text: $input)
                         .focused($editing)
-                        .frame(minHeight: min(editorHeight, 160))
+                        .frame(minHeight: min(editorHeight, 160), maxHeight: 240)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityLabel("英文單字或片語，每行一項")
