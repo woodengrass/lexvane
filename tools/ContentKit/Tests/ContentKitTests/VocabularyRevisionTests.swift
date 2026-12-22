@@ -63,7 +63,7 @@ final class VocabularyRevisionTests: XCTestCase {
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
                         lemma: String = "glim", aliases: [String] = [],
                         ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun",
-                        supplementary: String? = nil) throws {
+                        supplementary: String? = nil, replaces: [String: [String]] = [:]) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
@@ -77,6 +77,7 @@ final class VocabularyRevisionTests: XCTestCase {
                         "english": pos == "adverb" ? "She spoke softly." : example,
                         "translation": pos == "adverb" ? "她輕聲說話。" : "看見了\(meaning)。"]]]]
             sense["sense_id"] = ids[meaning]
+            sense["replaces"] = replaces[meaning]
             return sense
         }
         let draft: [String: Any] = ["input_hash": try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent("input.json")),
@@ -88,6 +89,7 @@ final class VocabularyRevisionTests: XCTestCase {
         let decisions: [[String: Any]] = meanings.map { meaning in
             var decision: [String: Any] = ["verdict": verdict, "checks": checks]
             decision["sense_id"] = (reviewed ?? ids)[meaning]
+            decision["replaces"] = replaces[meaning]
             return decision
         }
         let review: [String: Any] = ["draft_hash": CKHash.sha256Hex(of: bytes), "session": "reviewer", "model": "agent",
@@ -98,6 +100,26 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func pack() throws -> VocabularyPack {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testUndoingAMergeIssuesNewIDsAndRoutesEachOriginalHistorySeparately() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "訊號"])
+        let originals = try pack().words.map(\.id)
+        try prepare("combine", revision: true)
+        try submit("combine", ["微光"], ids: ["微光": "new"], replaces: ["微光": originals])
+        let combined = try XCTUnwrap(pack().words.first)
+        let prefix = try Data(contentsOf: ledger)
+        try prepare("restore", revision: true)
+        try submit("restore", ["訊號", "微光"], ids: ["微光": "new", "訊號": "new"],
+                   replaces: ["微光": [originals[0]], "訊號": [originals[1]]])
+        let restored = try pack().words
+        XCTAssertEqual(restored.map(\.replaces), [[originals[1]], [originals[0]]])
+        let retired = try IdentityLedger.audit(at: ledger).retiredIds
+        XCTAssertTrue(retired.isSuperset(of: originals + [combined.id]))
+        XCTAssertTrue(retired.isDisjoint(with: restored.map(\.id)))
+        XCTAssertTrue(try Data(contentsOf: ledger).starts(with: prefix))
     }
 
     func testRevisedSenseOrderSurvivesPriorityAndIdentifierSortingInPackAndIndex() throws {
