@@ -684,6 +684,7 @@ enum StudyEvent: Codable {
     private(set) var examEnrollmentIDs: Set<String> = []
     private var needsExamEnrollmentMigration = false
     private var hasMergedSenses = false
+    private var originalEntryID: String?
     private struct Retry: Codable {
         let direction: Exercise.Direction
         let gap: Int
@@ -977,8 +978,8 @@ enum StudyEvent: Codable {
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
-        consolidateAdditions()
         needsExamEnrollmentMigration = reconcileExamEnrollment()
+        consolidateEnrollment()
         // Replay the full snapshot first so a submitted answer survives withdrawal.
         if let presentation, entries[presentation.exercise.entry.id] == nil ||
             presentation.exercise.options.contains(where: { entries[$0.id] == nil }) ||
@@ -1143,6 +1144,7 @@ enum StudyEvent: Codable {
         let zone: String
         let catalogVersion: String
         var mergedSenses: Bool?
+        var originalEntryID: String?
         let catalogFingerprint: Data?
         let catalogIDs: [String]?
         let retryGap: Int
@@ -1258,8 +1260,9 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
-        let state = CheckpointState(revision: 6, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
-                   mergedSenses: hasMergedSenses, catalogFingerprint: checkpointCatalogFingerprint, catalogIDs: nil, retryGap: policy.retryGapWords,
+        let state = CheckpointState(revision: 7, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+                   mergedSenses: hasMergedSenses, originalEntryID: originalEntryID,
+                   catalogFingerprint: checkpointCatalogFingerprint, catalogIDs: nil, retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
@@ -1306,7 +1309,7 @@ enum StudyEvent: Codable {
                 { try JSONDecoder().decode(MemoryModel.self, from: memoryData) },
                 { try JSONDecoder().decode(DurationModel.self, from: durationData) }
                ),
-               saved.revision == 6, saved.catalogFingerprint == checkpointCatalogFingerprint {
+               saved.revision == 7, saved.catalogFingerprint == checkpointCatalogFingerprint {
                 checkpoint = Checkpoint(core: saved, memory: memory, durations: durations)
             } else if Self.checkpointDigest(event: event, segments: [core]) == digest,
                       let legacy = try? JSONDecoder().decode(LegacyCheckpoint.self, from: core),
@@ -1323,6 +1326,7 @@ enum StudyEvent: Codable {
                   saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
             hasMergedSenses = saved.mergedSenses == true
+            originalEntryID = saved.originalEntryID
             enrollmentIndex = Dictionary(uniqueKeysWithValues: enrollmentIDs.enumerated().map { ($1, $0) })
             enroll(saved.activeEnrollment)
             for batch in saved.additions {
@@ -1975,19 +1979,25 @@ enum StudyEvent: Codable {
 
     private func removePersonalEnrollment(_ ids: Set<String>, at date: Date? = nil) {
         for id in ids { additions.removeValue(forKey: id) }
-        let removed = Set(ids.map(catalog.currentID)).subtracting(examEnrollmentIDs)
-        unenroll(removed.filter { !hasPersonalSource($0) }, at: date)
-    }
-
-    private func hasPersonalSource(_ id: String) -> Bool {
-        if additions[id] != nil { return true }
-        return catalog.dictionary[id]?.senses.first { $0.id == id }?.replaces.contains { additions[$0] != nil } == true
+        unenroll(ids.subtracting(examEnrollmentIDs), at: date)
     }
 
     // Keep separate membership until all historical undo/removal events have
     // run. The earliest surviving batch owns the single visible item.
-    private func consolidateAdditions() {
+    private func consolidateEnrollment() {
         guard !catalog.replacements.isEmpty else { return }
+        originalEntryID = nil
+        examEnrollmentIDs = Set(examEnrollmentIDs.map(catalog.currentID))
+        for i in exams.indices {
+            var seen = Set<String>()
+            exams[i].items = exams[i].items.compactMap { item in
+                guard let original = item.wordID else { return item }
+                let id = catalog.currentID(original)
+                guard seen.insert(id).inserted else { return nil }
+                if original == id, entries[id]?.aliases.contains(item.term) == true { return item }
+                return ExamItem(term: entries[id]?.word ?? item.term, wordID: id)
+            }
+        }
         var undoable = Set(lastAdditionIDs.map(catalog.currentID))
         for (old, member) in additions {
             guard let id = catalog.replacements[old] else { continue }
@@ -2006,19 +2016,25 @@ enum StudyEvent: Codable {
         let retired = examEnrollmentIDs.subtracting(current)
         examEnrollmentIDs = current
         guard !retired.isEmpty else { return false }
-        let removed = retired.filter { !hasPersonalSource($0) }
+        let removed = retired.subtracting(additions.keys)
         let transition = date ?? lastInteraction ?? presentation?.date
         unenroll(removed, at: transition)
         needsPlan = true
         return true
     }
 
-    private func unenroll(_ removed: Set<String>, at date: Date?) {
-        guard !removed.isEmpty else { return }
-        if let date, let shown = presentation, removed.contains(shown.exercise.entry.id) {
+    private func unenroll(_ originals: Set<String>, at date: Date?) {
+        // A historical removal closed that question even if another predecessor
+        // still supplies the shared practice slot.
+        if let date, let shown = presentation, originals.contains(originalEntryID ?? shown.exercise.entry.id) {
             if feedback == nil { clearPresentation() }
             else { advance(shown, at: date, day: plan.day(containing: date)) }
         }
+        let removed = Set(originals.map(catalog.currentID)).filter { id in
+            let predecessors = catalog.dictionary[id]?.senses.first { $0.id == id }?.replaces ?? []
+            return !predecessors.contains { additions[$0] != nil || examEnrollmentIDs.contains($0) }
+        }
+        guard !removed.isEmpty else { return }
         enrolled.subtract(removed)
         enrolledWords.removeAll { removed.contains($0.id) }
         index -= queue.prefix(index).filter { removed.contains($0.id) }.count
@@ -2381,6 +2397,7 @@ enum StudyEvent: Codable {
 
     private func clearPresentation() {
         feedback = nil
+        originalEntryID = nil
         presentation = nil
         revealInfo = nil
         selection = nil
@@ -2606,22 +2623,12 @@ enum StudyEvent: Codable {
         }
         switch event {
         case .mergedSenses:
-            consolidateAdditions()
+            consolidateEnrollment()
             hasMergedSenses = true
-        case .exam(var exam):
+        case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }
             lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
             registerPositions(exam.items.compactMap(\.wordID))
-            if !catalog.replacements.isEmpty {
-                var seen = Set<String>()
-                exam.items = exam.items.compactMap { item in
-                    guard let original = item.wordID else { return item }
-                    let id = catalog.currentID(original)
-                    guard seen.insert(id).inserted else { return nil }
-                    if original == id, entries[id]?.aliases.contains(item.term) == true { return item }
-                    return ExamItem(term: entries[id]?.word ?? item.term, wordID: id)
-                }
-            }
             // Legacy logs contain reviews of removed scope. New edits reconcile in the same transaction.
             examEnrollmentIDs.formUnion(exam.items.compactMap(\.wordID))
             applyExam(exam)
@@ -2727,7 +2734,7 @@ enum StudyEvent: Codable {
             for id in ids { rememberExposure(id, at: date) }
         case .added(let ids, let day, let count, let undoable, let batch):
             if enrolledWords.isEmpty, plannedDay != nil { needsPlan = true }
-            lastAdditionIDs = undoable == true ? Set(ids).subtracting(enrolled) : []
+            lastAdditionIDs = undoable == true ? Set(ids.filter { !examEnrollmentIDs.contains($0) && additions[$0] == nil }) : []
             let group = batch ?? .legacy(additionSequence, day: day.map { calendarDayLabel(plan.localStart($0)) })
             for id in ids where additions[id] == nil {
                 additionSequence += 1
@@ -2749,6 +2756,7 @@ enum StudyEvent: Codable {
             break
         case .shown(var shown):
             lastAdditionIDs.remove(shown.exercise.entry.id)
+            originalEntryID = shown.exercise.entry.id
             if replaying && !catalog.replacements.isEmpty { resolveQuestion(&shown) }
             if let nextID = shown.nextPresentationID { nextPresentationID = nextID }
             if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
