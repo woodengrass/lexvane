@@ -102,7 +102,7 @@ final class VocabularyRevisionTests: XCTestCase {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
     }
 
-    func testUndoingAMergeIssuesNewIDsAndRoutesEachOriginalHistorySeparately() throws {
+    func testUndoingAMergeRoutesCombinedHistoryToTheFirstReviewedSense() throws {
         try setUpBatch()
         try prepare("initial", revision: false)
         try submit("initial", ["微光", "訊號"])
@@ -115,11 +115,22 @@ final class VocabularyRevisionTests: XCTestCase {
         try submit("restore", ["訊號", "微光"], ids: ["微光": "new", "訊號": "new"],
                    replaces: ["微光": [originals[0]], "訊號": [originals[1]]])
         let restored = try pack().words
-        XCTAssertEqual(restored.map(\.replaces), [[originals[1]], [originals[0]]])
+        XCTAssertEqual(restored.map(\.replaces), [[originals[1], combined.id], [originals[0]]])
         let retired = try IdentityLedger.audit(at: ledger).retiredIds
         XCTAssertTrue(retired.isSuperset(of: originals + [combined.id]))
         XCTAssertTrue(retired.isDisjoint(with: restored.map(\.id)))
         XCTAssertTrue(try Data(contentsOf: ledger).starts(with: prefix))
+
+        try prepare("combine-again", revision: true)
+        try submit("combine-again", ["微光"], ids: ["微光": "new"], replaces: ["微光": restored.map(\.id)])
+        let combinedAgain = try XCTUnwrap(pack().words.first)
+        try prepare("restore-again", revision: true)
+        try submit("restore-again", ["微光", "訊號"], ids: ["微光": "new", "訊號": "new"],
+                   replaces: ["微光": [restored[1].id], "訊號": [restored[0].id]])
+        XCTAssertEqual(try pack().words.map(\.replaces), [
+            [restored[1].id, originals[0], combinedAgain.id],
+            [restored[0].id, originals[1], combined.id]
+        ])
     }
 
     func testRevisedSenseOrderSurvivesPriorityAndIdentifierSortingInPackAndIndex() throws {

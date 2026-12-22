@@ -121,6 +121,7 @@ public enum IdentityLedger {
     }
     private static func replay(_ events: [IdentityEvent]) throws -> IdentitySnapshot {
         var state = IdentitySnapshot.empty; var keys = Set<String>()
+        var directMerges: [String: [String]] = [:]
         for event in events {
             guard event.sequence == state.eventCount + 1, event.previousHash == state.terminalHash,
                   try event.eventHash == digest(event) else { throw IdentityFailure("broken_append_chain") }
@@ -154,13 +155,23 @@ public enum IdentityLedger {
                       event.records.allSatisfy({ $0.kind == state.records[event.predecessors[0]]?.kind }) else {
                     throw IdentityFailure("invalid_transition")
                 }
+                let parent = event.predecessors[0]
                 if let mapping = event.restoredFrom {
-                    guard let originals = state.mergedFrom[event.predecessors[0]],
+                    guard let originals = directMerges[parent],
                           Set(mapping.keys) == Set(event.records.map(\.id)), mapping.count == originals.count,
                           Set(mapping.values) == Set(originals) else { throw IdentityFailure("invalid_restore_mapping") }
-                    for (id, original) in mapping { state.mergedFrom[id] = [original] }
-                } else if !split {
-                    state.mergedFrom[event.records[0].id] = event.predecessors.flatMap { [$0] + (state.mergedFrom[$0] ?? []) }
+                    // The first reviewed child also takes over records written under the combined ID.
+                    for (id, original) in mapping {
+                        var replacements = [original] + (state.mergedFrom[original] ?? [])
+                        if id == event.records[0].id { replacements.append(parent) }
+                        state.mergedFrom[id] = replacements
+                    }
+                } else if split {
+                    guard state.mergedFrom[parent] == nil else { throw IdentityFailure("invalid_restore_mapping") }
+                } else {
+                    let merged = event.records[0].id
+                    directMerges[merged] = event.predecessors
+                    state.mergedFrom[merged] = event.predecessors.flatMap { [$0] + (state.mergedFrom[$0] ?? []) }
                 }
                 state.retiredIds.formUnion(event.predecessors)
             }

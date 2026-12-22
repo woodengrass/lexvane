@@ -35,43 +35,6 @@ final class StudyTests: XCTestCase {
                        [took, tool])
     }
 
-    func testDictionaryUndoPersistsAndProtectsPracticeAndExam() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let words = Array(StudyWord.previewWords.prefix(5))
-        let catalog = Catalog(words: words, version: "test")
-        let session = try StudySession(catalog: catalog, url: url)
-        try session.add([words[0]])
-        try session.undoAddition()
-        let reopened = try StudySession(catalog: catalog, url: url)
-        XCTAssertEqual(reopened.todayTarget, 0)
-        XCTAssertNil(reopened.current)
-        try reopened.add([words[0]])
-        try reopened.add(words)
-        try reopened.record(.planned(day: reopened.plan.savedDay(containing: reopened.now()),
-                                     order: words.reversed().map(\.id), target: 10))
-        let first = try XCTUnwrap(reopened.current)
-        try reopened.present(first)
-        let id = try XCTUnwrap(reopened.presentation?.id)
-        try reopened.reveal(true, for: id)
-        try reopened.rate(true, for: id)
-        try reopened.prepareNext()
-        let second = try XCTUnwrap(reopened.current)
-        try reopened.present(second)
-        let active = try XCTUnwrap(reopened.presentation?.id)
-        let exam = try XCTUnwrap(words.last { ![words[0], first, second].contains($0) })
-        try reopened.saveExam(StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
-                                        items: [ExamItem(term: exam.word, wordID: exam.id)]))
-        try reopened.undoAddition()
-        let restored = try StudySession(catalog: catalog, url: url)
-        let kept = Set([words[0], first, second, exam])
-        XCTAssertEqual(Set(restored.enrolledWords), kept)
-        XCTAssertEqual(Set(restored.queue), kept)
-        XCTAssertEqual(restored.presentation?.id, active)
-        XCTAssertEqual(restored.queue[restored.index], second)
-        XCTAssertTrue(restored.undoableIDs.isEmpty)
-    }
-
     func testAliasPrefixAndExactBatch() {
         let catalog = Catalog(words: [entry], version: "test")
         XCTAssertEqual(catalog.search(" TOo "), [entry])
@@ -354,7 +317,7 @@ final class StudyTests: XCTestCase {
         try resumed.reveal(true, for: card.id)
         try resumed.answer(entry.id, for: delayed.id)
         XCTAssertFalse(resumed.revealed)
-        XCTAssertNil(resumed.selection)
+        XCTAssertEqual(resumed.answers.map(\.choice), [wrong.word])
         XCTAssertNil(resumed.feedback)
         try resumed.reveal(false, for: delayed.id)
         try resumed.answer(entry.id, for: delayed.id)
@@ -696,77 +659,7 @@ final class LexvaneTests: XCTestCase {
         }
     }
 
-    func testLegacyPlanAndAnswerResumeWithOneSharedPresentationSnapshot() throws {
-        try withTemporaryDatabase { url in
-            let catalog = Catalog(words: StudyWord.previewWords, version: "demo-2")
-            let date = try Date("2026-09-01T12:00:00+08:00", strategy: .iso8601)
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
-            func reopen() throws -> StudySession {
-                try StudySession(catalog: catalog, url: url, calendar: calendar, history: .recent, now: { date })
-            }
-            let id = UUID()
-            let exercise = Exercise.make(entry: catalog.words[0], words: catalog.words, step: 1)
-            let question = String(decoding: try JSONEncoder().encode(exercise), as: UTF8.self)
-            let snapshot = String(decoding: try JSONEncoder().encode(MemoryModel().snapshot), as: UTF8.self)
-            try rawExecute(url, sql: """
-                CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL);
-                PRAGMA user_version = 1;
-                INSERT INTO events(data) VALUES
-                ('{"added":{"_0":["demo-02","demo-01","demo-03","demo-05"]}}'),
-                ('{"todayBudget":{"minutes":1,"day":809899200,"target":4}}'),
-                ('{"planned":{"day":809899200,"order":["demo-01","demo-02","demo-03","demo-05"],"reasons":{"demo-02":"舊排程"},"target":4}}'),
-                ('{"shown":{"_0":{"id":"\(id)","exercise":\(question),"version":"demo-2","date":809928000,"delaySeconds":4,"day":809899200,"snapshot":\(snapshot)}}}'),
-                ('{"recognized":{"_0":"\(id)","optionID":"demo-01","choice":"abandon","_3":809928000}}');
-                """)
-            let old = try reopen()
-            XCTAssertEqual(old.feedback?.exercise, exercise)
-            try old.next(id)
-            try old.prepareNext()
-            try old.present(XCTUnwrap(old.current))
-            let upgraded = try reopen()
-            XCTAssertEqual(upgraded.todayMinutes, 1)
-            XCTAssertEqual(upgraded.todayTarget, 4)
-            XCTAssertEqual(upgraded.todayCompleted, 1)
-            XCTAssertEqual(upgraded.answers.map(\.correct), [true])
-            XCTAssertEqual(upgraded.presentation?.reason, "舊排程")
-            XCTAssertEqual(upgraded.presentation?.snapshot, old.presentation?.snapshot)
-            XCTAssertEqual(try rawScalar(url, sql: """
-                SELECT count(*) FROM events WHERE json_type(CAST(data AS TEXT), '$.shown._0.snapshot') IS NOT NULL
-                """), 1)
-        }
-    }
-
-    func testLegacyPracticeStaysOnDiskWithoutResuming() throws {
-        try withTemporaryDatabase { url in
-            let words = StudyWord.previewWords
-            let catalog = Catalog(words: words, version: "demo-2")
-            let date = Date()
-            let old = try StudySession(catalog: catalog, url: url)
-            try old.add([words[1], words[0]])
-            try old.open(words[0], at: date)
-            let word = #"{"id":"demo-02","word":"borrow","aliases":[],"partOfSpeech":"動詞","meaning":"借入","example":"","translation":"","prompt":"___","options":["borrow"],"explanation":"old"}"#
-            try rawExecute(url, sql: """
-                INSERT INTO events(data) VALUES
-                ('{"presented":{"_0":\(word),"_1":"demo-1","_2":0}}'),
-                ('{"selected":{"_0":"demo-02","_1":"borrow","_2":0}}'),
-                ('{"answered":{"_0":{"question":\(word),"version":"demo-1","choice":"borrow","date":0}}}'),
-                ('{"paused":{"_0":"demo-02","_1":0}}'), ('{"next":{}}'), ('{"restart":{}}');
-                """)
-            let resumed = try StudySession(catalog: catalog, url: url)
-            try resumed.open(words[0], at: date.addingTimeInterval(59))
-            XCTAssertEqual(resumed.recent, [words[0]])
-            XCTAssertEqual(resumed.queue, [words[1], words[0]])
-            XCTAssertTrue(resumed.answers.isEmpty)
-            XCTAssertTrue(resumed.paused.isEmpty)
-            XCTAssertNil(resumed.selection)
-            XCTAssertNil(resumed.feedback)
-            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 8)
-            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_extract(CAST(data AS TEXT), '$.presented._0.prompt') = '___'"), 1)
-        }
-    }
-
-    func testResumeSelectionBeforeScoringAndPauseAfterFeedback() throws {
+    func testResumeBeforeScoringAndPauseAfterFeedback() throws {
         try withTemporaryDatabase { url in
             let words = [0, 1, 2, 5].map { StudyWord.previewWords[$0] }
             let catalog = Catalog(words: words, version: "demo-2")
@@ -786,17 +679,11 @@ final class LexvaneTests: XCTestCase {
             XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE json_array_length(CAST(data AS TEXT), '$.shown._0.exercise.options') = 4"), 1)
             let wrong = try XCTUnwrap(shown.exercise.options.first { $0.id != first.id })
             try session.answer(wrong.word, for: shown.id)
-            XCTAssertNil(session.selection)
             XCTAssertNil(session.feedback)
-            try rawExecute(url, sql: """
-                INSERT INTO events(data) VALUES ('{"draft":{"_0":"\(shown.id)","_1":"\(wrong.id)","_2":0}}')
-                """)
-            let updated = Catalog(words: words.reversed(), version: "later")
-            let resumed = try StudySession(catalog: updated, url: url)
+            let resumed = try StudySession(catalog: catalog, url: url)
             try resumed.present(first)
             XCTAssertEqual(resumed.presentation?.id, shown.id)
             XCTAssertEqual(resumed.presentation?.exercise, shown.exercise)
-            XCTAssertEqual(resumed.selection, wrong.id)
             XCTAssertTrue(resumed.answers.isEmpty)
             let before = try rawScalar(url, sql: "SELECT count(*) FROM events")
             try resumed.answer(wrong.id, for: shown.id)
@@ -821,7 +708,6 @@ final class LexvaneTests: XCTestCase {
             try review.add([first, words[1]])
             XCTAssertEqual(review.queue.map(\.id), [first.id, words[1].id])
             XCTAssertEqual(review.current, words[1])
-            XCTAssertNil(review.selection)
             try review.present(words[1])
             let delayed = try XCTUnwrap(review.presentation)
             try review.reveal(true, for: delayed.id)
@@ -898,12 +784,12 @@ final class LexvaneTests: XCTestCase {
             try session.open(words[1], at: start)
             let reopened = try StudySession(catalog: catalog, url: url)
             try reopened.open(words[0], at: start.addingTimeInterval(59))
-            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 2)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE boundary IS NULL"), 2)
             XCTAssertEqual(reopened.recent.map(\.id), [words[0].id, words[1].id])
             let repeatRead = try StudySession(catalog: catalog, url: url)
             XCTAssertEqual(repeatRead.recent.map(\.id), [words[0].id, words[1].id])
             try reopened.open(words[0], at: start.addingTimeInterval(60))
-            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events"), 3)
+            XCTAssertEqual(try rawScalar(url, sql: "SELECT count(*) FROM events WHERE boundary IS NULL"), 3)
             try reopened.open(words[1], at: start.addingTimeInterval(61))
             let later = try StudySession(catalog: catalog, url: url)
             XCTAssertEqual(later.recent.map(\.id), [words[1].id, words[0].id])

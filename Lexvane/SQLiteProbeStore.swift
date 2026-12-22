@@ -97,7 +97,7 @@ struct SQLiteFile {
         try body(statement)
     }
 
-    static let insertSQL = "INSERT INTO events (data, expires) VALUES (?, ?)"
+    static let insertSQL = "INSERT INTO events (data, expires, boundary) VALUES (?, ?, ?)"
 
     private func openConnection() throws -> Connection {
         guard !retired else { throw CocoaError(.fileNoSuchFile) }

@@ -10,7 +10,7 @@ enum BackupFailure: Error {
 private extension StudyEvent {
     var enrollmentIDs: [String] {
         switch self {
-        case .added(let ids, _, _, _, _): ids
+        case .added(let ids, _, _, _): ids
         case .exam(let exam): exam.items.compactMap(\.wordID)
         default: []
         }
@@ -27,22 +27,18 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    // Version 5 needs a reader that understands merged sense IDs and the
-    // migration event. Keep exports from catalogs without merges at v4.
-    static let version: UInt8 = 5
-    var mergedSenses: Bool?
+    static let version: UInt8 = 6
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
-    // Older backups did not distinguish a pre-existing gap from a new loss on import.
-    var unavailableAtExport: [String]?
+    var unavailableAtExport: [String] = []
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = try encoder.encode(self)
         var data = Self.signature
-        data.append(mergedSenses == true ? Self.version : 4)
+        data.append(Self.version)
         data.append(contentsOf: SHA256.hash(data: payload))
         guard data.count + payload.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
         data.append(payload)
@@ -57,7 +53,7 @@ extension StudyBackup {
         let body = data.dropFirst(Self.signature.count)
         guard let version = body.first else { throw BackupFailure.damaged }
         guard version <= Self.version else { throw BackupFailure.newer }
-        guard version >= 1 else { throw BackupFailure.incompatible }
+        guard version == Self.version else { throw BackupFailure.incompatible }
         let digest = body.dropFirst().prefix(SHA256.byteCount)
         let payload = body.dropFirst(1 + SHA256.byteCount)
         guard digest.elementsEqual(SHA256.hash(data: payload)) else { throw BackupFailure.damaged }
@@ -73,14 +69,16 @@ extension StudyBackup {
             guard (.distantPast ... Date.distantFuture).contains(date) else { throw BackupFailure.replay }
             return date
         }
+        var version: String?
         for data in events {
             let event: StudyEvent
             do { event = try decoder.decode(StudyEvent.self, from: data) }
             catch { throw BackupFailure.replay }
-            // Keep the actual question, model and mapping bytes, including legacy fields.
-            // Derive expiration through the same policy as live writes.
+            if case .edition(let edition, _) = event { version = edition.version }
+            guard version != nil else { throw BackupFailure.replay }
             try StudySession.insert(event, original: data, into: db)
         }
+        guard version == catalogVersion else { throw BackupFailure.incompatible }
         try withStatement(db, sql: "INSERT INTO repeat_exposure (word, latest) VALUES (?, ?)") { statement in
             var seen = Set<String>()
             for item in exposures {
@@ -99,94 +97,42 @@ extension StudyBackup {
     }
 }
 
-/// Normal replay tolerates obsolete transitions. An import must not silently
-/// drop an enrollment, lose an answer or leave an unusable current question.
 private struct BackupReplay {
-    private let available: Set<String>
-    private let knownUnavailable: Set<String>
-    private let legacySameCatalog: Bool
-    private var historical = Set<String>()
-    private var unverified = Set<String>()
-    private var needsSuccessor = Set<String>()
-    private var shown = Set<UUID>()
+    let unavailable: Set<String>
+    let sourceVersion: String?
+    var shown = Set<UUID>()
 
-    init(catalog: Catalog, backup: StudyBackup?) {
-        available = Set(catalog.words.map(\.id))
-        // Only a correction for the exported catalog can explain a newly missing enrollment.
-        let withdrawals = backup.map { backup in
-            catalog.corrections.filter { $0.applies(to: backup.catalogVersion) }
-        } ?? []
-        knownUnavailable = Set(backup?.unavailableAtExport ?? []).union(withdrawals.flatMap(\.affectedSenseIDs))
-        legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
-    }
-
-    func finish(_ session: StudySession) throws {
-        // An earlier edition's transition may be the only link from a
-        // predecessor to a second-generation successor.
-        guard unverified.isEmpty, needsSuccessor.allSatisfy({ available.contains(session.studyID($0)) })
-        else { throw BackupFailure.incompatible }
-    }
-
-    mutating func validate(_ session: StudySession, _ event: StudyEvent) throws {
+    mutating func validate(_ session: StudySession, _ event: StudyEvent, factsOnly: Bool) throws {
         func require(_ condition: Bool) throws {
             guard condition else { throw BackupFailure.replay }
         }
-        func checkTarget(_ count: Int?) throws {
-            if let count { try require(count >= 0) }
-        }
-        // Live enrollment omits retired entries. Validate their original membership
-        // in event order without putting them back in the current study queue.
-        for id in event.enrollmentIDs where !available.contains(session.catalog.currentID(id)) {
-            if historical.insert(id).inserted && !knownUnavailable.contains(id) {
-                if legacySameCatalog {
-                    // For legacy files require an earlier version's question or a valid undo.
-                    unverified.insert(id)
-                } else {
-                    needsSuccessor.insert(id)
-                }
-            }
-        }
-        func enrolled(_ id: String) -> Bool { session.enrolled.contains(session.studyID(id)) || historical.contains(id) }
         let current = session.presentation
-        switch event {
-        case .added(_, _, let count, _, _):
-            try checkTarget(count)
-        case .undidAddition(let ids):
-            try require(!ids.isEmpty && Set(ids).isSubset(of: session.lastAdditionIDs))
-            historical.subtract(ids)
-            unverified.subtract(ids)
-        case .removedAdditions(let ids, _):
-            try require(!ids.isEmpty && Set(ids).count == ids.count && ids.allSatisfy(session.isPersonallyAdded))
-            let removed = Set(ids).subtracting(session.examEnrollmentIDs)
-            historical.subtract(removed)
-            unverified.subtract(removed)
-        case .reconcileExamEnrollment:
-            let scope = Set(session.exams.flatMap { $0.items.compactMap(\.wordID) })
-            historical = historical.filter { scope.contains($0) || session.isPersonallyAdded($0) }
-        case .budget(let minutes, _, let count):
-            try require((1...1440).contains(minutes))
-            try checkTarget(count)
-        case .todayBudget(let minutes, _, let count):
-            if let minutes { try require((1...1440).contains(minutes)) }
-            try checkTarget(count)
-        case .planned(_, let order, let count, _, _, _, _, let runs, _):
-            try checkTarget(count)
-            if let order { try require(order.allSatisfy(enrolled)) }
-            for run in runs ?? [] {
-                try require(session.enrollmentIDs[run.start..<(run.start + run.count)].allSatisfy(enrolled))
+        let catalog = session.catalog
+        if !factsOnly || sourceVersion == catalog.version {
+            for id in event.enrollmentIDs where catalog.dictionary[catalog.currentID(id)] == nil && !unavailable.contains(id) {
+                throw BackupFailure.incompatible
             }
+        }
+        switch event {
+        case .added(_, _, let count, _): try require((count ?? 0) >= 0)
+        case .budget(let minutes, _, let count):
+            try require((1...1440).contains(minutes) && (count ?? 0) >= 0)
+        case .todayBudget(let minutes, _, let count):
+            try require((1...1440).contains(minutes ?? 1) && (count ?? 0) >= 0)
+        case .planned(_, let order, let count, _, _, _, let keep, _) where !factsOnly:
+            try require((count ?? 0) >= 0 && (order ?? []).allSatisfy(session.enrolled.contains))
+            if keep == true, let order { try require(order.count >= session.index) }
         case .activity(_, let seconds, _):
             try require((0...86400).contains(seconds))
         case .shown(let item):
             let question = item.exercise
             try require(current == nil && shown.insert(item.id).inserted && !item.version.isEmpty
-                        && enrolled(question.entry.id) && (0...30).contains(item.delaySeconds))
+                        && (factsOnly || session.enrolled.contains(question.entry.id)) && (0...30).contains(item.delaySeconds))
             if let version = item.delayExperimentVersion {
                 guard version == ChoiceDelayExperiment.version else { throw BackupFailure.incompatible }
                 try require(question.mode == .delayed && (2...4).contains(item.delaySeconds)
                             && item.duration?.delay == item.delaySeconds)
             }
-            if item.version != session.catalog.version { unverified.remove(question.entry.id) }
             if question.mode == .card { try require(question.options.isEmpty) }
             else {
                 try require((2...8).contains(question.options.count) && question.options.contains(question.entry)
@@ -200,7 +146,7 @@ private struct BackupReplay {
         case .recognized(let id, let option, _, _, let evidence):
             try require(current?.id == id && session.revealed && session.feedback == nil
                         && current?.exercise.options.contains { $0.id == option } == true)
-            if let evidence, !(1...2).contains(evidence.version) { throw BackupFailure.incompatible }
+            guard evidence.version == 2 else { throw BackupFailure.incompatible }
         case .rated(let id, _, _, _, _):
             try require(current?.id == id && session.revealed && current?.exercise.mode == .card)
         case .suspended(let id, _):
@@ -211,7 +157,7 @@ private struct BackupReplay {
             try require(current?.id == id && !session.revealed)
         case .expired(let id, _):
             try require(current?.id == id && session.feedback == nil)
-        case .phase(let id, _, _), .draft(let id, _, _), .resumedAnswer(let id, _):
+        case .phase(let id, _, _), .resumedAnswer(let id, _):
             try require(current?.id == id)
         default:
             break
@@ -223,6 +169,7 @@ struct StudyStore: Sendable {
     let folder: URL
     let catalog: Catalog
     let policy: PracticePolicy
+    var build = StudyEdition.currentBuild
 
     private var current: URL { folder.appending(path: "Study", directoryHint: .isDirectory) }
     private var staging: URL { folder.appending(path: "Study.pending", directoryHint: .isDirectory) }
@@ -238,7 +185,7 @@ struct StudyStore: Sendable {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         }
-        return try StudySession(catalog: catalog, url: url, policy: policy, history: history)
+        return try StudySession(catalog: catalog, url: url, policy: policy, history: history, build: build)
     }
 
     func export() throws -> Data {
@@ -287,7 +234,6 @@ struct StudyStore: Sendable {
             referenced.formUnion(try decoder.decode(StudyEvent.self, from: data).enrollmentIDs)
         }
         snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).subtracting(catalog.replacements.keys).sorted()
-        if !catalog.replacements.isEmpty { snapshot.mergedSenses = true }
         return try snapshot.encoded()
     }
 
@@ -296,11 +242,10 @@ struct StudyStore: Sendable {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         do {
-            var replay = BackupReplay(catalog: catalog, backup: backup)
+            var replay = BackupReplay(unavailable: Set(backup?.unavailableAtExport ?? []), sourceVersion: backup?.catalogVersion)
             let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
                                            populate: { try backup?.populate($0) },
-                                           validateReplay: { try replay.validate($0, $1) })
-            try replay.finish(session)
+                                           validateReplay: { try replay.validate($0, $1, factsOnly: $2) }, build: build)
             return session
         } catch {
             try discardStaging()

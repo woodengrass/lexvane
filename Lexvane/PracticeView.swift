@@ -420,20 +420,13 @@ private struct AdditionHistoryView: View {
         switch batch.id {
         case .dictionary: source = ("字典加入", "book")
         case .submission: source = ("批次加入", "rectangle.stack")
-        case .legacy: source = ("先前加入", "clock")
         }
         return HStack {
             Image(systemName: source.icon)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel(source.name)
             VStack(alignment: .leading, spacing: 2) {
-                if let day = batch.id.day {
-                    Text(ChineseDate.label(day, timeZone: .gmt))
-                } else if let dates = batch.id.legacyCalendarDates {
-                    Text(ChineseDate.label(dates.lowerBound...dates.upperBound, timeZone: .gmt))
-                } else {
-                    Text("日期不詳")
-                }
+                Text(ChineseDate.label(batch.id.day, timeZone: .gmt))
                 Text("\(batch.words.count) 個")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)

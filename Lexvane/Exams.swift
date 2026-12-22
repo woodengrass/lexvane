@@ -171,7 +171,6 @@ extension StudySession {
         exams.removeAll { $0.id == exam.id }
         exams.append(exam)
         exams.sort { $0.deadline < $1.deadline }
-        enroll(exam.items.compactMap(\.wordID))
     }
 
     func applyExamRemoval(_ id: UUID) {
