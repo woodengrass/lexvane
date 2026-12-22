@@ -28,6 +28,58 @@ final class BackupTests: XCTestCase {
         }
     }
 
+    func testVocabularyUpdateConnectsOnlyUnlistedTermsInActiveExamScope() throws {
+        let known = StudyWord(id: "know", word: "know", aliases: [], partOfSpeech: "v.",
+                              meaning: "知道", example: "", translation: "")
+        let preferred = StudyWord(id: "see", word: "see", aliases: ["saw", "seen"], partOfSpeech: "v.",
+                                  meaning: "看見", example: "", translation: "")
+        let competing = StudyWord(id: "saw", word: "saw", aliases: [], partOfSpeech: "n.",
+                                  meaning: "鋸子", example: "", translation: "")
+        let revisedKnown = StudyWord(id: known.id, word: known.word, aliases: ["knew"], partOfSpeech: known.partOfSpeech,
+                                     meaning: known.meaning, example: "", translation: "")
+        let old = Catalog(words: [known, competing], version: "before")
+        let new = Catalog(senses: [.init(competing), .init(preferred), .init(revisedKnown)], version: "after",
+                          preferredSenses: ["saw": preferred.id])
+        let source = store("exam-scope", catalog: old)
+        let session = try source.open()
+        let chosen = ExamItem(term: competing.word, wordID: competing.id)
+        let previouslyKnown = ExamItem(term: known.word, wordID: known.id)
+        let stillMissing = ExamItem(term: "unlisted", wordID: nil)
+        let withdrawn = ExamItem(term: "see", wordID: "withdrawn")
+        let missing = [ExamItem(term: "saw", wordID: nil), .init(term: "seen", wordID: nil), .init(term: "knew", wordID: nil)]
+        let active = StudyExam(id: UUID(), name: "Active", deadline: .distantFuture, timeZoneID: "UTC",
+                               items: [chosen, previouslyKnown, stillMissing, withdrawn] + missing)
+        let ended = StudyExam(id: UUID(), name: "Ended", deadline: .distantPast, timeZoneID: "UTC", items: missing)
+        try session.saveExam(active)
+        try session.saveExam(ended)
+
+        let sameVocabulary = try StudySession(catalog: old, url: session.file.fileURL, build: "app-update")
+        XCTAssertEqual(sameVocabulary.exams, [ended, active])
+        let oldBackup = try StudyBackup(data: source.export())
+        let updated = store("exam-scope", catalog: new)
+        let upgraded = try updated.open(history: .recent)
+        try upgraded.prepareToday()
+        XCTAssertEqual(upgraded.exams.first, ended)
+        let connected = try XCTUnwrap(upgraded.exams.first { $0.id == active.id })
+        XCTAssertEqual(connected.items.compactMap(\.wordID), [competing.id, known.id, "withdrawn", preferred.id])
+        XCTAssertEqual(connected.items.filter { $0.wordID == nil }, [stillMissing])
+        XCTAssertEqual(Set(upgraded.queue.map(\.id)), [competing.id, known.id, preferred.id])
+        XCTAssertEqual(try updated.open(history: .recent).exams, upgraded.exams)
+        XCTAssertEqual(try store("restore-old-exam", catalog: new).prepare(oldBackup).exams, upgraded.exams)
+        let newBackup = try StudyBackup(data: updated.export())
+        XCTAssertEqual(try store("restore-updated-exam", catalog: new).prepare(newBackup).exams, upgraded.exams)
+
+        var edited = connected
+        edited.items.removeAll { $0.wordID == preferred.id }
+        try upgraded.saveExam(edited)
+        let latest = store("exam-scope", catalog: Catalog(senses: [.init(competing), .init(preferred), .init(revisedKnown)],
+                                                         version: "next", preferredSenses: ["saw": preferred.id]))
+        XCTAssertEqual(try updated.open(history: .recent).exams, [ended, edited])
+        XCTAssertEqual(try latest.open(history: .recent).exams, [ended, edited])
+        XCTAssertEqual(try store("restore-edited-exam", catalog: new)
+            .prepare(StudyBackup(data: latest.export())).exams, [ended, edited])
+    }
+
     func testUpdatesAtRandomPracticeBoundariesKeepLearningAndReplan() throws {
         enum Fact {
             case exposure(String, Date)
