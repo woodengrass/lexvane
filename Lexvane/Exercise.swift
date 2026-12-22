@@ -133,7 +133,8 @@ struct Exercise: Codable, Equatable {
                 for slot in 0..<count {
                     let other = selected[slot]
                     let previous = index.options[other]
-                    if previous.id == option.id || neighbors.contains(other) ||
+                    if previous.id == option.id ||
+                        (english ? index.spellingsOverlap(i, other) : neighbors.contains(other)) ||
                         previous.excluded?.contains(words[i].id) == true { return false }
                 }
                 return true
@@ -179,8 +180,10 @@ struct Exercise: Codable, Equatable {
                     if sample(band.rows, distinctInitials: distinctInitials, limit: limit) { return }
                 }
             }
-            if let matches = english ? pool.english[target.initial] : pool.chinese[target.hasSemicolon] {
-                fill(matches, limit: english ? 2 : nil)
+            if english, let peers = pool.mixedPeers(for: target, choiceCount: choiceCount) {
+                _ = sample(OptionIndex.weighted(peers, options: index.options), distinctInitials: true)
+            } else if let matches = english ? pool.english[target.initial] : pool.chinese[target.hasSemicolon] {
+                fill(matches, limit: english ? OptionIndex.lengthTolerance : nil)
             }
             if count < selected.count {
                 // If the same-initial group is too small, use different initials throughout
@@ -216,6 +219,14 @@ struct Exercise: Codable, Equatable {
     }
 
     fileprivate final class OptionIndex: Sendable {
+        static let lengthTolerance = 2
+
+        // Give multi-sense spellings a second chance without letting a long article
+        // dominate. All senses remain available for compatibility checks.
+        static func weighted(_ heads: [Int], options: [Option]) -> [Int] {
+            heads + heads.filter { options[$0].spellingSenses != nil }
+        }
+
         struct Band {
             // Four choices plus one alternative for the next presentation.
             private static let minimum = 5
@@ -239,7 +250,7 @@ struct Exercise: Codable, Equatable {
                 var bands: [Band] = []
                 for n in grouped.keys.sorted() {
                     let members = grouped[n]!
-                    if let last = bands.last, last.range.upperBound + 1 == n, n - last.range.lowerBound <= 2,
+                    if let last = bands.last, last.range.upperBound + 1 == n, n - last.range.lowerBound <= lengthTolerance,
                        last.rows.count < minimum || members.count < minimum {
                         bands[bands.count - 1].range = last.range.lowerBound...n
                         bands[bands.count - 1].rows.append(contentsOf: members)
@@ -254,13 +265,8 @@ struct Exercise: Codable, Equatable {
             // Use shared groups here too, so a rare count isn't a tell on mixed questions.
             mutating func groupSpellings(_ options: [Option]) {
                 func count(_ i: Int) -> Int { options[i].spellingSenses?.count ?? 1 }
-                func weighted(_ heads: [Int]) -> [Int] {
-                    // Give multi-sense spellings a second chance without letting a long
-                    // article dominate. All senses remain available for compatibility checks.
-                    heads + heads.filter { count($0) > 1 }
-                }
                 let heads = rows
-                rows = weighted(heads)
+                rows = weighted(heads, options: options)
                 guard heads.count >= 2 * Self.minimum else { return }
                 let families = Dictionary(grouping: heads, by: count)
                 var groups: [[Int]] = []
@@ -275,18 +281,37 @@ struct Exercise: Codable, Equatable {
                 guard groups.count > 1 else { return }
                 groups[groups.count - 1].append(contentsOf: pending)
                 for group in groups {
-                    let members = weighted(group)
+                    let members = weighted(group, options: options)
                     for i in group { bySenseCount[count(i)] = members }
                 }
             }
         }
 
         struct Pool {
+            struct Initial {
+                let letter: Character?
+                let rows: [Int]
+                let nearby: Int
+            }
+
             let count: Int
             let english: [Character?: [Band]]
             let chinese: [Bool: [Band]]
             let allEnglish: [Band]
             let allChinese: [Band]
+            let byLength: [Int: [Initial]]
+
+            // Everyone in a mixed group must also use it as the answer. Otherwise
+            // uncommon initials only appear as answers among common distractors.
+            func mixedPeers(for target: Option, choiceCount: Int) -> [Int]? {
+                guard let groups = byLength[target.englishLength], groups.count >= choiceCount,
+                      groups[0].nearby < choiceCount else { return nil }
+                var sparse = Array(groups.prefix { $0.nearby < choiceCount })
+                if sparse.count < choiceCount { sparse = groups.filter { $0.rows.count < choiceCount } }
+                if sparse.count < choiceCount { sparse = groups.filter { $0.rows.count <= choiceCount } }
+                guard sparse.count >= choiceCount, sparse.contains(where: { $0.letter == target.initial }) else { return nil }
+                return sparse.flatMap(\.rows)
+            }
         }
 
         let words: [StudyWord]
@@ -295,6 +320,16 @@ struct Exercise: Codable, Equatable {
         let positions: [String: Int]
         let neighbors: [Int]
         private let forms, senses: [String: [Int]]
+
+        // English labels don't reveal which sense was sampled. Two distractors
+        // that share a gloss in any of their senses still look synonymous.
+        func spellingsOverlap(_ i: Int, _ j: Int) -> Bool {
+            func overlaps(_ sense: Int) -> Bool {
+                let row = neighbors[options[sense].related]
+                return options[j].spellingSenses?.contains(where: row.contains) ?? row.contains(j)
+            }
+            return options[i].spellingSenses?.contains(where: overlaps) ?? overlaps(i)
+        }
 
         func related(to key: Keys) -> [Int] {
             var result = Set<Int>()
@@ -350,10 +385,26 @@ struct Exercise: Codable, Equatable {
                     for i in bands.indices { bands[i].groupSpellings(options) }
                     return bands
                 }
+                let lengths = initials.mapValues { Dictionary(grouping: $0) { options[$0].englishLength } }
+                let allEnglish = english(heads)
+                var byLength: [Int: [Pool.Initial]] = [:]
+                for band in allEnglish {
+                    let groups = Dictionary(grouping: band.rows) { options[$0].initial }
+                    let mixed = groups.map { letter, rows in
+                        let sizes = lengths[letter]!
+                        let nearby = band.range.compactMap { length -> Int? in
+                            guard sizes[length] != nil else { return nil }
+                            let range = (length - Self.lengthTolerance)...(length + Self.lengthTolerance)
+                            return range.reduce(0) { $0 + (sizes[$1]?.count ?? 0) }
+                        }
+                        return Pool.Initial(letter: letter, rows: rows, nearby: nearby.min()!)
+                    }.sorted { ($0.nearby, $0.rows[0]) < ($1.nearby, $1.rows[0]) }
+                    for length in band.range { byLength[length] = mixed }
+                }
                 byPart[part] = Pool(count: rows.count,
                     english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
-                    allEnglish: english(heads), allChinese: chinese(rows))
+                    allEnglish: allEnglish, allChinese: chinese(rows), byLength: byLength)
             }
             // Store rows contiguously and use the row number to deduplicate neighbors.
             var seen = Array(repeating: -1, count: words.count)
