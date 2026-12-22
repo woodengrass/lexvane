@@ -887,6 +887,99 @@ final class LexvaneTests: XCTestCase {
 }
 
 final class ReportInputTests: XCTestCase {
+    @MainActor
+    func testOneTapMissingReportKeepsTheConfirmedReceiptUntilErase() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var requests: [ReportPost] = []
+        let reports = MissingReports(folder: folder, channel: "本機", deliver: { post in
+            requests.append(post)
+            return .result(.received)
+        })
+        reports.enqueue([" new word "], version: "v1")
+        XCTAssertEqual(reports.status("new word"), .queued)
+        await reports.waitForIdle()
+        let sent = try XCTUnwrap(requests.first)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: String])
+        XCTAssertEqual(fields, ["id": sent.id, "kind": "missing", "issue": "未收錄", "term": "new word", "version": "v1"])
+        XCTAssertEqual(reports.status("new word"), .reported)
+        XCTAssertEqual(reports.receipts(for: "new word").map(\.id), [sent.id])
+
+        let reopened = MissingReports(folder: folder, channel: "本機", deliver: { _ in
+            XCTFail("A receipt must not cause another request.")
+            return .result(.failed)
+        })
+        XCTAssertEqual(reopened.status("NEW WORD"), .reported)
+        XCTAssertEqual(reopened.receipts(), reports.receipts())
+        try reopened.erase()
+        XCTAssertEqual(reopened.status("new word"), .unreported)
+        let afterErase = MissingReports(folder: folder, channel: "本機")
+        XCTAssertEqual(afterErase.status("new word"), .unreported)
+        XCTAssertEqual(afterErase.receipts(), [])
+    }
+
+    @MainActor
+    func testFailedMissingReportRetriesTheIdenticalRequestAfterRelaunch() async {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var attempts: [Data] = []
+        let reports = MissingReports(folder: folder, deliver: { post in
+            attempts.append(post.body)
+            return .result(.offline)
+        })
+        reports.enqueue(["Look Back"], version: "v1")
+        await reports.waitForIdle()
+        XCTAssertEqual(reports.status("look back"), .failed)
+        XCTAssertTrue(reports.receipts().isEmpty)
+        let reopened = MissingReports(folder: folder, deliver: { post in
+            attempts.append(post.body)
+            return .result(.received)
+        })
+        reopened.resume()
+        await reopened.waitForIdle()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(reopened.status("look back"), .failed)
+        reopened.enqueue(["look back"], version: "v2")
+        await reopened.waitForIdle()
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts.first, attempts.last)
+        XCTAssertEqual(reopened.status("look back"), .reported)
+    }
+
+    @MainActor
+    func testMissingReportAllSkipsReceiptsAndPacesMoreThanThirtyRequests() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var requests: [(Date, ReportPost)] = []
+        let terms = "abcdefghijklmnopqrstuvwxyz".map { "lexvane \($0)" } + "abcdefghij".map { "missing \($0)" }
+        let reports = MissingReports(folder: folder, now: { clock }, wait: { clock.addTimeInterval($0) }, deliver: { post in
+            requests.append((clock, post))
+            return requests.count == 31 ? .rateLimited : .result(.received)
+        })
+        let first = try XCTUnwrap(terms.first)
+        reports.enqueue([first], version: "v1")
+        await reports.waitForIdle()
+        reports.enqueue(terms + [first.uppercased(), "bad123"], version: "v1")
+        // A second surface can offer the same words while the first batch is queued.
+        reports.enqueue(terms, version: "v1")
+        await reports.waitForIdle()
+        let requested = try requests.map { request in
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: request.1.body) as? [String: String])
+            return try XCTUnwrap(fields["term"])
+        }
+        var expected = terms
+        expected.insert(terms[30], at: 30)
+        XCTAssertEqual(requested, expected)
+        let firstAttempt = try XCTUnwrap(requests.first)
+        let limited = try XCTUnwrap(requests.dropFirst(30).first)
+        let retried = try XCTUnwrap(requests.dropFirst(31).first)
+        XCTAssertEqual(limited.1.id, retried.1.id)
+        XCTAssertGreaterThan(limited.0.timeIntervalSince(firstAttempt.0), 60)
+        XCTAssertGreaterThan(retried.0.timeIntervalSince(limited.0), 60)
+        XCTAssertEqual(Set(reports.receipts().map(\.term)), Set(terms))
+    }
+
     func testBugReportRequestOmitsRemovedScreenshotAndKeepsRetryIdentity() throws {
         let screen = BugReportScreen.studyQuestion(4)
         let device = BugReportDevice(appVersion: "1.2", appBuild: "32", osVersion: "27.0", deviceModel: "iPhone18,1")

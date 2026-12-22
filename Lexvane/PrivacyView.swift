@@ -22,7 +22,7 @@ struct PrivacyView: View {
         List {
             Section {
                 summary("留在 iPhone", "查詢、學習、考試與設定。不需帳號，沒有廣告或追蹤。", icon: "iphone")
-                summary("按「送出」才傳送", "回報內容、相關詞條或裝置資訊；問題回報的截圖可移除。", icon: "paperplane")
+                summary("由你送出回報", "點缺詞旗標或「回報全部」會立即傳送缺詞、詞庫版本和類型。其他回報在表單按「送出」；問題回報的截圖可移除。", icon: "paperplane")
                 summary("回報保存 90 天", "只用於修正詞庫與排查問題。", icon: "clock")
                 summary("你的權利", "你或法定代理人可申請查閱、更正、停止使用或刪除回報。", icon: "hand.raised")
             }
@@ -102,8 +102,30 @@ private struct BundledPrivacyPolicyView: View {
 #endif
 
 struct ReportDeletionView: View {
+    var term: String? = nil
+    @Environment(MissingReports.self) private var reports
+
     var body: some View {
         List {
+            let receipts = reports.receipts(for: term)
+            if !receipts.isEmpty {
+                Section("缺詞回報收據") {
+                    ForEach(receipts) { receipt in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(receipt.term).font(.headline)
+                            Text(receipt.channel).foregroundStyle(.secondary)
+                            Text(receipt.id).textSelection(.enabled)
+                            Button {
+                                UIPasteboard.general.setItems([["public.utf8-plain-text": receipt.id]], options: [.localOnly: true])
+                            } label: {
+                                Label("複製回報編號", systemImage: "document.on.document")
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
             Section {
                 Label("附上收據中的回報編號", systemImage: "number")
                 Label("註明正式區或測試區", systemImage: "tray")
@@ -118,7 +140,7 @@ struct ReportDeletionView: View {
                 Text("請勿附上身分證件或學習備份。")
             }
         }
-        .navigationTitle("申請刪除回報")
+        .navigationTitle(term == nil ? "申請刪除回報" : "已回報")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -50,7 +50,17 @@ private struct StudyRoot: View {
     let catalog: Catalog
     let sources: [VocabularyPack.Source]
     let wordlist: VocabularyPack.Wordlist?
-    var storeFolder = URL.applicationSupportDirectory
+    let storeFolder: URL
+    @State private var missingReports: MissingReports
+
+    init(catalog: Catalog, sources: [VocabularyPack.Source], wordlist: VocabularyPack.Wordlist?,
+         storeFolder: URL = .applicationSupportDirectory) {
+        self.catalog = catalog
+        self.sources = sources
+        self.wordlist = wordlist
+        self.storeFolder = storeFolder
+        _missingReports = State(initialValue: MissingReports(folder: storeFolder))
+    }
     private enum Page: String { case dictionary, study, exams }
     private struct Routes: Codable {
         var dictionary: [String]
@@ -98,6 +108,8 @@ private struct StudyRoot: View {
                 }
             }
         }
+        .environment(missingReports)
+        .task { if ReportPost.endpoint != nil { missingReports.resume() } }
         .modifier(ShakeBugReporting(screen: bugReportScreen, presentingOtherSheet: settings))
         .onChange(of: scenePhase) { old, new in
             if old == .active {

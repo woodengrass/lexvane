@@ -305,8 +305,10 @@ private struct ExamEditor: View {
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
         let missing = draft.items.count - known.count
-        let unlisted = Set(draft.items.lazy.filter { $0.wordID == nil }.map { Catalog.key($0.term) })
+        let unlistedTerms = draft.items.filter { $0.wordID == nil }.map(\.term)
+        let unlisted = Set(unlistedTerms.map(Catalog.key))
         return Section {
+            ReportAllMissingButton(terms: unlistedTerms, version: session.catalog.version)
             ForEach(draft.rows) { row in
                 ImportSenseRow(row: row, unavailable: draft.unavailable.contains(row.id),
                                missingReportVersion: unlisted.contains(row.id) ? session.catalog.version : nil) {
@@ -439,13 +441,19 @@ private struct ExamDetail: View {
     }
 
     private func scopeList(_ list: ExamRoute.ScopeList, exam: StudyExam, progress: ExamProgress) -> some View {
-        List(list.items(in: exam, progress: progress), id: \.self) { item in
-            if let id = item.wordID, let word = session.catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
-                WordLabel(entry: word)
-            } else if list == .missing, item.wordID == nil {
-                UnlistedExamTerm(term: item.term, reportVersion: session.catalog.version)
-            } else {
-                LabeledContent(item.term, value: "未收錄")
+        let items = list.items(in: exam, progress: progress)
+        return List {
+            if list == .missing {
+                ReportAllMissingButton(terms: items.filter { $0.wordID == nil }.map(\.term), version: session.catalog.version)
+            }
+            ForEach(items, id: \.self) { item in
+                if let id = item.wordID, let word = session.catalog.dictionary[id]?.senses.first(where: { $0.id == id })?.study {
+                    WordLabel(entry: word)
+                } else if list == .missing, item.wordID == nil {
+                    UnlistedTermRow(term: item.term, reportVersion: session.catalog.version)
+                } else {
+                    LabeledContent(item.term, value: "未收錄")
+                }
             }
         }
         .navigationTitle(list.title)

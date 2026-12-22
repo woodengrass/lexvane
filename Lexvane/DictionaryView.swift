@@ -409,7 +409,7 @@ private struct EntryView: View {
     }
 }
 
-struct UnlistedExamTerm: View {
+struct UnlistedTermRow: View {
     let term: String
     let reportVersion: String?
 
@@ -439,7 +439,7 @@ struct ImportSenseRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if unavailable {
-                UnlistedExamTerm(term: row.term, reportVersion: missingReportVersion)
+                UnlistedTermRow(term: row.term, reportVersion: missingReportVersion)
             } else {
                 Text(row.term)
                     .font(.headline)
@@ -562,8 +562,9 @@ struct BatchView: View {
                 }
                 if !batch.missing.isEmpty {
                     Section("未收錄 · 不會加入") {
+                        ReportAllMissingButton(terms: batch.missing, version: session.catalog.version)
                         ForEach(batch.missing, id: \.self) { term in
-                            ReportButton(target: .missing(term), version: session.catalog.version, title: "回報缺詞：\(term)")
+                            UnlistedTermRow(term: term, reportVersion: session.catalog.version)
                         }
                     }
                 }

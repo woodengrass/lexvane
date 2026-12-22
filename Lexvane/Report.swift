@@ -61,19 +61,23 @@ enum ReportResult {
     }
 }
 
-struct ReportPost {
+struct ReportPost: Codable {
     #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
     static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
     static let receipt = "本機測試已收到回報"
+    static let channel = "本機測試"
     #elseif DEBUG
     static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
     static let receipt = "Lexvane 測試區已收到回報"
+    static let channel = "測試區"
     #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
     static let receipt = "已收到回報"
+    static let channel = "正式區"
     #else
     static let endpoint: URL? = nil
     static let receipt = ""
+    static let channel = ""
     #endif
 
     let id: String
@@ -142,16 +146,29 @@ struct ReportPost {
     }
 
     func send(to url: URL, transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> ReportResult {
+        switch await delivery(to: url, transport: transport) {
+        case .result(let result): result
+        case .rateLimited: .failed
+        }
+    }
+
+    enum Delivery {
+        case result(ReportResult)
+        case rateLimited
+    }
+
+    func delivery(to url: URL, transport: (URLRequest) async throws -> (Data, URLResponse) = Self.transmit) async -> Delivery {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         do {
             let (data, response) = try await transport(request)
-            guard let http = response as? HTTPURLResponse else { return .failed }
-            return result(status: http.statusCode, data: data)
+            guard let http = response as? HTTPURLResponse else { return .result(.failed) }
+            if http.statusCode == 429 { return .rateLimited }
+            return .result(result(status: http.statusCode, data: data))
         } catch {
-            return ReportResult(error: error)
+            return .result(ReportResult(error: error))
         }
     }
 
@@ -172,6 +189,196 @@ struct ReportPost {
                         newRequest request: URLRequest,
                         completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
             completionHandler(nil)
+        }
+    }
+}
+
+@MainActor @Observable final class MissingReports {
+    enum Status: Equatable { case unreported, failed, queued, sending, reported }
+
+    struct Receipt: Codable, Identifiable, Equatable {
+        let term: String
+        let id: String
+        let channel: String
+    }
+
+    private struct Saved: Codable {
+        var channel: String
+        var receipts: [String: [Receipt]] = [:]
+        var pending: [String: ReportPost] = [:]
+        var queue: [String] = []
+        var attempts: [Date] = []
+        var waitUntil: Date?
+
+        mutating func addReceipt(_ term: String, id: String) {
+            let key = term.lowercased()
+            let receipt = Receipt(term: key, id: id, channel: channel)
+            if receipts[key]?.contains(receipt) != true { receipts[key, default: []].append(receipt) }
+        }
+
+        mutating func finish(_ key: String, received: Bool) {
+            queue.removeFirst()
+            if received { pending[key] = nil }
+        }
+    }
+
+    private let folder: URL
+    private var file: URL { folder.appending(path: "receipts.json") }
+    private var saved: Saved
+    private let now: () -> Date
+    private let wait: (TimeInterval) async throws -> Void
+    private let deliver: (ReportPost) async -> ReportPost.Delivery
+    private var current: String?
+    private var storageFailed = false
+    private var failedToQueue: Set<String> = []
+    @ObservationIgnored private var worker: Task<Void, Never>?
+
+    init(folder: URL, channel: String = ReportPost.channel, now: @escaping () -> Date = Date.init,
+         wait: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+         deliver: @escaping (ReportPost) async -> ReportPost.Delivery = { post in
+             guard let url = ReportPost.endpoint else { return .result(.failed) }
+             return await post.delivery(to: url)
+         }) {
+        self.folder = folder.appending(path: "MissingReports", directoryHint: .isDirectory)
+        self.now = now
+        self.wait = wait
+        self.deliver = deliver
+        let previous = try? JSONDecoder().decode(Saved.self, from: Data(contentsOf: self.folder.appending(path: "receipts.json")))
+        if let previous, previous.channel == channel {
+            saved = previous
+        } else {
+            saved = Saved(channel: channel, receipts: previous?.receipts ?? [:])
+        }
+    }
+
+    func receipts(for term: String? = nil) -> [Receipt] {
+        if let term { return saved.receipts[term.lowercased()] ?? [] }
+        return saved.receipts.keys.sorted().flatMap { saved.receipts[$0] ?? [] }
+    }
+
+    func status(_ term: String) -> Status {
+        let key = term.lowercased()
+        if saved.receipts[key] != nil { return .reported }
+        if current == key { return .sending }
+        if saved.queue.contains(key), !storageFailed { return .queued }
+        if saved.pending[key] != nil || failedToQueue.contains(key) { return .failed }
+        return .unreported
+    }
+
+    func unreported(_ terms: [String]) -> [String] {
+        var seen = Set<String>()
+        return terms.compactMap { input in
+            guard let term = ReportTarget.missing(input).missingTerm, seen.insert(term.lowercased()).inserted else { return nil }
+            let status = status(term)
+            return status == .unreported || status == .failed ? term : nil
+        }
+    }
+
+    func enqueue(_ terms: [String], version: String) {
+        let terms = unreported(terms)
+        guard !terms.isEmpty else { return }
+        do {
+            try update { next in
+                for term in terms {
+                    let key = term.lowercased()
+                    guard !next.queue.contains(key),
+                          let post = next.pending[key] ?? ReportPost(.missing(term), version: version, issue: "未收錄", note: "")
+                    else { continue }
+                    next.pending[key] = post
+                    next.queue.append(key)
+                }
+            }
+            failedToQueue.subtract(terms.map { $0.lowercased() })
+            resume()
+        } catch {
+            failedToQueue.formUnion(terms.map { $0.lowercased() })
+        }
+    }
+
+    func resume() {
+        guard worker == nil, !saved.queue.isEmpty else { return }
+        storageFailed = false
+        worker = Task {
+            await drain()
+            if !Task.isCancelled { worker = nil }
+        }
+    }
+
+    func waitForIdle() async { await worker?.value }
+
+    func erase() throws {
+        if FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.removeItem(at: folder)
+        }
+        worker?.cancel()
+        worker = nil
+        saved = Saved(channel: saved.channel)
+        current = nil
+        storageFailed = false
+        failedToQueue.removeAll()
+    }
+
+    func recordReceipt(term: String, id: String) {
+        try? update { next in
+            next.addReceipt(term, id: id)
+            next.pending[term.lowercased()] = nil
+        }
+    }
+
+    private func update(_ change: (inout Saved) -> Void) throws {
+        var next = saved
+        change(&next)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var folder = folder
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try folder.setResourceValues(resources)
+        try JSONEncoder().encode(next).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        saved = next
+    }
+
+    private func drain() async {
+        // Persist the request and its place in the window before sending. A restart
+        // retries the same payload and ID even if the server already accepted it.
+        let window: TimeInterval = 61
+        do {
+            while !Task.isCancelled, let key = saved.queue.first {
+                guard let post = saved.pending[key], saved.receipts[key] == nil else {
+                    try update { $0.finish(key, received: true) }
+                    continue
+                }
+                let date = now()
+                let attempts = saved.attempts.filter { date.timeIntervalSince($0) < window }
+                let nextSlot = attempts.count >= 30 ? attempts[0].addingTimeInterval(window) : date
+                let delay = max(nextSlot, saved.waitUntil ?? date).timeIntervalSince(date)
+                if delay > 0 {
+                    try await wait(delay)
+                    continue
+                }
+                try update {
+                    $0.attempts = attempts + [date]
+                    $0.waitUntil = nil
+                }
+                current = key
+                let result = await deliver(post)
+                guard !Task.isCancelled else { return }
+                current = nil
+                try update { next in
+                    switch result {
+                    case .rateLimited:
+                        next.waitUntil = now().addingTimeInterval(window)
+                    case .result(.received):
+                        next.addReceipt(key, id: post.id)
+                        next.finish(key, received: true)
+                    case .result:
+                        next.finish(key, received: false)
+                    }
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            current = nil
+            storageFailed = true
         }
     }
 }
@@ -210,21 +417,122 @@ struct ReportButton: View {
     @State private var showing = false
 
     var body: some View {
-        if case .missing = target, target.missingTerm == nil {
-            EmptyView()
-        } else {
-            Group {
-                if case .entry = target {
-                    ReportFlag(title: title) { showing = true }
-                } else if iconOnly {
-                    ReportFlag(title: title) { showing = true }
-                        .buttonStyle(.borderless)
+        if case .missing = target {
+            if let term = target.missingTerm {
+                if ReportPost.endpoint != nil {
+                    MissingReportButton(term: term, version: version, iconOnly: iconOnly)
                 } else {
-                    Button(title, systemImage: "flag") { showing = true }
+                    formButton
                 }
             }
-            .sheet(isPresented: $showing) {
-                ReportView(target: target, version: version)
+        } else {
+            formButton
+        }
+    }
+
+    private var formButton: some View {
+        Group {
+            if case .entry = target {
+                ReportFlag(title: title) { showing = true }
+            } else if iconOnly {
+                ReportFlag(title: title) { showing = true }
+                    .buttonStyle(.borderless)
+            } else {
+                Button(title, systemImage: "flag") { showing = true }
+            }
+        }
+        .sheet(isPresented: $showing) {
+            ReportView(target: target, version: version)
+        }
+    }
+}
+
+private struct MissingReportButton: View {
+    let term: String
+    let version: String
+    let iconOnly: Bool
+    @Environment(MissingReports.self) private var reports
+    @State private var showDetails = false
+    @State private var showReceipt = false
+
+    var body: some View {
+        let status = reports.status(term)
+        let label = switch status {
+        case .unreported: "回報缺詞"
+        case .failed: "無法確認，重試"
+        case .queued: "等待送出"
+        case .sending: "回報中"
+        case .reported: "已回報"
+        }
+        let symbol = switch status {
+        case .unreported: "flag"
+        case .failed: "exclamationmark.circle"
+        case .queued: "clock"
+        case .sending: "flag"
+        case .reported: "checkmark.circle.fill"
+        }
+        let icon = Group {
+            if status == .sending { ProgressView() }
+            else { Image(systemName: symbol) }
+        }
+        Button {
+            if status == .reported { showReceipt = true }
+            else { reports.enqueue([term], version: version) }
+        } label: {
+            Group {
+                if iconOnly { icon }
+                else { Label { Text(label) } icon: { icon } }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(status == .sending || status == .queued)
+        .accessibilityLabel("\(label)：\(term)")
+        .accessibilityHint(accessibilityHint(status))
+        .accessibilityAction(named: Text("補充說明")) { showDetails = true }
+        .contextMenu {
+            Button("補充說明", systemImage: "square.and.pencil") { showDetails = true }
+        }
+        .sheet(isPresented: $showDetails) {
+            ReportView(target: .missing(term), version: version) { id in
+                reports.recordReceipt(term: term, id: id)
+            }
+        }
+        .sheet(isPresented: $showReceipt) {
+            NavigationStack {
+                ReportDeletionView(term: term)
+                    .toolbar { Button("完成") { showReceipt = false } }
+            }
+        }
+    }
+
+    private func accessibilityHint(_ status: MissingReports.Status) -> String {
+        switch status {
+        case .unreported, .failed: "未回報。點一下立即送出。"
+        case .reported: "查看回報編號。"
+        default: ""
+        }
+    }
+}
+
+struct ReportAllMissingButton: View {
+    let terms: [String]
+    let version: String
+    @Environment(MissingReports.self) private var reports
+
+    var body: some View {
+        if ReportPost.endpoint != nil, terms.compactMap({ ReportTarget.missing($0).missingTerm }).count > 1 {
+            let available = reports.unreported(terms)
+            if !available.isEmpty {
+                Button {
+                    reports.enqueue(available, version: version)
+                } label: {
+                    Label("回報全部（\(available.count)）", systemImage: "flag.2.crossed")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityHint("立即送出尚未回報的缺詞。")
             }
         }
     }
@@ -234,6 +542,7 @@ struct ReportView: View {
     let target: ReportTarget
     let version: String
     var localAnswer: (session: StudySession, id: UUID)?
+    var onReceipt: ((String) -> Void)? = nil
     static let pauseExplanation = "這次作答不計分。"
     @State private var confirmingPause = false
     @State private var saveFailed = false
@@ -296,7 +605,10 @@ struct ReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            result = await post.send()
+            let delivered = await post.send()
+            guard !Task.isCancelled else { return }
+            result = delivered
+            if delivered == .received { onReceipt?(post.id) }
             sending = nil
         }
     }
