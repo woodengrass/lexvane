@@ -417,6 +417,20 @@ struct Exercise: Codable, Equatable {
                         let length = options[row].englishLength
                         let lengths = byLength.keys.sorted { (abs($0 - length), $0) < (abs($1 - length), $1) }
                         var group = [row]
+                        var repeated: [Int]?
+                        // Compare visible labels: changing the sense behind a spelling
+                        // doesn't give the learner a fresh set of choices.
+                        func repeatsEveryTurn() -> Bool {
+                            group.contains { i in
+                                guard uses[i] == variants.count - 1 else { return false }
+                                return variants.allSatisfy { turn in
+                                    guard let previous = turn[i] else { return true }
+                                    return previous.allSatisfy { old in
+                                        group.contains { words[$0].word == words[old].word }
+                                    }
+                                }
+                            }
+                        }
                         func fill(_ rows: [Int], current: Bool, close: Bool = true) -> Bool {
                             for i in rows {
                                 if current && variants[variant][i] != nil { continue }
@@ -425,7 +439,11 @@ struct Exercise: Codable, Equatable {
                                     options[i].initial != options[$0].initial && compatible(i, $0, close: close)
                                 }) else { continue }
                                 group.append(i)
-                                if group.count == choiceCount { return true }
+                                if group.count == choiceCount {
+                                    if !repeatsEveryTurn() { return true }
+                                    if repeated == nil { repeated = group }
+                                    group.removeLast()
+                                }
                             }
                             return false
                         }
@@ -440,11 +458,14 @@ struct Exercise: Codable, Equatable {
                         if group.count < choiceCount {
                             for n in near { if fill(candidates[n]!, current: false) { break } }
                         }
-                        if group.count < choiceCount {
+                        // Keep a compatible close set if the only novel ones would
+                        // increase the length spread.
+                        if group.count < choiceCount, repeated == nil {
                             for n in lengths {
                                 if fill(candidates[n]!, current: false, close: false) { break }
                             }
                         }
+                        if group.count < choiceCount, let repeated { group = repeated }
                         if group.count == choiceCount {
                             for i in group {
                                 let slot = variants[variant][i] == nil ? variant : variants.firstIndex { $0[i] == nil }!
