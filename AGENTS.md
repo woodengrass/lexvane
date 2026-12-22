@@ -20,7 +20,7 @@
 - 初次或換版建立本機索引（先完成上列來源驗證及 S01 擷取）：`python3 tools/ContentKit/index_vocabulary.py`（Python 3.11+，只用標準函式庫）
 - 測試詞典與片語索引：`python3 -m unittest discover -s tools/ContentKit -p test_index_vocabulary.py`（新批次含片語證據，既有批次維持原稿與雜湊）
 - 準備剩餘詞條（每批新名稱；同時最多三批，先用 offset 0/25/50 全部備妥後逐批匯入）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --count 25 --offset 0`（可將 count 與 offset 換成 `--words WORD ...`）
-- 準備自選副詞（每批最多 25 詞，不列入大考中心覆蓋）：`python3 tools/ContentKit/index_vocabulary.py --adverbs WORD ...` 後執行 `xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --adverbs WORD ...`。
+- 準備自選詞（每批最多 25 詞，不列入大考中心覆蓋）：`python3 tools/ContentKit/index_vocabulary.py --additional POS WORD ...`（詞性用 `noun`、`adverb` 等；不同詞性可重複加 `--additional POS WORD ...`），後執行 `xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --additional WORD ...`。
 - 更新未匯入批次的規則及證據：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --refresh`（含原詞條版本未變的修訂批；僅改 input.json，保留原詞序及證據鍵值；作者更新 input_hash 和稿件後重審）
 - 已匯入詞條修訂（新批名、每批最多 25 詞）：`xcrun swift run --package-path tools/ContentKit contentkit vocabulary prepare --root content --batch "$BATCH" --revise --words WORD ...`（完整稿及獨立複核每義皆填 `sense_id`：同詞性同義沿用 current_article 的 ID，含改寫；新增、改義、改詞性、拆分或合併填 `"new"`，未沿用的舊義撤回）
 - 派稿：`shasum -a 256 "content/jobs/vocabulary/$BATCH/input.json"`（依 `content/prompts/vocabulary/writer.md` 讀此檔並寫同目錄 `draft.json`）

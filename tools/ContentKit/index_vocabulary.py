@@ -40,6 +40,11 @@ def phrase_heads(title, words):
 PARTICLES = set("a an the be of to for on off up in at by from into with over out about down through away".split())
 SKIP = set("archaic dated obsolete rare dialectal slang vulgar derogatory offensive euphemistic "
            "form-of alt-of nonstandard historical UK regional sexuality video-games".split())
+EDITORIAL_POS = {
+    "noun": {"n", "noun"}, "verb": {"v", "verb"}, "adjective": {"a", "s", "adj"},
+    "adverb": {"r", "adv"}, "pronoun": {"pron"}, "preposition": {"prep"},
+    "conjunction": {"conj"}, "determiner": {"det", "article"}, "interjection": {"intj"},
+}
 
 # A frequent spelling can have many unrelated definitions. Prefer these learner
 # uses when the pinned sense actually exists under that title (e.g. quit an
@@ -85,7 +90,7 @@ def wordnet(path, words, phrases, noun_bases):
                         evidence["S16:" + key] = f"{part}: {synsets[key]}"
 
 
-def wiktionary(path, words, phrases):
+def wiktionary(path, words, phrases, additional):
     # Gather example text once for ranking, including examples under other titles.
     examples = []
     noun_links = {}
@@ -101,6 +106,8 @@ def wiktionary(path, words, phrases):
             for texts in illustrations:
                 examples.extend(texts)
             bare = word in words
+            if word in additional and row["pos"] not in EDITORIAL_POS[additional[word]]:
+                continue
             if not bare and (row["pos"] in {"name", "proverb"} or not phrase_heads(word, words)):
                 continue
             forms = row.get("forms", []) if bare else []
@@ -181,8 +188,8 @@ def phrase_evidence(words, phrases, examples):
     return result
 
 
-def main(adverbs=()):
-    adverbs = sorted(set(adverbs))
+def main(additional=None):
+    additional = additional or {}
     sources = Path("content/sources")
     local = Path("content/coverage/local")
     registry = {r["source_id"]: r for r in map(json.loads, (sources / "registry.jsonl").read_text().splitlines())}
@@ -208,12 +215,12 @@ def main(adverbs=()):
             words[word] = {"forms": [], "evidence": {}}
             if "’" in word:
                 words[word.replace("’", "'")] = words[word]
-    for word in adverbs:
-        if not re.fullmatch(r"[a-z]+", word) or word in words:
-            raise SystemExit(f"invalid additional adverb: {word}")
+    for word, pos in additional.items():
+        if not re.fullmatch(r"[a-z]+", word) or word in words or pos not in EDITORIAL_POS:
+            raise SystemExit(f"invalid editorial headword or part of speech: {word} ({pos})")
         words[word] = {"forms": [], "evidence": {}}
     phrases = defaultdict(dict)
-    examples, noun_links = wiktionary(sources / "originals/S28", words, phrases)
+    examples, noun_links = wiktionary(sources / "originals/S28", words, phrases, additional)
     noun_bases = {base: {} for base in noun_links.values()}
     wordnet(sources / "originals/S16", words, phrases, noun_bases)
     by_head = phrase_evidence(words, phrases, examples)
@@ -245,18 +252,19 @@ def main(adverbs=()):
         entries[item["original_id"]] = dict(lemma=forms[0], variants=forms[1:], pos=item["pos"],
                                             forms=usage, reserved=conflicts, evidence=evidence)
     index = dict(versions=versions, coverageHash=digest(coverage), entries=entries, phrases=by_head)
-    if adverbs:
-        index["adverbs"] = {}
-        for word in adverbs:
-            evidence = {}
-            for key, text in words[word]["evidence"].items():
-                tags = text.split(":", 1)[0].split(", ")
-                if tags[0] in {"r", "adv"} and not SKIP.intersection(tags):
-                    evidence[key] = f"{word} · {text}"
-            if not evidence:
-                raise SystemExit(f"missing adverb evidence: {word}")
-            index["adverbs"][word] = dict(lemma=word, variants=[], pos="adv.", forms=[],
-                                          reserved=[], evidence=evidence)
+    if additional:
+        index["additional"] = {}
+    for word, pos in sorted(additional.items()):
+        evidence = {}
+        for key, text in words[word]["evidence"].items():
+            tags = text.split(":", 1)[0].split(", ")
+            if tags[0] in EDITORIAL_POS[pos] and not SKIP.intersection(tags):
+                evidence[key] = f"{word} · {text}"
+        if not evidence:
+            raise SystemExit(f"missing editorial evidence: {word} ({pos})")
+        forms = [f"{word}: {form}" for form in words[word]["forms"]]
+        index["additional"][word] = dict(lemma=word, variants=[], pos=pos, forms=forms,
+                                         reserved=[], evidence=evidence)
     target = local / "lexical.json"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")))
@@ -267,5 +275,14 @@ def main(adverbs=()):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--adverbs", nargs="+", default=[], help="additional editorial adverb headwords")
-    main(parser.parse_args().adverbs)
+    parser.add_argument("--additional", metavar=("POS", "WORD"), nargs="+", action="append", default=[],
+                        help="editorial headwords of a chosen part of speech; repeat for another part of speech")
+    additional = {}
+    for pos, *words in parser.parse_args().additional:
+        if pos not in EDITORIAL_POS or not words:
+            parser.error("--additional needs a part of speech (" + ", ".join(EDITORIAL_POS) + ") and at least one word")
+        for word in words:
+            if word in additional:
+                parser.error(f"duplicate editorial headword: {word}")
+            additional[word] = pos
+    main(additional)

@@ -40,11 +40,12 @@ final class VocabularyRevisionTests: XCTestCase {
                                                  "S28:1.3": "glim · noun: a spark", "S28:1.4": "glim · noun: a hint"]]
         let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
                                      "evidence": ["S28:2.2": "lumo · noun: a light"]]
-        let adverb: [String: Any] = ["lemma": "softly", "pos": "adv.", "forms": [], "variants": [], "reserved": [],
-                                     "evidence": ["S28:3.1": "softly · adv: in a quiet voice"]]
+        let noun: [String: Any] = ["lemma": "kindness", "pos": "noun", "forms": ["kindness: kindnesses (plural)"],
+                                   "variants": [], "reserved": [],
+                                   "evidence": ["S28:3.1": "kindness · noun: a kind act"]]
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
                                      "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
-                                     "adverbs": ["softly": adverb],
+                                      "additional": ["kindness": noun],
                                      "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
         try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
         for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
@@ -67,15 +68,14 @@ final class VocabularyRevisionTests: XCTestCase {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
-                    "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "輕聲地": "S28:3.1"]
+                     "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "善行": "S28:3.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
             var sense: [String: Any] = ["meaning": meaning, "pos": pos,
                     "priority": meaning == supplementary ? "supplementary" : "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
-                        "english": pos == "adverb" ? "She spoke softly." : example,
-                        "translation": pos == "adverb" ? "她輕聲說話。" : "看見了\(meaning)。"]]]]
+                        "english": example, "translation": "看見了\(meaning)。"]]]]
             sense["sense_id"] = ids[meaning]
             sense["replaces"] = replaces[meaning]
             return sense
@@ -155,7 +155,7 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(packet.entries.first?.currentArticle?.senses.compactMap(\.senseId), source.reversed().map(\.id))
     }
 
-    func testExplicitAdverbImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {
+    func testEditorialNounImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {
         try setUpBatch()
         try prepare("initial", revision: false)
         try submit("initial", ["微光"])
@@ -164,28 +164,32 @@ final class VocabularyRevisionTests: XCTestCase {
         let release = root.appendingPathComponent("vocabulary/release.json")
         let before = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
         let command = ["prepare", "--root", root.path, "--batch", "additional"]
-        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--words", "softly"]))
-        try VocabularyBatch.run(command + ["--adverbs", "softly"])
+        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--words", "kindness"]))
+        try VocabularyBatch.run(command + ["--additional", "kindness"])
         try VocabularyBatch.run(command + ["--refresh"])
-        XCTAssertThrowsError(try submit("additional", ["輕聲地"], lemma: "softly")) {
-            XCTAssertEqual(($0 as? ContractFailure)?.reason, "missing_adverb:softly")
+        XCTAssertThrowsError(try submit("additional", ["善行"], lemma: "kindness", pos: "adverb")) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_editorial_pos:kindness")
         }
-        try submit("additional", ["輕聲地"], lemma: "softly", pos: "adverb")
+        XCTAssertThrowsError(try submit("additional", ["善行"], lemma: "kindness", supplementary: "善行")) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_editorial_pos:kindness")
+        }
+        try submit("additional", ["善行"], lemma: "kindness", aliases: ["kindnesses"])
         let after = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
         XCTAssertEqual(after.privateMappings, before.privateMappings)
         XCTAssertEqual(after.denominator, before.denominator)
         XCTAssertEqual(try Data(contentsOf: map), mapBefore)
         let result = try pack()
-        let added = try XCTUnwrap(result.words.first { $0.word == "softly" })
-        XCTAssertEqual(result.index["softly"], [added.id])
-        XCTAssertEqual(added.partOfSpeech, "副詞")
+        let added = try XCTUnwrap(result.words.first { $0.word == "kindness" })
+        XCTAssertEqual(result.index["kindness"], [added.id])
+        XCTAssertEqual(result.index["kindnesses"], [added.id])
+        XCTAssertEqual(added.partOfSpeech, "名詞")
         let records = root.appendingPathComponent("vocabulary/records.jsonl")
         let sense = try XCTUnwrap(CKJSONL.readLines(at: records).map { try ContractJSON.decode(Data($0.utf8)) }
             .first { $0.recordId == added.id })
         guard case .sense(let record) = sense else { return XCTFail("Expected a sense") }
         XCTAssertEqual(record.payload.sourceRefs.map(\.sourceId), ["S28"])
-        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--adverbs", "softly"])) {
-            XCTAssertEqual(($0 as? ContractFailure)?.reason, "unavailable_or_already_imported:softly")
+        XCTAssertThrowsError(try VocabularyBatch.run(command + ["--additional", "kindness"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "unavailable_or_already_imported:kindness")
         }
     }
 
