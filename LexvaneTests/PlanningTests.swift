@@ -246,6 +246,49 @@ final class PlanningTests: XCTestCase {
                   meaning: meaning, example: "", translation: "")
     }
 
+    func testChoicesKeepTheGlossAfterAQualifierAndUseTheHeadwordsPart() {
+        let act = option("act", "（戲劇的）一幕")
+        let other = [option("book", "書"), option("cat", "貓"), option("desk", "書桌")]
+        let merged = StudyWord(id: "a", word: "adjust", aliases: ["adjustment"], partOfSpeech: "動詞・名詞（adjustment）",
+                               meaning: "調整", example: "", translation: "")
+        let verbs = ["book", "cut", "dance"].map {
+            StudyWord(id: $0, word: $0, aliases: [], partOfSpeech: "動詞", meaning: "義\($0)", example: "", translation: "")
+        }
+        for (target, peers) in [(act, other), (merged, verbs)] {
+            let catalog = Catalog(words: [target] + peers, version: "parts")
+            let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(catalog.words.map(\.id)), exams: [],
+                                                 memory: MemoryModel(), at: now)
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: target, words: catalog.words, step: 0, mode: .choice, direction: direction,
+                                             scope: candidates.snapshot(memory: MemoryModel(), at: now))
+                XCTAssertEqual(Set(question.options.map(\.id)), Set(catalog.words.map(\.id)))
+            }
+        }
+    }
+
+    func testEquivalentChineseOptionsConflictInBothDirections() {
+        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線")] {
+            let target = option("a", left)
+            let group = [target, option("b", right), option("c", "明亮"), option("d", "紅色")]
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: target, words: group, step: 0, mode: .choice, direction: direction)
+                XCTAssertEqual(question.mode, .card, "\(left) / \(right)")
+            }
+        }
+    }
+
+    func testIntrinsicLettersThatRevealTheAnswerUseCardsInBothDirections() {
+        let shirt = option("T-shirt", "T 恤")
+        let pool = [shirt, option("car", "汽車"), option("book", "書"), option("dog", "狗")]
+        let catalog = Catalog(words: pool, version: "intrinsic letter")
+        for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+            let saved = Exercise(entry: shirt, mode: .choice, direction: direction, options: pool)
+            XCTAssertFalse(saved.unambiguous(in: catalog))
+            XCTAssertEqual(Exercise.make(entry: shirt, words: pool, step: 0, mode: .choice, direction: direction).mode, .card)
+            XCTAssertEqual(Exercise.make(entry: pool[1], words: pool, step: 0, mode: .choice, direction: direction).mode, .choice)
+        }
+    }
+
     func testEnglishOptionsShareInitialAndLengthWhenPossible() {
         let entry = option("Delta", "三角洲")
         let peers = ["dance", "debut", "delay", "depth", "diary", "doubt", "draft", "dream"]
@@ -282,7 +325,7 @@ final class PlanningTests: XCTestCase {
         let sparse = ["queer", "quick", "quiet", "ivory", "jolly", "young"]
         let nearby = ["inside", "immune", "insect", "junior", "joyous", "joyful", "yearly", "yellow", "yogurt"]
         let dense = ["a", "b", "c", "d"].flatMap { initial in (10..<25).map { "\(initial)rd\($0)" } }
-        let pool = (sparse + nearby + dense).map { option($0, "義\($0)") }
+        let pool = (sparse + nearby + dense).enumerated().map { option($1, "義\($0)") }
         let cache = Exercise.OptionCache()
         for entry in pool.prefix(sparse.count) {
             let q = Exercise.make(entry: entry, words: pool, step: 0, mode: .choice,
@@ -294,9 +337,9 @@ final class PlanningTests: XCTestCase {
     }
 
     func testMixedQuestionsCanChangeOptionsAfterPausingAGroup() {
-        let sparse = ["nice", "sure", "true", "very"].map { option($0, "義\($0)") }
+        let sparse = ["nice", "sure", "true", "very"].enumerated().map { option($1, "義\($0)") }
         let dense = ["a", "b", "c", "d"].flatMap { initial in
-            (10..<20).map { option("\(initial)x\($0)", "義\(initial)\($0)") }
+            (10..<20).map { option("\(initial)x\($0)", "義\(initial)・\($0)") }
         }
         let pool = sparse + dense
         let cache = Exercise.OptionCache()

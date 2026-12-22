@@ -28,16 +28,16 @@ final class ExamTests: XCTestCase {
         }
     }
 
-    func testConfirmationRequiresAnExplicitSenseAndCollapsesAliases() {
+    func testExamDefaultsToFirstCoreSenseAndCollapsesAliases() {
         let other = StudyWord(id: "carry", word: "take", aliases: [], partOfSpeech: "v.",
                               meaning: "拿", example: "", translation: "")
         let scope = ExamScope(catalog: Catalog(words: [word, other], version: "test"))
-        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:]).map(\.item)
-        XCTAssertEqual(items, [.init(term: "TAKE", wordID: nil), .init(term: "take", wordID: "ride"),
-                               .init(term: "café", wordID: nil)])
-        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "ride"]).compactMap(\.item.wordID), ["ride"])
-        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": "carry"]).compactMap(\.item.wordID),
-                       ["carry", "ride"])
+        let items = scope.resolve(" TAKE \ntook\ncafé\nCafe\u{301}", selections: [:]).items
+        XCTAssertEqual(items, [.init(term: "take", wordID: "ride"), .init(term: "café", wordID: nil)])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": ["ride"]]).items.compactMap(\.wordID), ["ride"])
+        XCTAssertEqual(scope.resolve("take\ntook", selections: ["take": ["ride", "carry"]]).items.compactMap(\.wordID),
+                       ["ride", "carry"])
+        XCTAssertTrue(scope.resolve("take", selections: ["take": []]).items.isEmpty)
     }
 
     func testReenteringAWithdrawnSenseReplacesItsExamRow() {
@@ -46,37 +46,55 @@ final class ExamTests: XCTestCase {
         let other = ExamItem(term: "unknown", wordID: nil)
         let replacement = ExamItem(term: "take", wordID: "ride")
         let kept = [withdrawn, other]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
-        XCTAssertEqual(scope.resolve("TAKE", selections: [:], keeping: kept).map(\.item), [replacement, other])
-        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item), [replacement, other])
-        let removed = scope.removing(replacement, from: "TAKE\ntook", selections: [:], keeping: kept)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).items, kept)
+        XCTAssertEqual(scope.resolve("TAKE", selections: [:], keeping: kept).items, [replacement, other])
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).items, [replacement, other])
+        let removed = scope.removing("take", from: "TAKE\ntake", keeping: kept)
         XCTAssertEqual(removed.kept, [other])
         XCTAssertEqual(removed.text, "")
 
         let stillUnlisted = ExamScope(catalog: Catalog(words: [], version: "new"))
-        XCTAssertEqual(stillUnlisted.resolve("TAKE", selections: [:], keeping: kept).map(\.item), kept)
-        let removedUnlisted = stillUnlisted.removing(withdrawn, from: "TAKE", selections: [:], keeping: kept)
+        XCTAssertEqual(stillUnlisted.resolve("TAKE", selections: [:], keeping: kept).items, kept)
+        let removedUnlisted = stillUnlisted.removing("take", from: "TAKE", keeping: kept)
         XCTAssertEqual(removedUnlisted.kept, [other])
         XCTAssertEqual(removedUnlisted.text, "")
     }
 
     func testPreviewUpgradeOnlyMergesMissingTermsWhenAddedAgain() {
         let old = ExamScope(catalog: Catalog(words: StudyWord.previewWords, version: "demo-2"))
-        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:]).map(\.item)
+        let kept = old.resolve("HABITATS\nabandon\nhabitat\nunknown", selections: [:]).items
         let scope = ExamScope(catalog: .preview)
         let habitat = ExamItem(term: "habitat", wordID: "demo-13")
         let expected = [habitat, ExamItem(term: "abandon", wordID: "demo-01"),
                         ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
-        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept).map(\.item), expected)
-        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept).map(\.item), expected)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).items, kept)
+        XCTAssertEqual(scope.resolve("Habitat", selections: [:], keeping: kept).items, expected)
+        XCTAssertEqual(scope.resolve("habitats", selections: [:], keeping: kept).items, expected)
     }
 
     func testSavedSenseDoesNotFillNewlyRecognizedAliasOnRename() {
         let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
         let kept = [ExamItem(term: "take", wordID: "ride"), ExamItem(term: "took", wordID: nil),
                     ExamItem(term: "unknown", wordID: nil)]
-        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).map(\.item), kept)
+        XCTAssertEqual(scope.resolve("", selections: [:], keeping: kept).items, kept)
+    }
+
+    func testEditingSavedScopeKeepsExactSingleOrMultipleSenses() throws {
+        let senses = Catalog.preview.search("charge")
+        let first = try XCTUnwrap(senses.first)
+        let later = try XCTUnwrap(senses.last)
+        let scope = ExamScope(catalog: Catalog(senses: [.init(first), .init(later, isFoundational: false)], version: "test"))
+        let savedLater = ExamItem(term: "CHARGE", wordID: later.id)
+        let savedFirst = ExamItem(term: "charge", wordID: first.id)
+        let unavailable = ExamItem(term: "missing", wordID: "withdrawn")
+        let single = scope.resolve("", selections: [:], keeping: [savedLater, unavailable])
+        XCTAssertEqual(single.items, [savedLater, unavailable])
+        XCTAssertEqual(single.rows.first?.selected, [later.id])
+        let multiple = scope.resolve("", selections: [:], keeping: [savedLater, unavailable, savedFirst])
+        XCTAssertEqual(multiple.items, [savedLater, unavailable, savedFirst])
+        XCTAssertEqual(multiple.rows.first?.selected, [first.id, later.id])
+        let edited = scope.resolve("", selections: ["charge": [first.id]], keeping: multiple.items)
+        XCTAssertEqual(edited.items, [unavailable, savedFirst])
     }
 
     func testAddingUniqueAliasLeavesAmbiguousHeadwordUnresolved() {
@@ -86,7 +104,7 @@ final class ExamTests: XCTestCase {
         let take = ExamItem(term: "take", wordID: nil)
         let unknown = ExamItem(term: "unknown", wordID: nil)
         let kept = [take, ExamItem(term: "took", wordID: nil), unknown]
-        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).map(\.item),
+        XCTAssertEqual(scope.resolve("took", selections: [:], keeping: kept).items,
                        [take, ExamItem(term: "take", wordID: "ride"), unknown])
     }
 
@@ -128,8 +146,7 @@ final class ExamTests: XCTestCase {
         let exposure = try XCTUnwrap(session.memory.status(word.id, direction: .englishToChinese, at: date).lastExposure)
 
         let scope = ExamScope(catalog: catalog)
-        let draft = scope.removing(studied, from: "took", selections: [:], keeping: original.items)
-        let items = scope.resolve(draft.text, selections: [:], keeping: draft.kept).map(\.item)
+        let items = scope.resolve("took", selections: ["take": [], "took": []], keeping: original.items).items
         try session.saveExam(StudyExam(id: original.id, name: original.name, deadline: original.deadline,
                                        timeZoneID: original.timeZoneID, items: items))
 

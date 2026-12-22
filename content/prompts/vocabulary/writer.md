@@ -4,7 +4,11 @@
 
 依序為每個 lemma 撰寫。新詞從零撰寫；有 current_article 就按修訂規則交回完整詞條，清除片語義，僅補常用或常考搭配。出題只顯示單字，遮住括號與上下文檢查譯義。rain「雨」可以收 heavy rain「大雨」；after 不能答「照顧（look after）」，give 不能答「放棄（give up）」。這些片語也不可寫入搭配、別名或拿來示範另一個單字義。僅 few 的 a few、little 的 a little 例外，須在例句明示完整形式。a lot、at least、after all 留給後續獨立片語。
 
-僅修訂批：下方格式的每個 sense 加上 `sense_id`，同義沿用 current_article 的原值，新增、改義、改詞性、拆分或合併一律填 `"new"`。撤回時一併刪去沒有保留義項支持的詞形。
+同義跨詞性合寫，例如 `{"pos":"verb","additional_pos":["noun"]}`，每個例句和搭配另填 `"pos":"verb"` 或 `"pos":"noun"`，每種詞性都要有例句。名詞另用不同拼法時在該義填 `noun_form`，單字測試以實際用字為準。
+
+僅修訂批：下方格式的每個 sense 加上 `sense_id`，同義沿用 current_article 的原值，新增、改義、改詞性、拆分或合併一律填 `"new"`。合併時列出 `replaces`；沿用時照抄原有的 `replaces`。撤回時一併刪去沒有保留義項支持的詞形。
+
+撤銷誤合時，每個還原的義項用 `"new"`，各自的 `replaces` 只列合併前對應的一個舊義識別碼。
 
 `meaning` 不寫英文註解或拉丁字母；只有政策所列的固定中文名稱例外。原註解若涉及義項區別，改用繁中（如「我（受格）」），避免同一詞條出現完全相同的釋義。
 

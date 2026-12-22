@@ -23,6 +23,8 @@ content/jobs/
 # CEEC mappings and the reviewed pack inputs stay on the development machine.
 content/vocabulary/*
 !content/vocabulary/dictionary.jsonl
+!content/vocabulary/choice-overlaps.json
+!content/vocabulary/spelling-preferences.json
 content/reviews/*
 !content/reviews/REVIEW-INSTRUCTIONS.md
 # Current-tree triage packet: reproducible via `contentkit reports

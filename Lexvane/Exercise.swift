@@ -1,6 +1,39 @@
 import Foundation
 import Synchronization
 
+extension StudyWord {
+    // Use one shared grammatical role for the whole question. An annotated
+    // noun belongs to a different spelling (adjust → adjustment).
+    var choicePart: String {
+        guard partOfSpeech.contains("・") else { return partOfSpeech }
+        return partOfSpeech.split(separator: "・").first { !$0.contains("（") }.map(String.init) ?? partOfSpeech
+    }
+
+    var choiceMeanings: [String] {
+        // Ignore usage notes wherever they occur, including their internal
+        // punctuation. The remaining text is what two options can share.
+        var depth = 0
+        let text = meaning.unicodeScalars.filter { scalar in
+            switch scalar {
+            case "（", "(": depth += 1; return false
+            case "）", ")":
+                if depth > 0 { depth -= 1 }
+                return false
+            default: return depth == 0
+            }
+        }
+        return text.split { ";；、，,／/\n".unicodeScalars.contains($0) }.compactMap {
+            var gloss = String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if gloss.hasSuffix("的"), gloss.count > 1 { gloss.removeLast() }
+            // 有傳染性 and 會傳染 describe the same property.
+            if gloss.hasPrefix("有"), gloss.hasSuffix("性"), gloss.count >= 4 {
+                gloss = "會" + gloss.dropFirst().dropLast()
+            }
+            return gloss.isEmpty ? nil : gloss
+        }
+    }
+}
+
 struct Exercise: Codable, Equatable {
     enum Mode: String, Codable { case card, choice, delayed }
     enum Direction: String, Codable { case englishToChinese, chineseToEnglish }
@@ -18,6 +51,21 @@ struct Exercise: Codable, Equatable {
 
     var questionID: QuestionID {
         QuestionID(entryID: entry.id, direction: direction, optionIDs: Set(options.map(\.id)))
+    }
+
+    // A saved question may now have different labels on either side.
+    func unambiguous(in catalog: Catalog) -> Bool {
+        guard mode != .card else { return true }
+        let index = catalog.optionCache.index(for: catalog.words)
+        guard let target = index.positions[entry.id], !index.options[target].revealsAnswer,
+              questionID.optionIDs.contains(entry.id), questionID.optionIDs.count == options.count else { return false }
+        let rows = options.compactMap { index.positions[$0.id] }
+        let english = direction == .chineseToEnglish
+        return rows.count == options.count && rows.indices.allSatisfy { i in
+            rows[..<i].allSatisfy { j in
+                index.compatible(rows[i], j, english: english, distractors: rows[i] != target && j != target)
+            }
+        }
     }
 
     var prompt: String {
@@ -97,7 +145,7 @@ struct Exercise: Codable, Equatable {
             current.candidates.exams[entry.id]?.first { $0.deadline > current.date }?.index
         }
         let index = exam ?? scope?.candidates.familiar ?? cache?.index(for: words) ?? OptionIndex(words)
-        guard let pool = index.byPart[entry.partOfSpeech], pool.count >= choiceCount - 1 else { return nil }
+        guard let pool = index.byPart[entry.choicePart], pool.count >= choiceCount - 1 else { return nil }
         let target: Option
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
@@ -111,7 +159,7 @@ struct Exercise: Codable, Equatable {
             target = keys.option
             related = index.related(to: keys)[...]
         }
-        guard target.valid else { return nil }
+        guard target.valid, !target.revealsAnswer else { return nil }
 
         // Swift's hashValue changes between launches.
         var id = entry.id
@@ -307,7 +355,7 @@ struct Exercise: Codable, Equatable {
             let options = index.options
             let target = options[row]
             let length = english ? target.englishLength : target.chineseLength
-            let all = index.byPart[index.words[row].partOfSpeech]!
+            let all = index.byPart[index.words[row].choicePart]!
             let inside = exam == nil ? nil : Set(pool.rows)
             var matching = [Int](), other = [Int]()
             var initials = Set<Character?>()
@@ -335,9 +383,9 @@ struct Exercise: Codable, Equatable {
                     let i = rows[j], candidate = options[i]
                     let cost = inside?.contains(i) == false ? 1 : 0
                     if cost > outside { continue }
-                    // Matching rows are selected first. With just one
-                    // match left and none selected yet, it must be inside.
-                    if cost == 1 && needed == 1 && result.isEmpty { continue }
+                    // An out-of-exam option is easy to eliminate. Only use one
+                    // when every remaining distractor matches the answer's practice state.
+                    if cost == 1 && needed > 0 && needed + result.count < count { continue }
                     if english {
                         guard (candidate.initial == target.initial) == same,
                               same || !result.contains(where: { options[$0].initial == candidate.initial }) else { continue }
@@ -357,7 +405,8 @@ struct Exercise: Codable, Equatable {
                 return false
             }
             for needed in stride(from: min(matching.count, count), through: 1, by: -1) {
-                for outside in 0...(exam == nil ? 0 : 1) where needed <= matchingInside + outside {
+                let canSupplement = exam != nil && count > 1 && needed >= count - 1 && matchingInside >= count - 1
+                for outside in 0...(canSupplement ? 1 : 0) where needed <= matchingInside + outside {
                     for close in [true, false] {
                         if search(needed, outside, true, close) { return result }
                         if english && initials.count >= count && search(needed, outside, false, close) { return result }
@@ -490,9 +539,9 @@ struct Exercise: Codable, Equatable {
         func spellingsOverlap(_ i: Int, _ j: Int) -> Bool {
             func overlaps(_ sense: Int) -> Bool {
                 let row = neighbors[options[sense].related]
-                return options[j].spellingSenses?.contains(where: row.contains) ?? row.contains(j)
+                return options[j].sameWord?.contains(where: row.contains) ?? row.contains(j)
             }
-            return options[i].spellingSenses?.contains(where: overlaps) ?? overlaps(i)
+            return options[i].sameWord?.contains(where: overlaps) ?? overlaps(i)
         }
 
         func compatible(_ i: Int, _ j: Int, close: Bool = false, english: Bool = true, distractors: Bool = false) -> Bool {
@@ -659,7 +708,7 @@ struct Exercise: Codable, Equatable {
 
         private static func pools(_ indices: some Sequence<Int>, words: [StudyWord], options: [Option]) -> [String: Pool] {
             var pools = [String: Pool]()
-            for (part, rows) in Dictionary(grouping: indices, by: { words[$0].partOfSpeech }) {
+            for (part, rows) in Dictionary(grouping: indices, by: { words[$0].choicePart }) {
                 // English displays one label per spelling. Chinese displays the actual sense.
                 var seen = Set<Int>()
                 let heads = rows.filter { seen.insert(options[$0].spellingSenses?.first ?? $0).inserted }
@@ -709,7 +758,7 @@ struct Exercise: Codable, Equatable {
             if positions.count != words.count {
                 for i in words.indices { options[i].id = positions[words[i].id]! }
             }
-            for rows in Dictionary(grouping: words.indices, by: { words[$0].partOfSpeech }).values {
+            for rows in Dictionary(grouping: words.indices, by: { words[$0].choicePart }).values {
                 for family in Dictionary(grouping: rows, by: { keys[$0].forms.first }).values where family.count > 1 {
                     for i in family { options[i].spellingSenses = family }
                 }
@@ -772,20 +821,17 @@ struct Exercise: Codable, Equatable {
                 return text.lowercased()
             }
             let spelling = normalized(word.word)
+            // An intrinsic letter (e.g. T in T 恤 and T-shirt) can reveal
+            // which word or Chinese label to choose.
+            let latinTokens = word.meaning.split { !$0.isASCII || !$0.isLetter }.map { $0.lowercased() }
+            let revealsAnswer = !latinTokens.isEmpty && spelling.split { !$0.isASCII || !$0.isLetter }.contains {
+                latinTokens.contains(String($0))
+            }
             var forms = [spelling]
             for alias in word.aliases { forms.append(normalized(alias)) }
             forms.removeAll(where: \.isEmpty)
             self.forms = forms
-            let scalars = word.meaning.unicodeScalars
-            let fragments = scalars.split { scalar in
-                switch scalar {
-                case ";", "；", "、", "，", ",", "／", "/", "\n":
-                    return true
-                default:
-                    return false
-                }
-            }
-            senses = fragments.map { normalized(String($0)) }.filter { !$0.isEmpty }
+            senses = word.choiceMeanings
             // Separator matching uses scalars, whereas format matching uses
             // Character equivalence (for example, Greek question mark equals ";").
             var chineseLength = 0
@@ -796,7 +842,7 @@ struct Exercise: Codable, Equatable {
             }
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
                             valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
-                            hasSemicolon: hasSemicolon,
+                            hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer,
                             englishLength: word.word.count, chineseLength: chineseLength)
         }
     }
@@ -810,6 +856,7 @@ struct Exercise: Codable, Equatable {
         let valid: Bool
         let initial: Character?
         let hasSemicolon: Bool
+        let revealsAnswer: Bool
         let englishLength: Int
         let chineseLength: Int
 

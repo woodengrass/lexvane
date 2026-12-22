@@ -14,10 +14,13 @@ extension VocabularyBatch {
         var registrations: [IdentityRegistration] = []
         var revisions: [IdentityObservation] = []
         var withdrawn = [String]()
+        var merges = [String: [String]]()
+        var restorations = [String: [String: String]]()
         var replacements = [String: String]()
 
         func updateLedger(at url: URL) throws {
-            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(), at: url)
+            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(),
+                                     merging: merges, restoring: restorations, at: url)
         }
 
         func replaceArticles() throws {
@@ -63,36 +66,65 @@ extension VocabularyBatch {
             let word = article.lemma
             let fromWordlist = packet.additionalAdverbs != true
             if !fromWordlist {
-                guard article.senses.allSatisfy({ $0.pos == .adverb }),
+                guard article.senses.allSatisfy({ $0.parts == [.adverb] }),
                       article.senses.contains(where: { $0.priority == .foundational }) else {
                     throw ContractFailure("missing_adverb:\(word)")
                 }
             }
             guard !article.senses.isEmpty, decisions.count == article.senses.count,
-                  Set(article.senses.map { "\($0.pos.rawValue):\($0.meaning)" }).count == decisions.count else {
+                  Set(article.senses.map(\.meaning)).count == decisions.count else {
                 throw ContractFailure("missing_or_duplicate_senses:\(word)")
             }
             let id = previous?.entry.recordId ?? "lx:word:\(UUID().uuidString.lowercased())"
             var claimed = Set<String>()
+            var splits = [String: [Int]]()
             let matches = try article.senses.indices.map { j -> Int? in
                 let definition = article.senses[j]
                 let invalid = ContractFailure("invalid_sense_identity:\(word)#\(j + 1)")
-                guard definition.senseId == decisions[j].senseId else { throw invalid }
+                guard definition.senseId == decisions[j].senseId, definition.replaces == decisions[j].replaces else { throw invalid }
                 guard let previous else {
-                    guard definition.senseId == nil else { throw invalid }
+                    guard definition.senseId == nil, definition.replaces == nil else { throw invalid }
                     return nil
                 }
                 guard let key = definition.senseId else { throw invalid }
-                if key == "new" { return nil }
+                if key == "new" {
+                    if let ids = definition.replaces {
+                        if ids.count == 1, let parent = previous.article.senses.first(where: {
+                            $0.replaces?.contains(ids[0]) == true
+                        })?.senseId {
+                            splits[parent, default: []].append(j)
+                            return nil
+                        }
+                        let originals = previous.senses.filter { ids.contains($0.recordId) }
+                        guard ids.count >= 2, originals.count == ids.count,
+                              Set(originals.flatMap { $0.payload.parts }) == Set(definition.parts),
+                              ids.allSatisfy({ claimed.insert($0).inserted }) else { throw invalid }
+                    }
+                    return nil
+                }
                 guard let index = previous.senses.firstIndex(where: { $0.recordId == key }),
-                      previous.senses[index].payload.pos == definition.pos,
+                      Set(previous.senses[index].payload.parts) == Set(definition.parts),
+                      previous.article.senses[index].replaces == definition.replaces,
                       claimed.insert(key).inserted else { throw invalid }
                 return index
             }
             let ids = matches.map { index in
                 index.flatMap { previous?.senses[$0].recordId } ?? "lx:sense:\(UUID().uuidString.lowercased())"
             }
-            for j in ids.indices { article.senses[j].senseId = ids[j] }
+            for (parent, indices) in splits {
+                guard claimed.insert(parent).inserted,
+                      let original = previous?.article.senses.first(where: { $0.senseId == parent }),
+                      Set(indices.flatMap { article.senses[$0].parts }) == Set(original.parts) else {
+                    throw ContractFailure("invalid_sense_split:\(word)")
+                }
+                restorations[parent] = Dictionary(uniqueKeysWithValues: indices.map { (ids[$0], article.senses[$0].replaces![0]) })
+            }
+            for j in ids.indices {
+                if matches[j] == nil, let replaced = article.senses[j].replaces, replaced.count > 1 {
+                    merges[ids[j]] = replaced
+                }
+                article.senses[j].senseId = ids[j]
+            }
             if let previous { withdrawn += previous.entry.payload.senseIds.filter { !claimed.contains($0) } }
             let lessons = ids.map { "lesson/" + $0.dropFirst("lx:sense:".count) }
             let entry = try seal(.entry, id, revision: (previous?.entry.revision ?? 0) + 1, [
@@ -113,8 +145,14 @@ extension VocabularyBatch {
                       decision.checks.values.allSatisfy(ContractRules.present) else {
                     throw ContractFailure("review_not_passed:\(label):\(decision.verdict.rawValue)")
                 }
-                guard definition.priority != .deferred, !definition.usage.examples.isEmpty,
-                      definition.usage.collocations.count <= 3, ContractRules.refs(definition.refs),
+                let parts = Set(definition.parts.map(\.rawValue))
+                let usage = definition.usage
+                guard definition.priority != .deferred, !usage.examples.isEmpty,
+                      (usage.examples + usage.collocations).allSatisfy({ pair in
+                          pair.pos.map(parts.contains) ?? (parts.count == 1)
+                      }), parts.count == 1 || Set(usage.examples.compactMap(\.pos)) == parts,
+                      usage.collocations.count <= 3 * max(parts.count, definition.replaces?.count ?? 0),
+                      definition.nounForm.map(article.aliases.contains) != false, ContractRules.refs(definition.refs),
                       source.supportsWordSense(definition.refs, hasCollocations: !definition.usage.collocations.isEmpty) else {
                     throw ContractFailure("invalid_usage_or_source:\(label)")
                 }
@@ -136,11 +174,15 @@ extension VocabularyBatch {
                    try VocabularyBuilder.bytes(previous.article.senses[index]) != VocabularyBuilder.bytes(definition) {
                     revision += 1
                 }
-                let sense = try seal(.sense, ids[j], revision: revision, [
+                var payload: [String: Any] = [
                     "entry_id": id, "pos": definition.pos.rawValue, "core_meaning_zh_hant": definition.meaning,
                     "priority_tier": definition.priority.rawValue, "priority_reason": definition.reason,
                     "usage_ids": [], "provenance_refs": [lessons[j]], "status": "approved", "source_refs": origins
-                ])
+                ]
+                payload["additional_pos"] = definition.additionalPos?.map(\.rawValue)
+                payload["noun_form"] = definition.nounForm
+                payload["noun_aliases"] = definition.nounAliases
+                let sense = try seal(.sense, ids[j], revision: revision, payload)
                 try register(sense, kind: .sense, previous: old)
                 guard case .sense(let document) = sense else { throw ContractFailure("invalid_sense:\(label)") }
                 if lexical.contains("S16") { lexical.insert("S17") }

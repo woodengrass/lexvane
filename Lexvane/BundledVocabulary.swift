@@ -8,19 +8,20 @@ struct BundledVocabulary {
     init(data: Data) throws {
         let index = try VocabularyIndex(VocabularyPack.decode(data))
         try self.init(sources: index.sources, wordlist: index.wordlist, senses: index.rows.map(Self.sense),
-                      version: index.version, corrections: index.corrections)
+                      version: index.version, corrections: index.corrections, preferredSenses: index.preferredSenses)
     }
 
     private init(sources: [VocabularyPack.Source], wordlist: VocabularyPack.Wordlist?, senses: [DictionarySense],
-                 version: String, corrections: [VocabularyPack.Correction]) throws {
+                 version: String, corrections: [VocabularyPack.Correction], preferredSenses: [String: String]?) throws {
         self.sources = sources
         self.wordlist = wordlist
-        catalog = try Catalog(senses: senses, version: version, corrections: Self.corrections(corrections))
+        catalog = try Catalog(senses: senses, version: version, corrections: Self.corrections(corrections),
+                              preferredSenses: preferredSenses ?? [:])
     }
 
     private static func sense(_ word: VocabularyIndex.Row) -> DictionarySense {
         func pair(_ value: VocabularyPack.Usage.Pair) -> DictionarySense.Pair {
-            .init(english: value.english, translation: value.translation)
+            .init(english: value.english, translation: value.translation, part: value.pos)
         }
         let usage: StudyWord.FirstUsage? = switch word.firstUsage {
         case .example: .example
@@ -31,9 +32,10 @@ struct BundledVocabulary {
                               partOfSpeech: word.partOfSpeech, meaning: word.meaning,
                               example: word.primaryExample, translation: word.primaryTranslation,
                               firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
-        return DictionarySense(study, entryID: word.entryID,
+        return DictionarySense(study, entryID: word.entryID, isFoundational: word.isFoundational,
                                additionalExamples: word.examples.map(pair),
-                               collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair))
+                               collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair),
+                               primaryPart: word.primaryPart, replaces: word.replaces)
     }
 
     private static func corrections(_ input: [VocabularyPack.Correction]) throws -> [CatalogCorrection] {
@@ -73,6 +75,7 @@ struct BundledVocabulary {
     static func indexed(data: Data? = nil, index: Data, digest: String) throws -> BundledVocabulary {
         let (header, senses) = try VocabularyIndex.decode(index: index, digest: digest, source: data, mapRow: Self.sense)
         return try BundledVocabulary(sources: header.sources, wordlist: header.wordlist, senses: senses,
-                                     version: header.version, corrections: header.corrections)
+                                     version: header.version, corrections: header.corrections,
+                                     preferredSenses: header.preferredSenses)
     }
 }

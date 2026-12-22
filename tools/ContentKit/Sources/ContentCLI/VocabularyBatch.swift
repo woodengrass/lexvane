@@ -45,6 +45,11 @@ enum VocabularyBatch {
     struct Definition: Codable {
         var senseId: String?
         let pos: PartOfSpeech
+        var additionalPos: [PartOfSpeech]?
+        var nounForm: String?
+        var nounAliases: [String]?
+        var replaces: [String]?
+        var parts: [PartOfSpeech] { [pos] + (additionalPos ?? []) }
         let meaning: String
         let priority: PriorityTier
         let reason: String
@@ -58,6 +63,7 @@ enum VocabularyBatch {
         }
         struct Decision: Codable {
             let senseId: String?
+            var replaces: [String]?
             let verdict: ReviewVerdict
             let checks: [String: String]
         }

@@ -161,7 +161,7 @@ private struct ExamEditor: View {
     @State private var invalidDate = false
     @State private var kept: [ExamItem]
     @State private var text = ""
-    @State private var selections: [String: String] = [:]
+    @State private var selections: [String: Set<String>] = [:]
     @State private var importing = false
     @State private var importFailed = false
     @State private var failed = false
@@ -197,8 +197,8 @@ private struct ExamEditor: View {
 
     var body: some View {
         let now = session.now()
-        let rows = scope.resolve(text, selections: selections, keeping: kept)
-        let exam = draft(items: rows.map(\.item))
+        let scopeDraft = scope.resolve(text, selections: selections, keeping: kept)
+        let exam = draft(items: scopeDraft.items)
         NavigationStack {
             Form {
                 Section {
@@ -209,7 +209,7 @@ private struct ExamEditor: View {
                 Section {
                     TextEditor(text: $text)
                         .focused($editingScope)
-                        .frame(minHeight: scopeEditorHeight)
+                        .frame(minHeight: min(scopeEditorHeight, 160), maxHeight: 240)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityLabel("英文單字或片語，每行一項")
                         .overlay(alignment: .topLeading) {
@@ -229,9 +229,13 @@ private struct ExamEditor: View {
                 } header: {
                     Text("加入範圍")
                 }
-                if !rows.isEmpty { scopeSection(rows) }
+                if !scopeDraft.rows.isEmpty { scopeSection(scopeDraft) }
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: text) {
+                let keys = Set((Catalog.importTerms(text) + kept.map(\.term)).map(Catalog.key))
+                selections = selections.filter { keys.contains($0.key) }
+            }
             .navigationTitle(original == nil ? "新增考試" : "編輯考試")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -244,7 +248,7 @@ private struct ExamEditor: View {
                         }
                         do { try session.saveExam(exam); dismiss() } catch { failed = true }
                     }
-                    .disabled(exam.name.isEmpty || exam.items.isEmpty || rows.contains(where: \.requiresSelection))
+                    .disabled(exam.name.isEmpty || exam.items.isEmpty)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     if editingScope {
@@ -296,58 +300,27 @@ private struct ExamEditor: View {
         }
     }
 
-    @ViewBuilder private func itemRow(_ item: ExamItem) -> some View {
-        if let id = item.wordID, let entry = scope.entries[id] {
-            WordLabel(entry: entry)
-        } else {
-            LabeledContent(item.term, value: "未收錄")
-        }
-    }
-
-    private func sensePicker(_ row: ExamScope.Row) -> some View {
-        let selectedID = row.choices.first { $0.id == row.item.wordID }?.id
-        return Picker(row.item.term, selection: Binding(get: { selectedID }, set: { id in
-            switch row.source {
-            case .input(let key):
-                selections[key] = id
-            case .saved(let saved):
-                guard let id, let word = scope.entries[id] else { return }
-                kept = kept.map { $0 == saved ? ExamItem(term: word.word, wordID: id) : $0 }
-            }
-        })) {
-            if selectedID == nil {
-                Text(row.requiresSelection ? "請選擇" : "未收錄").tag(String?.none)
-            }
-            ImportSenseChoices(words: row.choices)
-        }
-        .pickerStyle(.navigationLink)
-        .accessibilityLabel("變更 \(row.item.term) 的義項")
-    }
-
-    private func scopeSection(_ rows: [ExamScope.Row]) -> some View {
-        let known = rows.compactMap(\.item.wordID).filter { scope.entries[$0] != nil }
+    private func scopeSection(_ draft: ExamScope.Draft) -> some View {
+        let known = draft.items.compactMap(\.wordID).filter { scope.entries[$0] != nil }
         let enrolled = session.enrolled
         let shared = known.filter(enrolled.contains).count
-        let missing = rows.count - known.count - rows.filter(\.requiresSelection).count
+        let missing = draft.items.count - known.count
         return Section {
-            ForEach(rows) { row in
-                Group {
-                    if row.choices.count > 1 {
-                        sensePicker(row)
-                    } else {
-                        itemRow(row.item)
-                    }
+            ForEach(draft.rows) { row in
+                ImportSenseRow(row: row, unavailable: draft.unavailable.contains(row.id)) {
+                    selections[row.id] = $0
                 }
                 .swipeActions {
                     Button("移除", systemImage: "trash", role: .destructive) {
-                        let remaining = scope.removing(row.item, from: text, selections: selections, keeping: kept)
+                        selections[row.id] = nil
+                        let remaining = scope.removing(row.id, from: text, keeping: kept)
                         kept = remaining.kept
                         text = remaining.text
                     }
                 }
             }
         } header: {
-            Text("範圍 · \(rows.count) 項")
+            Text("範圍 · \(draft.items.count) 項")
         } footer: {
             Text("可學 \(known.count) · 已在學習 \(shared) · 新加入 \(known.count - shared) · 未收錄 \(missing)")
         }

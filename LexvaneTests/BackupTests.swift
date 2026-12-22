@@ -16,6 +16,253 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    private func help(_ id: String, _ part: String) -> StudyWord {
+        StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
+    }
+
+    func testRemovingCompletedPredecessorsBeforeReplanningKeepsThePendingTail() throws {
+        let first = help("verb", "動詞"), second = help("noun", "名詞")
+        let walk = StudyWord(id: "walk", word: "walk", aliases: [], partOfSpeech: "動詞",
+                             meaning: "步行", example: "", translation: "")
+        let stroll = StudyWord(id: "stroll", word: "walk", aliases: [], partOfSpeech: "名詞",
+                               meaning: "散步", example: "", translation: "")
+        let original = [first, walk, second, stroll] + words.prefix(2)
+        let old = Catalog(words: original, version: "before")
+        let new = Catalog(senses: [DictionarySense(help("both", "動詞・名詞"), replaces: [first.id, second.id]),
+                                   DictionarySense(words[2], replaces: [walk.id, stroll.id])]
+                          + words.prefix(2).map { DictionarySense($0) }, version: "after")
+        for count in 1...2 {
+            let source = store("old\(count)", catalog: old)
+            let study = try source.open()
+            try study.add(original)
+            try study.prepareNext()
+            func show(_ word: StudyWord) throws -> UUID {
+                let card = Exercise(entry: word, mode: .card, direction: .englishToChinese, options: [])
+                let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: Date(), delaySeconds: 0)
+                try study.record(.shown(shown))
+                try study.reveal(true, for: shown.id)
+                return shown.id
+            }
+            for word in original.prefix(4) { try study.rate(true, for: show(word)) }
+            let apple = try show(words[0])
+            try study.removeAdditions(original.prefix(count).map(\.id))
+            try study.prepareNext()
+            try study.rate(true, for: apple)
+            if count == 2 { _ = try show(words[1]) }
+            let backup = try StudyBackup(data: source.export())
+            let updated = store("old\(count)", catalog: new)
+            let copy = store("copy\(count)", catalog: new)
+            for session in [try updated.open(history: .recent), try updated.open(), try copy.prepare(backup)] {
+                XCTAssertEqual(session.todayCompleted, 5)
+                XCTAssertEqual(session.current, words[1])
+                XCTAssertEqual(Array(session.queue.dropFirst(session.index)), [words[1]])
+            }
+        }
+    }
+
+    func testRemovalDuringFeedbackClosesOnlyTheOriginalSenseBeforeTheNextAnswer() throws {
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
+        let other = Array(words.prefix(4))
+        let old = Catalog(words: [verb, noun] + other, version: "before")
+        let new = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id])] + other.map { DictionarySense($0) },
+                          version: "after")
+        for exam in [true, false] {
+            let name = exam ? "exam" : "personal"
+            let source = store(name, catalog: old)
+            let study = try source.open()
+            let now = Date()
+            let scope = StudyExam(id: UUID(), name: name, deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
+                                  items: [verb, noun].map { ExamItem(term: $0.word, wordID: $0.id) })
+            try study.add(other)
+            if exam { try study.saveExam(scope) } else { try study.add([verb, noun]) }
+            func answer(_ word: StudyWord) throws -> UUID {
+                let question = Exercise(entry: word, mode: .choice, direction: .englishToChinese,
+                                        options: [word] + other.dropFirst())
+                let shown = Presentation(id: UUID(), exercise: question, version: old.version, date: now, delaySeconds: 0)
+                try study.record(.shown(shown))
+                try study.answer(word == verb ? other[1].id : word.id, for: shown.id)
+                return shown.id
+            }
+            _ = try answer(verb)
+            if exam {
+                var edited = scope
+                edited.items.removeFirst()
+                try study.saveExam(edited)
+            } else {
+                try study.removeAdditions([verb.id])
+            }
+            let next = try answer(other[0])
+            try study.next(next)
+            let update = store(name, catalog: new)
+            let replay = try update.open()
+            XCTAssertEqual(replay.answers.map(\.correct), [false, true])
+            XCTAssertEqual(replay.completed, study.completed)
+            XCTAssertTrue(replay.enrolled.contains(merged.id))
+            let restored = try store(name + "-copy", catalog: new).prepare(StudyBackup(data: source.export()))
+            XCTAssertEqual(restored.answers.map(\.presentationID), study.answers.map(\.presentationID))
+            XCTAssertEqual(restored.completed, study.completed)
+        }
+    }
+
+    func testMergedReviewsUseTheShorterOfRecordedAndSharedExposureGaps() throws {
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
+        let other = Array(words.prefix(3))
+        let old = Catalog(words: [verb, noun] + other, version: "before")
+        let new = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id])] + other.map { DictionarySense($0) },
+                          version: "after")
+        let now = Date(timeIntervalSince1970: 1_795_312_800)
+        func reviews(_ name: String, _ sequence: [StudyWord]) throws -> StudySession {
+            let study = try store(name, catalog: old).open()
+            try study.add(old.words)
+            for (i, word) in sequence.enumerated() {
+                let date = now.addingTimeInterval([0, 28, 30][i] * 86400)
+                let day = study.plan.savedDay(containing: date)
+                let question = Exercise(entry: word, mode: .choice, direction: .englishToChinese, options: [word] + other)
+                let shown = Presentation(id: UUID(), exercise: question, version: old.version, date: date, delaySeconds: 0, day: day)
+                try study.record(.shown(shown))
+                let gaps: [Double] = name == "one" ? [2, 27, 1] : [2, 29, 29]
+                let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: 5, eligible: true,
+                                              reviewGap: .days(gaps[i]), daysLeft: nil, budget: 900)
+                let submitted = date.addingTimeInterval(5)
+                try study.record(.recognized(shown.id, optionID: word.id, choice: word.meaning, submitted, evidence: evidence))
+                try study.record(.advanced(shown.id, submitted, day: day))
+            }
+            return try store(name, catalog: new).open()
+        }
+        let alternating = try reviews("both", [verb, noun, verb])
+        let single = try reviews("one", [verb, verb, verb])
+        XCTAssertEqual(alternating.memory.status(merged.id, direction: .englishToChinese, at: now).due,
+                       single.memory.status(merged.id, direction: .englishToChinese, at: now).due)
+    }
+
+    func testFurtherMergeAndReversedMergeRetainOriginalSourcesThroughBackup() throws {
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞")
+        let adjective = words[0], person = words[1], third = words[2]
+        let old = Catalog(words: [verb, noun, adjective, person, third], version: "before")
+        let merged = help("merged", "動詞・名詞"), combined = words[3]
+        let middle = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id]),
+                                      DictionarySense(combined, replaces: [adjective.id, person.id]),
+                                      DictionarySense(third)], version: "middle")
+        let final = help("final", "動詞・名詞"), restoredAdjective = words[4], restoredPerson = words[5]
+        let latest = Catalog(senses: [DictionarySense(final, replaces: [merged.id, third.id]),
+                                      DictionarySense(restoredAdjective, replaces: [adjective.id]),
+                                      DictionarySense(restoredPerson, replaces: [person.id])], version: "latest")
+        let source = store("source", catalog: old)
+        let session = try source.open()
+        try session.add([verb, noun, adjective, third])
+        let now = Date()
+        try session.saveExam(StudyExam(id: UUID(), name: "test", deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
+                                       items: [ExamItem(term: person.word, wordID: person.id)]))
+        try session.prepareToday()
+        let card = Exercise(entry: person, mode: .card, direction: .englishToChinese, options: [])
+        let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: now, delaySeconds: 0)
+        try session.record(.shown(shown))
+        try session.reveal(true, for: shown.id)
+        let before = try StudyBackup(data: source.export())
+        let intermediate = store("source", catalog: middle)
+        _ = try intermediate.open(history: .recent)
+        let resumed = try intermediate.open(history: .recent)
+        XCTAssertEqual(try StudyBackup(data: intermediate.export()).events, before.events)
+        try resumed.rate(true, for: shown.id)
+        try resumed.setDailyMinutes(12)
+        let backup = try StudyBackup(data: intermediate.export())
+        XCTAssertTrue(backup.events.starts(with: before.events))
+        let updated = store("source", catalog: latest)
+        let target = store("copy", catalog: latest)
+        for s in [try updated.open(history: .recent), try updated.open(), try target.prepare(backup)] {
+            XCTAssertEqual(s.additionIDs, [final.id, restoredAdjective.id])
+            XCTAssertEqual(s.examEnrollmentIDs, [restoredPerson.id])
+            XCTAssertEqual(s.todayCompleted, 1)
+            XCTAssertEqual(s.memory.lastExposure(restoredPerson.id), session.memory.lastExposure(person.id))
+            XCTAssertNil(s.memory.lastExposure(restoredAdjective.id))
+            XCTAssertEqual(Set(s.queue.dropFirst(s.index).map(\.id)), [final.id, restoredAdjective.id])
+        }
+    }
+
+    func testMergedSensesReplayBothHistoriesAndResumeOneItemAfterUpgradeAndRestore() throws {
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
+        let defaultHelp = StudyWord(id: "default", word: "help", aliases: [], partOfSpeech: "動詞",
+                                    meaning: "避免", example: "", translation: "")
+        let other = Array(words.prefix(3))
+        let old = Catalog(words: [verb, noun] + other, version: "before")
+        let new = Catalog(senses: [DictionarySense(defaultHelp), DictionarySense(merged, replaces: [verb.id, noun.id])]
+                          + other.map { DictionarySense($0) },
+                          version: "after")
+        let source = store("before", catalog: old)
+        let study = try source.open()
+        let now = Date()
+        try study.add([verb])
+        try study.add([noun])
+        try study.undoAddition()
+        try study.add([noun] + other)
+        try study.saveExam(StudyExam(id: UUID(), name: "Test", deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
+                                     items: [verb, noun].map { ExamItem(term: $0.word, wordID: $0.id) }))
+        try study.prepareToday()
+        var dates: [Exercise.Direction: Date] = [:]
+        for (i, word) in [verb, noun, verb].enumerated() {
+            let direction: Exercise.Direction = i == 1 ? .chineseToEnglish : .englishToChinese
+            let date = now.addingTimeInterval(Double(i - 3) * 86400)
+            let day = study.plan.savedDay(containing: date)
+            let question = Exercise(entry: word, mode: .choice, direction: direction, options: [word] + other)
+            let shown = Presentation(id: UUID(), exercise: question, version: old.version, date: date, delaySeconds: 0, day: day)
+            try study.record(.shown(shown))
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: 5, eligible: true,
+                                          daysLeft: nil, budget: 600)
+            try study.record(.recognized(shown.id, optionID: word.id, choice: question.label(for: word), date, evidence: evidence))
+            if i == 2 { try study.pause(shown.id) } else { dates[direction] = date }
+            try study.record(.advanced(shown.id, date, day: day))
+        }
+        try study.open(noun, at: now.addingTimeInterval(-10))
+        try study.open(noun, at: now)
+        let card = Exercise(entry: noun, mode: .card, direction: .englishToChinese, options: [])
+        let open = Presentation(id: UUID(), exercise: card, version: old.version, date: now, delaySeconds: 0)
+        try study.record(.shown(open))
+        try study.reveal(true, for: open.id)
+        let snapshot = try StudyBackup(data: source.export())
+        let updated = store("before", catalog: new)
+        let upgraded = try updated.open(history: .recent)
+        XCTAssertEqual(upgraded.enrolled, Set([merged.id] + other.map(\.id)))
+        let restored = try store("restored", catalog: new).prepare(snapshot)
+        for session in [upgraded, restored, try updated.open(history: .recent)] {
+            XCTAssertEqual(session.exams.first?.items.compactMap(\.wordID), [merged.id])
+            let exam = try XCTUnwrap(session.exams.first)
+            let draft = ExamScope(catalog: new).resolve("", selections: [:], keeping: exam.items)
+            XCTAssertEqual(draft.rows.map(\.selected), [Set([merged.id])])
+            XCTAssertEqual(draft.items, exam.items)
+            let batch = new.preview("help", enrolled: session.additionIDs, selections: ["help": [merged.id]])
+            XCTAssertEqual(batch.existing, [merged.id])
+            XCTAssertTrue(batch.newWords.isEmpty)
+            XCTAssertEqual(session.recent.map(\.id), [merged.id])
+            XCTAssertEqual(session.answerCount, 3)
+            XCTAssertEqual(session.paused, [Exercise.QuestionID(entryID: merged.id, direction: .englishToChinese,
+                                                                optionIDs: Set([merged.id] + other.map(\.id)))])
+            for (direction, date) in dates {
+                XCTAssertEqual(session.memory.status(merged.id, direction: direction, at: now).lastReview, date)
+            }
+            XCTAssertEqual(session.presentation?.id, open.id)
+            XCTAssertEqual(session.presentation?.exercise, card)
+            XCTAssertEqual(session.presentation?.version, old.version)
+            XCTAssertEqual(session.answers.last?.exercise.entry, verb)
+            XCTAssertEqual(session.answers.last?.version, old.version)
+            XCTAssertEqual(session.current, merged)
+            XCTAssertTrue(session.revealed)
+            XCTAssertEqual(session.queue.dropFirst(session.index).filter { $0 == merged }.count, 1)
+        }
+        XCTAssertEqual(try StudyBackup(data: updated.export()).events, snapshot.events)
+        let exam = try XCTUnwrap(upgraded.exams.first)
+        let draft = ExamScope(catalog: new).resolve("", selections: [:], keeping: exam.items)
+        try upgraded.saveExam(StudyExam(id: exam.id, name: "Renamed", deadline: exam.deadline,
+                                        timeZoneID: exam.timeZoneID, items: draft.items))
+        try upgraded.rate(true, for: open.id)
+        try upgraded.setDailyMinutes(12)
+        let next = try store("again", catalog: new).prepare(StudyBackup(data: updated.export()))
+        XCTAssertNil(next.presentation)
+        XCTAssertEqual(next.queue.map(\.id), upgraded.queue.map(\.id))
+        XCTAssertEqual(next.todayCompleted, upgraded.todayCompleted)
+        XCTAssertEqual(next.exams.first?.name, "Renamed")
+        XCTAssertEqual(next.exams.first?.items, exam.items)
+    }
+
     func testUpgradePreservesRetryAfterLegacyCorrection() throws {
         try checkCorrectionOrder(restore: false)
     }
@@ -577,7 +824,7 @@ final class BackupTests: XCTestCase {
         try reject(Data(contentsOf: active.file.fileURL), .wrongFormat)
         try reject(valid.dropLast(), .damaged)
         var future = valid
-        future[StudyBackup.signature.count] = 5
+        future[StudyBackup.signature.count] = StudyBackup.version + 1
         try reject(future, .newer)
         var obsolete = valid
         obsolete[StudyBackup.signature.count] = 0

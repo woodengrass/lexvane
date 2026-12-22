@@ -98,7 +98,7 @@ struct DictionaryView: View {
                             WordLabel(entry: word, alias: alias).heading
                             ForEach(group.parts) { part in
                                 let meanings = part.senses.map(\.study.meaning).joined(separator: "、")
-                                Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
+                                Text("\(part.label) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
                             let count = group.senses.filter { session.enrolled.contains($0.id) }.count
@@ -157,7 +157,7 @@ private struct EntryView: View {
                 wordHeading
                 ForEach(entry.parts) { part in
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(part.id)
+                        Text(part.label)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(supportingText)
                             .accessibilityAddTraits(.isHeader)
@@ -267,14 +267,26 @@ private struct EntryView: View {
 
     private func usage(_ sense: DictionarySense) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let first = sense.examples.first {
-                examples(first, for: sense)
-            }
-            if !sense.collocations.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(sense.collocations, id: \.english) { collocation($0) }
+            if sense.study.partOfSpeech.contains("・") {
+                ForEach(sense.study.partOfSpeech.components(separatedBy: "・"), id: \.self) { part in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(part).font(.caption.weight(.semibold)).foregroundStyle(supportingText)
+                        ForEach(sense.examples.filter { $0.part == part }, id: \.english) { example($0) }
+                        ForEach(sense.collocations.filter { $0.part == part }, id: \.english) { collocation($0) }
+                    }
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
                 }
-                .padding(.leading, 12)
+            } else {
+                if let first = sense.examples.first {
+                    examples(first, for: sense)
+                }
+                if !sense.collocations.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(sense.collocations, id: \.english) { collocation($0) }
+                    }
+                    .padding(.leading, 12)
+                }
             }
         }
     }
@@ -397,12 +409,83 @@ private struct EntryView: View {
     }
 }
 
-struct ImportSenseChoices: View {
-    let words: [StudyWord]
+struct ImportSenseRow: View {
+    let row: Catalog.ImportRow
+    var existing: Set<String> = []
+    var unavailable = false
+    let select: (Set<String>) -> Void
 
     var body: some View {
-        ForEach(words) { word in
-            Text("\(word.word) · \(word.partOfSpeech) · \(word.meaning)").tag(Optional(word.id))
+        VStack(alignment: .leading, spacing: 4) {
+            Text(row.term)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .fixedSize(horizontal: false, vertical: true)
+            if unavailable {
+                Text("未收錄").font(.subheadline).foregroundStyle(.secondary)
+            } else if row.selected.isEmpty {
+                Text("未選取").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(row.core) { sense($0) }
+            if !row.other.isEmpty {
+                DisclosureGroup {
+                    ForEach(row.other) { sense($0) }
+                } label: {
+                    let selected = row.other.filter { row.selected.contains($0.id) }.count
+                    let added = row.other.filter { existing.contains($0.id) }.count
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("其他 \(row.other.count) 個")
+                        if selected > 0 {
+                            Label("已選 \(selected) 個", systemImage: "checkmark.circle.fill")
+                                .font(.subheadline)
+                        }
+                        if added > 0 {
+                            Label("已加入 \(added) 個", systemImage: "checkmark.seal")
+                                .font(.subheadline)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func sense(_ word: StudyWord) -> some View {
+        let selected = row.selected.contains(word.id)
+        let added = existing.contains(word.id)
+        let part = Catalog.key(word.word) == row.id ? word.partOfSpeech : "\(word.word) · \(word.partOfSpeech)"
+        let accessibilityState = added ? "已加入" : selected ? "已選取" : "未選取"
+        let content = HStack(alignment: .top, spacing: 10) {
+            Image(systemName: added ? "checkmark.seal" : selected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(word.meaning).foregroundStyle(.primary)
+                Text(added ? "\(part) · 已加入" : part)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+
+        if added {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(row.term) · \(part) · \(word.meaning)")
+                .accessibilityValue(accessibilityState)
+        } else {
+            Button {
+                var next = row.selected
+                if selected { next.remove(word.id) } else { next.insert(word.id) }
+                select(next)
+            } label: { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(row.term) · \(part) · \(word.meaning)")
+                .accessibilityValue(accessibilityState)
         }
     }
 }
@@ -422,18 +505,18 @@ struct BatchView: View {
     @State private var input = ""
     @State private var importing = false
     @State private var importFailed = false
-    @State private var selections: [String: String] = [:]
-    @State private var batch = Catalog.Batch()
+    @State private var selections: [String: Set<String>] = [:]
     @FocusState private var editing: Bool
     @State private var failed = false
 
     var body: some View {
+        let batch = session.catalog.preview(input, enrolled: session.additionIDs, selections: selections)
         NavigationStack {
             Form {
                 Section("英文單字或片語 · 每行一項") {
                     TextEditor(text: $input)
                         .focused($editing)
-                        .frame(minHeight: editorHeight)
+                        .frame(minHeight: min(editorHeight, 160), maxHeight: 240)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityLabel("英文單字或片語，每行一項")
@@ -442,23 +525,11 @@ struct BatchView: View {
                         importing = true
                     }
                 }
-                if !batch.ambiguous.isEmpty {
-                    Section("多個詞條 · 請逐項確認") {
-                        ForEach(batch.ambiguous, id: \.key) { item in
-                            Picker(item.term, selection: $selections[item.key]) {
-                                Text("請選擇").tag(String?.none)
-                                ImportSenseChoices(words: item.choices)
-                            }
-                            .pickerStyle(.navigationLink)
+                if !batch.rows.isEmpty {
+                    Section("待加入 \(batch.newWords.count)") {
+                        ForEach(batch.rows) { row in
+                            ImportSenseRow(row: row, existing: batch.existing) { selections[row.id] = $0 }
                         }
-                    }
-                }
-                Section("待加入 \(batch.newWords.count)") {
-                    ForEach(batch.newWords) { WordLabel(entry: $0) }
-                }
-                if !batch.existing.isEmpty {
-                    Section("已加入 \(batch.existing.count)") {
-                        ForEach(batch.existing) { WordLabel(entry: $0) }
                     }
                 }
                 if !batch.repeated.isEmpty {
@@ -476,11 +547,9 @@ struct BatchView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: input) {
-                selections.removeAll()
-                refreshPreview()
+                let keys = Set(Catalog.importTerms(input).map(Catalog.key))
+                selections = selections.filter { keys.contains($0.key) }
             }
-            .onChange(of: selections) { refreshPreview() }
-            .onChange(of: session.additionIDs) { refreshPreview() }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
                 do {
                     let text = try importText(from: result)
@@ -504,14 +573,11 @@ struct BatchView: View {
                             dismiss()
                         } catch { failed = true }
                     }
-                    .disabled(batch.newWords.isEmpty || batch.unresolved)
+                    .disabled(batch.newWords.isEmpty)
                 }
             }
             .modifier(SaveFailure(showing: $failed))
         }
     }
 
-    private func refreshPreview() {
-        batch = session.catalog.preview(input, enrolled: session.additionIDs, selections: selections)
-    }
 }

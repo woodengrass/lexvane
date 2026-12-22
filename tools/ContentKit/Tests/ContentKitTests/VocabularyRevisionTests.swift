@@ -62,7 +62,8 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
                         lemma: String = "glim", aliases: [String] = [],
-                        ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun") throws {
+                        ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun",
+                        supplementary: String? = nil, replaces: [String: [String]] = [:]) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
@@ -70,11 +71,13 @@ final class VocabularyRevisionTests: XCTestCase {
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
-            var sense: [String: Any] = ["meaning": meaning, "pos": pos, "priority": "foundational", "reason": "日常辨義",
+            var sense: [String: Any] = ["meaning": meaning, "pos": pos,
+                    "priority": meaning == supplementary ? "supplementary" : "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
                         "english": pos == "adverb" ? "She spoke softly." : example,
                         "translation": pos == "adverb" ? "她輕聲說話。" : "看見了\(meaning)。"]]]]
             sense["sense_id"] = ids[meaning]
+            sense["replaces"] = replaces[meaning]
             return sense
         }
         let draft: [String: Any] = ["input_hash": try CKHash.sha256Hex(ofFileAt: dir.appendingPathComponent("input.json")),
@@ -86,6 +89,7 @@ final class VocabularyRevisionTests: XCTestCase {
         let decisions: [[String: Any]] = meanings.map { meaning in
             var decision: [String: Any] = ["verdict": verdict, "checks": checks]
             decision["sense_id"] = (reviewed ?? ids)[meaning]
+            decision["replaces"] = replaces[meaning]
             return decision
         }
         let review: [String: Any] = ["draft_hash": CKHash.sha256Hex(of: bytes), "session": "reviewer", "model": "agent",
@@ -96,6 +100,59 @@ final class VocabularyRevisionTests: XCTestCase {
 
     private func pack() throws -> VocabularyPack {
         try VocabularyPack.decode(VocabularyBuilder.build(root: root, purpose: .privatePreview))
+    }
+
+    func testUndoingAMergeIssuesNewIDsAndRoutesEachOriginalHistorySeparately() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "訊號"])
+        let originals = try pack().words.map(\.id)
+        try prepare("combine", revision: true)
+        try submit("combine", ["微光"], ids: ["微光": "new"], replaces: ["微光": originals])
+        let combined = try XCTUnwrap(pack().words.first)
+        let prefix = try Data(contentsOf: ledger)
+        try prepare("restore", revision: true)
+        try submit("restore", ["訊號", "微光"], ids: ["微光": "new", "訊號": "new"],
+                   replaces: ["微光": [originals[0]], "訊號": [originals[1]]])
+        let restored = try pack().words
+        XCTAssertEqual(restored.map(\.replaces), [[originals[1]], [originals[0]]])
+        let retired = try IdentityLedger.audit(at: ledger).retiredIds
+        XCTAssertTrue(retired.isSuperset(of: originals + [combined.id]))
+        XCTAssertTrue(retired.isDisjoint(with: restored.map(\.id)))
+        XCTAssertTrue(try Data(contentsOf: ledger).starts(with: prefix))
+    }
+
+    func testRevisedSenseOrderSurvivesPriorityAndIdentifierSortingInPackAndIndex() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光", "訊號", "火花"])
+        // Put the larger core ID first regardless of the UUIDs the coordinator issued.
+        let source = try pack().words.sorted { $0.id > $1.id }
+        let ids = Dictionary(uniqueKeysWithValues: source.map { ($0.meaning, $0.id) })
+        try prepare("ordered", revision: true)
+        try submit("ordered", source.map(\.meaning), aliases: ["glims"], ids: ids, supplementary: source[1].meaning)
+        let rebuilt = try pack()
+        XCTAssertEqual(rebuilt.words.map(\.id), source.map(\.id))
+        XCTAssertEqual(rebuilt.words.first { $0.priority == .foundational }?.id, source[0].id)
+        XCTAssertEqual(rebuilt.index["glims"], source.map(\.id))
+
+        let dictionary = root.appendingPathComponent("vocabulary/dictionary.jsonl")
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: dictionary)) as? [String: Any])
+        var article = try XCTUnwrap(row["article"] as? [String: Any])
+        var senses = try XCTUnwrap(article["senses"] as? [[String: Any]])
+        senses.swapAt(0, 2)
+        article["senses"] = senses
+        row["article"] = article
+        try (JSONSerialization.data(withJSONObject: row) + Data([0x0a])).write(to: dictionary)
+
+        let reordered = try pack()
+        XCTAssertNotEqual(reordered.version, rebuilt.version)
+        XCTAssertEqual(reordered.words.map(\.id), source.reversed().map(\.id))
+        XCTAssertEqual(reordered.words.first { $0.priority == .foundational }?.id, source[2].id)
+        XCTAssertEqual(reordered.index["glims"], source.reversed().map(\.id))
+        try prepare("next", revision: true)
+        let packet = try JobLedger.read(VocabularyBatch.Packet.self, at: job("next").appendingPathComponent("input.json"))
+        XCTAssertEqual(packet.entries.first?.currentArticle?.senses.compactMap(\.senseId), source.reversed().map(\.id))
     }
 
     func testExplicitAdverbImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {
@@ -248,7 +305,8 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(after.records[old["微光"]!]?.revision, 2)
         XCTAssertEqual(after.records[old["訊號"]!], before.records[old["訊號"]!])
         XCTAssertEqual(after.retiredIds, [old["火花"]!])
-        XCTAssertEqual(updated.corrections.map(\.fromVersion), [original.version])
+        let originalEdition = String(original.version.prefix { $0 != ":" })
+        XCTAssertEqual(updated.corrections.map(\.fromVersion), [originalEdition])
         XCTAssertEqual(updated.corrections.first?.affectedSenseIDs, [old["火花"]!])
         let articles = try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/dictionary.jsonl"))
         XCTAssertEqual(articles.count, 1)
@@ -262,7 +320,7 @@ final class VocabularyRevisionTests: XCTestCase {
         }
         try prepare("later", revision: true)
         try submit("later", ["訊號", "微光", "暗示"], ids: now)
-        XCTAssertEqual(try pack().corrections.map(\.fromVersion), [original.version])
+        XCTAssertEqual(try pack().corrections.map(\.fromVersion), [originalEdition])
     }
 
     func testWordingRevisionNeedsOneConfirmedPredecessorAndRetainsItsIdentity() throws {

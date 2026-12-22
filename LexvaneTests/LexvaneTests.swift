@@ -6,7 +6,7 @@ final class StudyTests: XCTestCase {
     private let entry = StudyWord(id: "w1", word: "take", aliases: ["took"], partOfSpeech: "v.",
                                   meaning: "搭乘", example: "Take a bus.", translation: "搭公車。")
 
-    func testDictionaryRankingAndAmbiguousImport() {
+    func testDictionaryRankingAndSharedSpellingBatch() {
         let tool = StudyWord(id: "tool", word: "tool", aliases: ["café"], partOfSpeech: "n.",
                              meaning: "工具", example: "", translation: "")
         let took = StudyWord(id: "took", word: "took", aliases: ["café"], partOfSpeech: "v.",
@@ -24,12 +24,15 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(spelling.suggestions("chare").map(\.word), ["charge", "chase", "share"])
         let text = "\u{feff}TOOK\r\n cafe\u{301} \nCAFÉ\nTake\nunknown\nUNKNOWN"
         let batch = catalog.preview(text, enrolled: [entry.id])
-        XCTAssertEqual(batch.newWords, [took])
-        XCTAssertEqual(batch.ambiguous.first?.choices, [longer, tool, took])
-        XCTAssertEqual(batch.existing, [entry])
+        XCTAssertEqual(batch.newWords, [took, longer])
+        XCTAssertEqual(batch.rows.first?.core, [took, entry])
+        XCTAssertEqual(batch.rows.first?.selected, [took.id])
+        XCTAssertEqual(batch.rows.first { $0.id == "café" }?.core, [longer, tool, took])
+        XCTAssertEqual(batch.existing, [entry.id])
         XCTAssertEqual(batch.missing, ["unknown"])
-        XCTAssertEqual(batch.duplicates, 3)
-        XCTAssertEqual(catalog.preview(text, enrolled: [entry.id], selections: ["café": tool.id]).newWords, [took, tool])
+        XCTAssertEqual(batch.repeated, ["CAFÉ", "UNKNOWN"])
+        XCTAssertEqual(catalog.preview(text, enrolled: [entry.id], selections: ["café": [tool.id]]).newWords,
+                       [took, tool])
     }
 
     func testDictionaryUndoPersistsAndProtectsPracticeAndExam() throws {
@@ -75,7 +78,7 @@ final class StudyTests: XCTestCase {
         let batch = catalog.preview(" too\nTOOK\ntake\nXYZ\nxyz\n", enrolled: [])
         XCTAssertEqual(batch.newWords, [entry])
         XCTAssertEqual(batch.missing, ["too", "XYZ"])
-        XCTAssertEqual(batch.duplicates, 2)
+        XCTAssertEqual(batch.repeated, ["take", "xyz"])
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
@@ -93,19 +96,43 @@ final class StudyTests: XCTestCase {
         let forms = original.flatMap { [$0.word] + $0.aliases }
         let batch = catalog.preview((forms + forms).joined(separator: "\n"), enrolled: [])
         XCTAssertEqual(batch.newWords.map(\.id), ids)
-        XCTAssertEqual(batch.duplicates, forms.count * 2 - ids.count)
+        XCTAssertEqual(batch.repeated.count, forms.count * 2 - ids.count)
 
         let irregular = catalog.preview("criteria\nran out of", enrolled: [])
         XCTAssertEqual(irregular.newWords.map(\.word), ["criterion", "run out of"])
 
         let senses = catalog.search("charge")
         XCTAssertEqual(senses.map(\.meaning), ["收費；索價", "充電", "費用"])
-        XCTAssertEqual(catalog.preview("charged", enrolled: []).ambiguous.first?.choices, Array(senses.prefix(2)))
+        XCTAssertEqual(catalog.preview("charged", enrolled: []).rows.first?.core, Array(senses.prefix(2)))
         let charging = try XCTUnwrap(senses.first { $0.meaning == "充電" })
         let selected = catalog.preview("charge\ncharged", enrolled: [],
-                                       selections: ["charge": charging.id, "charged": charging.id])
+                                       selections: ["charge": [charging.id], "charged": [charging.id]])
         XCTAssertEqual(selected.newWords, [charging])
-        XCTAssertEqual(selected.duplicates, 1)
+        XCTAssertEqual(selected.repeated, ["charged"])
+    }
+
+    func testBatchSelectsOneCoreSenseAndNeverAutoSelectsAReplacement() throws {
+        let senses = Catalog.preview.search("charge")
+        let first = try XCTUnwrap(senses.first)
+        let second = senses[1]
+        let other = try XCTUnwrap(senses.last)
+        let catalog = Catalog(senses: [.init(other, isFoundational: false), .init(first), .init(second),
+                                      .init(entry, isFoundational: false)], version: "test")
+        let initial = catalog.preview("charge\ntake", enrolled: [])
+        XCTAssertEqual(initial.newWords, [first, entry])
+        XCTAssertEqual(initial.rows.first?.core, [first, second])
+        XCTAssertEqual(initial.rows.first?.other, [other])
+        XCTAssertTrue(initial.missing.isEmpty)
+
+        let existing = catalog.preview("charge", enrolled: [first.id])
+        XCTAssertEqual(existing.existing, [first.id])
+        XCTAssertTrue(existing.newWords.isEmpty)
+        XCTAssertEqual(existing.rows.first?.selected, [])
+        let edited = catalog.preview(" CHARGE\nunknown", enrolled: [first.id],
+                                     selections: ["charge": [first.id, second.id, other.id]])
+        XCTAssertEqual(edited.newWords, [second, other])
+        XCTAssertEqual(edited.missing, ["unknown"])
+        XCTAssertTrue(catalog.preview("charge", enrolled: [], selections: ["charge": []]).newWords.isEmpty)
     }
 
     func testContinuousPracticeStopsAtTargetAndResumesAfterBudgetChanges() throws {

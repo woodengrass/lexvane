@@ -4,6 +4,10 @@
 
 逐義先做單字測試：只看 lemma，遮住括號、搭配與例句，該中文意思還能成立嗎？after → 照顧（look after）、give → 放棄（give up）、least → 至少（at least）、lot → 非常（a lot）都必須判 changes_requested。即使有單字引證也要核對語意。把這些片語移到搭配、別名或不相干的例句同樣退件。book → 預訂可搭配 book a room，因為 book 仍是「預訂」。片語證據只能補充對應的常用或常考搭配；只准 few 的 a few 與 little 的 a little 直接作義項。修訂時核對 current_article，應刪的片語義不可保留，不因缺少片語退件。
 
+同義跨詞性只學一次。核對 `pos` 和 `additional_pos`、逐例及搭配的 `pos`、每詞性的例句、共用釋義、理由及引證。合義時在 verdict 旁列出核准的 `replaces`；沿用合義時核對並保留其原值。名詞另用不同拼法須有 `noun_form`，該名詞只以這個實際出題的字做單字測試，不可誤教原詞頭有該名詞義。
+
+撤銷誤合時，每個還原的義項用 `"new"`，各自的 `replaces` 只列合併前對應的一個舊義識別碼。核對沒有重複或遺漏，在 verdict 旁保留各自的 `replaces`。
+
 依規則 6 核對別名。真正的變化形或衍生詞即使與其他詞條的詞頭或別名同形，也不得因此退回或隔離詞條或義項。同一詞條內重複列出的別名或誤收的詞形（如 burn 收 born）須判 changes_requested。
 
 僅修訂批：獨立逐義比對 current_article 的語意、詞性、用法與引證，在下方格式每義的 `verdict` 旁加 `sense_id` 確認原識別碼或 `"new"`。同義改寫必須保留原識別碼；新增、改義、改詞性、拆分或合併不得沿用。對應錯誤、漏填、錯誤撤回或保留了僅適用於撤回義項的詞形，一律判 changes_requested。

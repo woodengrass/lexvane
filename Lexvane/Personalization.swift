@@ -189,6 +189,20 @@ struct RetentionPlan: Codable, Sendable {
     fileprivate var change = ScheduleChange()
     fileprivate var ratios: [String: Ratios] = [:]
 
+    mutating func resolveSenses(_ replacements: [String: String]) {
+        func distinct(_ ids: [String]) -> [String] {
+            var seen = Set<String>()
+            return ids.map { replacements[$0] ?? $0 }.filter { seen.insert($0).inserted }
+        }
+        fixed = distinct(fixed)
+        candidate = distinct(candidate)
+        for id in ratios.keys.sorted() {
+            if let current = replacements[id], let value = ratios.removeValue(forKey: id), ratios[current] == nil {
+                ratios[current] = value
+            }
+        }
+    }
+
     fileprivate struct Ratios: Codable, Sendable {
         let forward: Double
         let reverse: Double

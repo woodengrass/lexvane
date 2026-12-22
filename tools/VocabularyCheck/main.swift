@@ -118,6 +118,34 @@ private struct SurfaceClueFailure: Error, CustomStringConvertible {
     let description = "選擇題表面線索洩題：請依上列超標方向與線索檢查干擾項抽樣或選項排列，修正後重跑 make check-vocabulary。"
 }
 
+private struct ChoiceSafetyFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+private func checkChoices(_ question: Exercise, catalog: Catalog) throws {
+    let ids = question.questionID.optionIDs
+    guard question.unambiguous(in: catalog),
+          question.options.allSatisfy({ ids.isDisjoint(with: $0.excludedOptionIDs ?? []) }) else {
+        throw ChoiceSafetyFailure(description: "Conflicting choices for \(question.prompt): \(question.options.map(question.label(for:)))")
+    }
+}
+
+private func checkEditorialOverlaps(_ catalog: Catalog) throws {
+    let path = URL(fileURLWithPath: "content/vocabulary/choice-overlaps.json")
+    let pairs = try JSONDecoder().decode([[String]].self, from: Data(contentsOf: path))
+    let byGloss = Dictionary(grouping: catalog.words, by: \.meaning)
+    for pair in pairs {
+        guard pair.count == 2 else { throw ChoiceSafetyFailure(description: "Invalid choice overlap: \(pair)") }
+        for left in byGloss[pair[0], default: []] {
+            for right in byGloss[pair[1], default: []] where left.choicePart == right.choicePart {
+                guard left.excludedOptionIDs?.contains(right.id) == true else {
+                    throw ChoiceSafetyFailure(description: "Rebuild with the choice overlap: \(left.word) (\(pair[0])) / \(right.word) (\(pair[1]))")
+                }
+            }
+        }
+    }
+}
+
 private func check(_ path: String) throws {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -136,10 +164,12 @@ private func check(_ path: String) throws {
         pack = try BundledVocabulary(data: data)
     }
     let catalog = pack.catalog
+    try checkEditorialOverlaps(catalog)
     let paused = Set(catalog.corrections.flatMap(\.withdrawnQuestions))
     let cache = Exercise.OptionCache()
-    let partCounts = Dictionary(grouping: catalog.words, by: \.partOfSpeech).mapValues(\.count)
+    let partCounts = Dictionary(grouping: catalog.words, by: \.choicePart).mapValues(\.count)
     var searchable = 0
+    var checkedSpellings = Set<String>()
     var withExclusions = 0
     var totals = [String: Totals]()
     var clueScores = [Exercise.Direction: [SurfaceClue: ClueScore]]()
@@ -153,16 +183,21 @@ private func check(_ path: String) throws {
     }
 
     for word in catalog.words {
-        // Exact headwords shadow aliases in batch import; dictionary search includes both.
         func found(_ form: String) -> Bool {
-            catalog.candidates[Catalog.key(form)]?.contains { $0.id == word.id } == true
-                || catalog.search(form).contains { $0.id == word.id }
+            let row = catalog.importRow(form, selecting: nil)
+            return (row.core + row.other).contains { $0.id == word.id }
+                && catalog.search(form).contains { $0.id == word.id }
         }
         let visible = found(word.word)
         let missing = word.aliases.filter { !found($0) }
         guard visible, missing.isEmpty else {
             let forms = (visible ? [] : [word.word]) + missing
             throw LookupFailure(id: word.id, forms: forms)
+        }
+        for form in [word.word] + word.aliases where checkedSpellings.insert(Catalog.key(form)).inserted {
+            guard catalog.importRow(form, selecting: nil).selectedWords.count == 1 else {
+                throw ChoiceSafetyFailure(description: "Batch and exam need one default for \(form)")
+            }
         }
         searchable += 1
         let excluded = word.excludedOptionIDs ?? []
@@ -186,7 +221,7 @@ private func check(_ path: String) throws {
             var reason: String?
             if question.mode == .card {
                 let cause: String
-                if partCounts[word.partOfSpeech, default: 0] < count {
+                if partCounts[word.choicePart, default: 0] < count {
                     cause = "同詞性義項不足"
                 } else if !paused.isEmpty, paused.contains(make(paused: []).questionID) {
                     cause = "本方向組合已撤題"
@@ -198,9 +233,9 @@ private func check(_ path: String) throws {
             } else {
                 let options = Set(ids)
                 guard options.count == count, ids.count == count, let answer = ids.firstIndex(of: word.id),
-                      !paused.contains(question.questionID),
-                      question.options.allSatisfy({ options.isDisjoint(with: $0.excludedOptionIDs ?? []) })
+                      !paused.contains(question.questionID)
                 else { throw VocabularyPack.Invalid.exclusion(word.id) }
+                try checkChoices(question, catalog: catalog)
                 totals[direction.rawValue, default: Totals()].choices += 1
                 let labels = direction == .englishToChinese ? chineseLabels : question.options.map(question.label(for:))
                 for clue in SurfaceClue.applicable(to: direction) {
@@ -283,12 +318,11 @@ private struct FamiliarScore {
         var meanings = Set<String>()
         if familiarRows.count != 4 || (!scope.isEmpty && examRows.count < 3)
             || (question.direction == .chineseToEnglish && ![1, 4].contains(initials.count))
-            || question.options.contains(where: { $0.partOfSpeech != question.entry.partOfSpeech }) {
+            || question.options.contains(where: { $0.choicePart != question.entry.choicePart }) {
             violations += 1
         }
         for option in question.options {
-            let parts = option.meaning.split(whereSeparator: { ";；、，,／/\n".contains($0) })
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+            let parts = option.choiceMeanings
             if !meanings.isDisjoint(with: parts) { violations += 1 }
             meanings.formUnion(parts)
         }
@@ -342,6 +376,7 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                             for step in 0..<8 {
                                 let question = Exercise.make(entry: entry, words: catalog.words, step: step, paused: paused,
                                     mode: .choice, direction: direction, cache: catalog.optionCache, scope: snapshot)
+                                if question.mode != .card { try checkChoices(question, catalog: catalog) }
                                 score.record(question, known: known, scope: scope, practicedLabels: exposed,
                                              examIDs: examIDs, practicedSenses: practicedSenses)
                             }

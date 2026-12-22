@@ -27,8 +27,10 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    // Older readers don't know the new exam enrollment and extra round events.
-    private static let version: UInt8 = 4
+    // Version 5 needs a reader that understands merged sense IDs and the
+    // migration event. Keep exports from catalogs without merges at v4.
+    static let version: UInt8 = 5
+    var mergedSenses: Bool?
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
@@ -40,7 +42,7 @@ struct StudyBackup: Codable, Sendable {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = try encoder.encode(self)
         var data = Self.signature
-        data.append(Self.version)
+        data.append(mergedSenses == true ? Self.version : 4)
         data.append(contentsOf: SHA256.hash(data: payload))
         guard data.count + payload.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
         data.append(payload)
@@ -105,18 +107,24 @@ private struct BackupReplay {
     private let legacySameCatalog: Bool
     private var historical = Set<String>()
     private var unverified = Set<String>()
+    private var needsSuccessor = Set<String>()
     private var shown = Set<UUID>()
 
     init(catalog: Catalog, backup: StudyBackup?) {
         available = Set(catalog.words.map(\.id))
         // Only a correction for the exported catalog can explain a newly missing enrollment.
-        let withdrawals = catalog.corrections.filter { $0.fromVersion == backup?.catalogVersion }
+        let withdrawals = backup.map { backup in
+            catalog.corrections.filter { $0.applies(to: backup.catalogVersion) }
+        } ?? []
         knownUnavailable = Set(backup?.unavailableAtExport ?? []).union(withdrawals.flatMap(\.affectedSenseIDs))
         legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
     }
 
-    func finish() throws {
-        guard unverified.isEmpty else { throw BackupFailure.incompatible }
+    func finish(_ session: StudySession) throws {
+        // An earlier edition's transition may be the only link from a
+        // predecessor to a second-generation successor.
+        guard unverified.isEmpty, needsSuccessor.allSatisfy({ available.contains(session.studyID($0)) })
+        else { throw BackupFailure.incompatible }
     }
 
     mutating func validate(_ session: StudySession, _ event: StudyEvent) throws {
@@ -128,14 +136,17 @@ private struct BackupReplay {
         }
         // Live enrollment omits retired entries. Validate their original membership
         // in event order without putting them back in the current study queue.
-        for id in event.enrollmentIDs where !available.contains(id) {
+        for id in event.enrollmentIDs where !available.contains(session.catalog.currentID(id)) {
             if historical.insert(id).inserted && !knownUnavailable.contains(id) {
-                guard legacySameCatalog else { throw BackupFailure.incompatible }
-                // For legacy files require an earlier version's question or a valid undo.
-                unverified.insert(id)
+                if legacySameCatalog {
+                    // For legacy files require an earlier version's question or a valid undo.
+                    unverified.insert(id)
+                } else {
+                    needsSuccessor.insert(id)
+                }
             }
         }
-        func enrolled(_ id: String) -> Bool { session.enrolled.contains(id) || historical.contains(id) }
+        func enrolled(_ id: String) -> Bool { session.enrolled.contains(session.studyID(id)) || historical.contains(id) }
         let current = session.presentation
         switch event {
         case .added(_, _, let count, _, _):
@@ -158,7 +169,7 @@ private struct BackupReplay {
         case .todayBudget(let minutes, _, let count):
             if let minutes { try require((1...1440).contains(minutes)) }
             try checkTarget(count)
-        case .planned(_, let order, let count, _, _, _, _, let runs):
+        case .planned(_, let order, let count, _, _, _, _, let runs, _):
             try checkTarget(count)
             if let order { try require(order.allSatisfy(enrolled)) }
             for run in runs ?? [] {
@@ -234,7 +245,7 @@ struct StudyStore: Sendable {
         var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
             let rows = """
-                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.id = 1 AND p.event = e.id
+                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
                 WHERE e.expires IS NULL OR e.expires > unixepoch() ORDER BY e.id
                 """
             try withStatement(db, sql: rows) { statement in
@@ -275,7 +286,8 @@ struct StudyStore: Sendable {
         for data in snapshot.events {
             referenced.formUnion(try decoder.decode(StudyEvent.self, from: data).enrollmentIDs)
         }
-        snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).sorted()
+        snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).subtracting(catalog.replacements.keys).sorted()
+        if !catalog.replacements.isEmpty { snapshot.mergedSenses = true }
         return try snapshot.encoded()
     }
 
@@ -288,7 +300,7 @@ struct StudyStore: Sendable {
             let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
                                            populate: { try backup?.populate($0) },
                                            validateReplay: { try replay.validate($0, $1) })
-            try replay.finish()
+            try replay.finish(session)
             return session
         } catch {
             try discardStaging()

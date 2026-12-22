@@ -7,7 +7,9 @@ import Foundation
 struct VocabularyIndex {
     struct Row {
         let id, entryID, word, partOfSpeech, meaning: String
-        let aliases, excludedSenseIDs: [String]
+        let isFoundational: Bool
+        let aliases, excludedSenseIDs, replaces: [String]
+        let primaryPart: String?
         let primaryExample, primaryTranslation: String
         let firstUsage: VocabularyPack.FirstUsage?
         let examples, collocations: [VocabularyPack.Usage.Pair]
@@ -17,6 +19,7 @@ struct VocabularyIndex {
                 fields.string(text)
             }
             fields.list(aliases)
+            fields.number(isFoundational ? 1 : 0)
             switch firstUsage {
             case nil: fields.number(0)
             case .example: fields.number(1)
@@ -26,11 +29,14 @@ struct VocabularyIndex {
                 if let translation { fields.string(translation) }
             }
             fields.list(excludedSenseIDs)
+            fields.list(replaces)
+            fields.string(primaryPart ?? "")
             for pairs in [examples, collocations] {
                 fields.number(pairs.count)
                 for pair in pairs {
                     fields.string(pair.english)
                     fields.string(pair.translation)
+                    fields.string(pair.pos ?? "")
                 }
             }
         }
@@ -44,6 +50,9 @@ struct VocabularyIndex {
             primaryExample = try fields.string()
             primaryTranslation = try fields.string()
             aliases = try fields.reuse(&previous.aliases, decode: { try $0.list() })
+            let foundational = try fields.number()
+            guard foundational <= 1 else { throw VocabularyPack.Invalid.integrity }
+            isFoundational = foundational == 1
             switch try fields.number() {
             case 0: firstUsage = nil
             case 1: firstUsage = .example
@@ -52,29 +61,43 @@ struct VocabularyIndex {
             default: throw VocabularyPack.Invalid.integrity
             }
             excludedSenseIDs = try fields.list()
+            replaces = try fields.list()
+            primaryPart = try fields.optionalString()
             examples = try fields.pairs()
             collocations = try fields.pairs()
         }
 
         init(_ word: VocabularyPack.Word) {
             id = word.id
-            entryID = word.entryID
+            // A derived noun has its own dictionary heading within the source article.
+            entryID = word.nounForm == word.word ? "\(word.entryID)/\(word.word)" : word.entryID
             self.word = word.word
-            partOfSpeech = word.partOfSpeech
+            func label(_ part: String) -> String {
+                if part == "名詞", let noun = word.nounForm, word.parts.count > 1 { return "名詞（\(noun)）" }
+                return part
+            }
+            func pair(_ value: VocabularyPack.Usage.Pair) -> VocabularyPack.Usage.Pair {
+                .init(english: value.english, translation: value.translation, pos: value.pos.map(label))
+            }
+            partOfSpeech = word.parts.map(label).joined(separator: "・")
+            replaces = word.replaces ?? []
+            primaryPart = word.usage?.examples.first?.pos.map(label)
             meaning = word.meaning
+            isFoundational = word.priority == .foundational
             aliases = word.aliases
             excludedSenseIDs = word.excludedSenseIDs
             primaryExample = word.primaryExample
             primaryTranslation = word.primaryTranslation
             firstUsage = word.firstUsage
-            examples = Array(word.usage?.examples.dropFirst() ?? [])
-            collocations = word.usage?.collocations ?? []
+            examples = word.usage?.examples.dropFirst().map(pair) ?? []
+            collocations = word.usage?.collocations.map(pair) ?? []
         }
     }
     let sources: [VocabularyPack.Source]
     let wordlist: VocabularyPack.Wordlist?
     let version: String
     let corrections: [VocabularyPack.Correction]
+    let preferredSenses: [String: String]?
     let rows: [Row]
 
     init(_ pack: VocabularyPack) {
@@ -82,6 +105,7 @@ struct VocabularyIndex {
         wordlist = pack.wordlist
         version = pack.version
         corrections = pack.corrections
+        preferredSenses = pack.preferredSenses
         rows = pack.words.map(Row.init)
     }
 
@@ -152,13 +176,17 @@ struct VocabularyIndex {
             for _ in 0..<count { result.append(try string()) }
             return result
         }
+        mutating func optionalString() throws -> String? {
+            let value = try string()
+            return value.isEmpty ? nil : value
+        }
         mutating func pairs() throws -> [VocabularyPack.Usage.Pair] {
             let count = try number()
             guard count <= (bytes.count - offset) / 8 else { throw VocabularyPack.Invalid.integrity }
             var result = [VocabularyPack.Usage.Pair]()
             result.reserveCapacity(count)
             for _ in 0..<count {
-                result.append(try .init(english: string(), translation: string()))
+                result.append(try .init(english: string(), translation: string(), pos: optionalString()))
             }
             return result
         }
@@ -169,15 +197,17 @@ struct VocabularyIndex {
         let wordlist: VocabularyPack.Wordlist?
         let version: String
         let corrections: [VocabularyPack.Correction]
+        let preferredSenses: [String: String]?
     }
 
     func encoded(source: Data) throws -> Data {
         var fields = Writer()
-        fields.number(1)
+        fields.number(3)
         fields.data.append(contentsOf: SHA256.hash(data: source))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version, corrections: corrections))
+        let header = try encoder.encode(Header(sources: sources, wordlist: wordlist, version: version,
+                                               corrections: corrections, preferredSenses: preferredSenses))
         fields.number(header.count)
         fields.data.append(header)
         for row in rows { row.write(to: &fields) }
@@ -193,7 +223,7 @@ struct VocabularyIndex {
         guard Self.digest(index) == digest else { throw VocabularyPack.Invalid.integrity }
         return try index.withUnsafeBytes { bytes in
             var fields = Reader(bytes: bytes.bindMemory(to: UInt8.self))
-            guard try fields.number() == 1, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
+            guard try fields.number() == 3, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
             if let source, !bytes[4..<36].elementsEqual(SHA256.hash(data: source)) { throw VocabularyPack.Invalid.integrity }
             fields.offset = 36
             let n = try fields.number()
@@ -247,11 +277,19 @@ public struct VocabularyPack: Sendable {
         public struct Pair: Codable, Sendable {
             public let english: String
             public let translation: String
+            public var pos: String?
         }
         public enum Card: String, Codable, Sendable { case example, collocation }
         public let examples: [Pair]
         public let collocations: [Pair]
         public let card: Card?
+
+        public func labeled(_ transform: (String) throws -> String) rethrows -> Self {
+            func label(_ pair: Pair) throws -> Pair {
+                Pair(english: pair.english, translation: pair.translation, pos: try pair.pos.map(transform))
+            }
+            return try Self(examples: examples.map(label), collocations: collocations.map(label), card: card)
+        }
     }
 
     public struct Word: Codable, Sendable {
@@ -260,6 +298,9 @@ public struct VocabularyPack: Sendable {
         public let word: String
         public let aliases: [String]
         public let partOfSpeech: String
+        public var parts: [String] { partOfSpeech.components(separatedBy: "・") }
+        public let replaces: [String]?
+        public let nounForm: String?
         public let meaning: String
         public let usage: Usage?
         // Keep v1 fields separate so its original bytes can still be verified.
@@ -267,7 +308,7 @@ public struct VocabularyPack: Sendable {
         fileprivate let translation: String?
         fileprivate let legacyCard: FirstUsage?
         private enum CodingKeys: String, CodingKey {
-            case id, entryID, word, aliases, partOfSpeech, meaning, usage, example, translation
+            case id, entryID, word, aliases, partOfSpeech, replaces, nounForm, meaning, usage, example, translation
             case legacyCard = "firstUsage"
             case priority, priorityReason, excludedSenseIDs, sourceIDs, reviewSHA256
         }
@@ -290,12 +331,13 @@ public struct VocabularyPack: Sendable {
         public init(id: String, entryID: String, word: String, aliases: [String], partOfSpeech: String,
                     meaning: String, usage: Usage,
                     priority: Priority, priorityReason: String, excludedSenseIDs: [String], sourceIDs: [String],
-                    reviewSHA256: String) {
+                    reviewSHA256: String, replaces: [String]? = nil, nounForm: String? = nil) {
             self.id = id; self.entryID = entryID; self.word = word; self.aliases = aliases
             self.partOfSpeech = partOfSpeech; self.meaning = meaning; self.usage = usage
             self.example = nil; self.translation = nil; self.legacyCard = nil; self.priority = priority
             self.priorityReason = priorityReason; self.excludedSenseIDs = excludedSenseIDs
             self.sourceIDs = sourceIDs; self.reviewSHA256 = reviewSHA256
+            self.replaces = replaces; self.nounForm = nounForm
         }
     }
 
@@ -390,6 +432,7 @@ public struct VocabularyPack: Sendable {
         let words: [Word]
         let index: [String: [String]]
         let corrections: [Correction]
+        let preferredSenses: [String: String]?
     }
 
     private struct File: Decodable {
@@ -404,6 +447,7 @@ public struct VocabularyPack: Sendable {
     public var words: [Word] { payload.words }
     public var index: [String: [String]] { payload.index }
     public var corrections: [Correction] { payload.corrections }
+    public var preferredSenses: [String: String]? { payload.preferredSenses }
 
     public static func decode(_ data: Data) throws -> Self {
         let file = try JSONDecoder().decode(File.self, from: data)
@@ -415,10 +459,18 @@ public struct VocabularyPack: Sendable {
 
     #if SWIFT_PACKAGE
     package static func encode(version: String, sources: [Source], wordlist: Wordlist?,
-                               words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
-        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v3", version: version, sources: sources,
-                                        wordlist: wordlist, denominator: nil, coverage: nil, words: words,
-                                        index: index, corrections: corrections))
+                               words: [Word], index: [String: [String]], corrections: [Correction],
+                               preferredSenses: [String: String] = [:]) throws -> Data {
+        func payload(version: String) -> Payload {
+            Payload(schema: "lexvane.vocabulary.v4", version: version, sources: sources, wordlist: wordlist,
+                    denominator: nil, coverage: nil, words: words, index: index, corrections: corrections,
+                    preferredSenses: preferredSenses.isEmpty ? nil : preferredSenses)
+        }
+        // Corrections name the reviewed edition; the suffix identifies the exact
+        // pack, including editorial ordering and changes to the runtime data.
+        guard !corrections.contains(where: { $0.fromVersion == version }) else { throw Invalid.correction }
+        let fingerprint = Self.digest(try Self.payloadBytes(payload(version: version)))
+        let pack = Self(payload: payload(version: "\(version):\(fingerprint.prefix(16))"))
         try pack.validate()
         return try pack.bytes()
     }
@@ -427,11 +479,18 @@ public struct VocabularyPack: Sendable {
     // Use the same bytes for hashing and embedding. Comparing the full envelope
     // also rejects duplicate or unmodeled keys, including appended private data.
     private func bytes() throws -> Data {
+        let data = try Self.payloadBytes(payload)
+        return Data("{\"payload\":".utf8) + data + Data(",\"sha256\":\"\(Self.digest(data))\"}".utf8)
+    }
+
+    private static func payloadBytes(_ payload: Payload) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(payload)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return Data("{\"payload\":".utf8) + data + Data(",\"sha256\":\"\(digest)\"}".utf8)
+        return try encoder.encode(payload)
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func identity(_ id: String, kind: String) -> Bool {
@@ -454,7 +513,8 @@ public struct VocabularyPack: Sendable {
             Self.isReleaseLabel(s) && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._:+-".contains($0)) }
         }
         let legacy = payload.schema == "lexvane.vocabulary.v1"
-        let current = payload.schema == "lexvane.vocabulary.v3"
+        let merged = payload.schema == "lexvane.vocabulary.v4"
+        let current = merged || payload.schema == "lexvane.vocabulary.v3"
         guard current || legacy || payload.schema == "lexvane.vocabulary.v2", identifier(version), !words.isEmpty else {
             throw Invalid.manifest
         }
@@ -479,18 +539,29 @@ public struct VocabularyPack: Sendable {
         var expected: [String: [String]] = [:]
         var entries = [String: String]()
         var usedSources = Set<String>()
+        var retired = Set<String>()
+        let allowed: Set<String> = ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"]
         var rank = 0
         for word in words {
             let forms = [word.word] + word.aliases
             let keys = Set(forms.map(Self.key))
+            let parts = Set(word.parts)
+            if let ids = word.replaces {
+                guard merged, !ids.isEmpty, ids.allSatisfy({ Self.identity($0, kind: "sense") && retired.insert($0).inserted })
+                else { throw Invalid.word(word.id) }
+            }
+            if let noun = word.nounForm {
+                guard merged, parts.contains("名詞"), forms.contains(noun), parts.count > 1 || word.word == noun
+                else { throw Invalid.word(word.id) }
+            }
             guard Self.identity(word.id, kind: "sense"), byID.updateValue(word, forKey: word.id) == nil,
                   Self.identity(word.entryID, kind: "word") || Self.identity(word.entryID, kind: "phrase"),
                   forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
-                  ["名詞", "動詞", "形容詞", "副詞", "代名詞", "介系詞", "連接詞", "限定詞", "感嘆詞"].contains(word.partOfSpeech),
-                  word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
+                  parts.count == word.parts.count, parts.isSubset(of: allowed), merged || parts.count == 1,
+                  merged || word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
                   current || word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
-                  entries[word.entryID, default: word.word] == word.word
+                  word.nounForm == word.word || entries[word.entryID, default: word.word] == word.word
             else { throw Invalid.word(word.id) }
             func validText(_ text: String) -> Bool { english(text) && !keys.contains(Self.key(text)) }
             if legacy {
@@ -506,22 +577,28 @@ public struct VocabularyPack: Sendable {
             } else {
                 guard word.example == nil, word.translation == nil, word.legacyCard == nil,
                       let usage = word.usage, !usage.examples.isEmpty,
+                      parts.count == 1 || Set(usage.examples.compactMap(\.pos)) == parts,
                       usage.card != .collocation || !usage.collocations.isEmpty else { throw Invalid.word(word.id) }
                 for pairs in [usage.examples, usage.collocations] {
                     var seen = Set<String>()
                     for pair in pairs {
-                        guard validText(pair.english), chinese(pair.translation), seen.insert(Self.key(pair.english)).inserted
+                        guard pair.pos.map({ merged && parts.contains($0) }) ?? (parts.count == 1),
+                              validText(pair.english), chinese(pair.translation), seen.insert(Self.key(pair.english)).inserted
                         else { throw Invalid.word(word.id) }
                     }
                 }
             }
             rank = word.priority.rank
-            entries[word.entryID] = word.word
+            if word.nounForm != word.word { entries[word.entryID] = word.word }
             usedSources.formUnion(word.sourceIDs)
             for key in keys { expected[key, default: []].append(word.id) }
         }
+        guard retired.isDisjoint(with: byID.keys) else { throw Invalid.correction }
         guard usedSources == sourceIDs else { throw Invalid.sources }
         guard expected == index else { throw Invalid.index }
+        guard (preferredSenses ?? [:]).allSatisfy({ spelling, id in
+            index[spelling]?.contains(id) == true && byID[id]?.priority == .foundational
+        }) else { throw Invalid.index }
         for word in words {
             guard Set(word.excludedSenseIDs).count == word.excludedSenseIDs.count,
                   word.excludedSenseIDs.allSatisfy({ $0 != word.id && byID[$0]?.excludedSenseIDs.contains(word.id) == true })
