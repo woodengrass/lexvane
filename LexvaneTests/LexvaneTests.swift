@@ -241,6 +241,7 @@ final class StudyTests: XCTestCase {
             let session = try StudySession(catalog: catalog, url: url)
             try session.add([word])
             try session.record(.exposed(words.dropFirst().map(\.id), Date()))
+            session.memory.practice(words[1].id, at: Date())
             try session.present(word)
             let card = try XCTUnwrap(session.presentation)
             try session.reveal(true, for: card.id)
@@ -293,6 +294,7 @@ final class StudyTests: XCTestCase {
         try back.rate(false, for: card.id)
         XCTAssertTrue(back.answers.isEmpty)
         XCTAssertNil(back.current)
+        back.memory.practice(words[1].id, at: Date())
         try back.restart()
         try back.present(entry)
         let choice = try XCTUnwrap(back.presentation)
@@ -443,7 +445,7 @@ final class StudyTests: XCTestCase {
             if word == words[1] { try session.pause(shown.id) }
             try session.next(shown.id)
         }
-        try session.record(.exposed([words[3].id], now))
+        session.memory.practice(words[3].id, at: now)
         try session.present(words[3])
         let current = try XCTUnwrap(session.presentation)
         try session.prepareToday()
@@ -467,7 +469,7 @@ final class StudyTests: XCTestCase {
             if shown.exercise.mode == .card {
                 try resumed.rate(true, for: shown.id)
             } else {
-                try resumed.answer(word == words[2] ? words[0].id : word.id, for: shown.id)
+                try resumed.answer(word == words[2] ? words[3].id : word.id, for: shown.id)
                 try resumed.next(shown.id)
             }
         }
@@ -746,6 +748,7 @@ final class LexvaneTests: XCTestCase {
             let session = try StudySession(catalog: catalog, url: url, policy: policy)
             try session.add([first])
             try session.record(.exposed(words.dropFirst().map(\.id), Date()))
+            session.memory.practice(words[1].id, at: Date())
             try session.present(first)
             let card = try XCTUnwrap(session.presentation)
             try session.reveal(true, for: card.id)

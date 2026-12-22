@@ -127,12 +127,12 @@ struct Exercise: Codable, Equatable {
         return withUnsafeTemporaryAllocation(of: Int.self, capacity: choiceCount - 1) { selected in
             func finish(_ count: Int) -> Result? {
                 if let scope, let row = catalogRow {
-                    let seen = scope.exposed(row, english: english)
+                    let practice = scope.practiceState(row, english: english)
                     let complete = count == selected.count && selected.allSatisfy {
                         scope.candidates.available($0, at: scope.date, exposures: scope.exposures)
                     }
-                    if !complete || selected.contains(where: { scope.exposed($0, english: english) != seen }) {
-                        guard let group = scope.match(row, pool: pool, exam: exam, english: english, seen: seen,
+                    if !complete || selected.contains(where: { scope.practiceState($0, english: english) != practice }) {
+                        guard let group = scope.match(row, pool: pool, exam: exam, english: english, practice: practice,
                                                       count: selected.count, random: &random) else { return nil }
                         for slot in selected.indices { selected[slot] = group[slot] }
                     }
@@ -238,8 +238,8 @@ struct Exercise: Codable, Equatable {
         }
     }
 
-    // Membership changes much less often than exposure. Keep the bands and
-    // eight rotations, and read exposure from the caller's frozen memory.
+    // Membership changes much less often than practice. Keep the bands and
+    // eight rotations, and read practice from the caller's frozen memory.
     struct Candidates: Sendable {
         fileprivate let familiar: OptionIndex
         fileprivate var exams = [String: [(deadline: Date, index: OptionIndex)]]()
@@ -268,7 +268,7 @@ struct Exercise: Codable, Equatable {
         }
 
         func snapshot(memory: borrowing MemoryModel, at date: Date) -> Scope {
-            Scope(candidates: self, date: date, exposures: memory.exposures)
+            Scope(candidates: self, date: date, exposures: memory.exposures, practiced: memory.practiced)
         }
 
         fileprivate func available(_ row: Int, at date: Date, exposures: [String: Date]) -> Bool {
@@ -282,23 +282,26 @@ struct Exercise: Codable, Equatable {
         fileprivate let candidates: Candidates
         fileprivate let date: Date
         fileprivate let exposures: [String: Date]
+        fileprivate let practiced: Set<String>
 
-        fileprivate func exposed(_ row: Int, english: Bool) -> Bool {
-            guard !exposures.isEmpty else { return false }
+        // A different sense may display the same word or gloss. A matching
+        // peer must agree both on the actual sense and on the visible label.
+        fileprivate enum PracticeState { case practiced, otherSense, fresh }
+
+        fileprivate func practiceState(_ row: Int, english: Bool) -> PracticeState {
+            guard !practiced.isEmpty else { return .fresh }
             let index = candidates.familiar
-            func seen(_ i: Int) -> Bool {
-                guard let at = exposures[index.words[i].id] else { return false }
-                return date.timeIntervalSince(at) < 90 * 86400
-            }
+            func seen(_ i: Int) -> Bool { practiced.contains(index.words[i].id) }
+            if seen(row) { return .practiced }
             let option = index.options[row]
             let peers = english ? option.sameWord : option.sameMeaning
-            return peers?.contains(where: seen) ?? seen(row)
+            return peers?.contains(where: seen) == true ? .otherSense : .fresh
         }
 
         // Search only when the usual rotation cannot supply a matching set.
-        // Try the strongest exposure match first; at most one slot may come
-        // from outside the exam. Backtrack when two distractors conflict.
-        fileprivate func match(_ row: Int, pool: OptionIndex.Pool, exam: OptionIndex?, english: Bool, seen: Bool,
+        // At most one slot may come from outside the exam. The answer
+        // must have a practice peer inside the exam even then.
+        fileprivate func match(_ row: Int, pool: OptionIndex.Pool, exam: OptionIndex?, english: Bool, practice: PracticeState,
                                count: Int, random: inout Generator) -> [Int]? {
             let index = candidates.familiar
             let options = index.options
@@ -309,22 +312,18 @@ struct Exercise: Codable, Equatable {
             var matching = [Int](), other = [Int]()
             var initials = Set<Character?>()
             var matchingInside = 0
-            let bands = english ? all.allEnglish : all.allChinese
+            let bands = english ? all.englishSenses : all.allChinese
             for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
-                for head in band.rows.shuffled(using: &random) {
-                    // The familiar head can differ from the sense selected for the exam.
-                    let i: Int
-                    if english, let inside, let family = options[head].spellingSenses {
-                        i = family.first(where: inside.contains) ?? head
-                    } else { i = head }
+                for i in band.rows.shuffled(using: &random) {
                     guard i != row, candidates.available(i, at: date, exposures: exposures) else { continue }
-                    if exposed(i, english: english) == seen {
+                    if practiceState(i, english: english) == practice {
                         matching.append(i)
                         if inside?.contains(i) != false { matchingInside += 1 }
                     } else { other.append(i) }
                     if english { initials.insert(options[i].initial) }
                 }
             }
+            guard matchingInside > 0 else { return nil }
             initials.remove(target.initial)
             var result = [Int]()
             func search(_ needed: Int, _ outside: Int, _ same: Bool, _ close: Bool, _ start: Int = 0) -> Bool {
@@ -336,6 +335,9 @@ struct Exercise: Codable, Equatable {
                     let i = rows[j], candidate = options[i]
                     let cost = inside?.contains(i) == false ? 1 : 0
                     if cost > outside { continue }
+                    // Matching rows are selected first. With just one
+                    // match left and none selected yet, it must be inside.
+                    if cost == 1 && needed == 1 && result.isEmpty { continue }
                     if english {
                         guard (candidate.initial == target.initial) == same,
                               same || !result.contains(where: { options[$0].initial == candidate.initial }) else { continue }
@@ -473,6 +475,7 @@ struct Exercise: Codable, Equatable {
             let english: [Character?: [Band]]
             let chinese: [Bool: [Band]]
             let allEnglish: [Band]
+            let englishSenses: [Band]
             let allChinese: [Band]
         }
 
@@ -670,9 +673,11 @@ struct Exercise: Codable, Equatable {
                     for i in bands.indices { bands[i].groupSpellings(options) }
                     return bands
                 }
+                let spellings = english(heads)
                 pools[part] = Pool(rows: rows, english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
-                    allEnglish: english(heads), allChinese: chinese(rows))
+                    allEnglish: spellings, englishSenses: rows.count == heads.count ? spellings : english(rows),
+                    allChinese: chinese(rows))
             }
             return pools
         }

@@ -275,7 +275,7 @@ final class ExamTests: XCTestCase {
     }
 
     func testForecastCountsSpacedRetryAgainstTodaysNewWords() throws {
-        let words = StudyWord.previewWords
+        let words = retryScope
         let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
                               timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
         for familiar in [true, false] {
@@ -308,6 +308,7 @@ final class ExamTests: XCTestCase {
             let session = try forecastSession(url: url, now: { now })
             try session.add([word])
             try session.record(.exposed([1, 2, 4].map { StudyWord.previewWords[$0].id }, now))
+            session.memory.practice(StudyWord.previewWords[1].id, at: now)
             let first = try completeNext(session, familiar: familiar)
             now.addTimeInterval(86400)
             try session.prepareToday()
@@ -339,7 +340,7 @@ final class ExamTests: XCTestCase {
         try session.setTodayMinutes(2)
         let card = try completeNext(session, familiar: false)
         XCTAssertEqual(session.queue.last, card.entry)
-        try session.record(.exposed(words.filter { $0 != card.entry }.map(\.id), now))
+        for word in words where word != card.entry { session.memory.practice(word.id, at: now) }
         try session.startActivity()
         for _ in 0..<3 {
             try session.prepareNext()
@@ -363,12 +364,18 @@ final class ExamTests: XCTestCase {
         }
     }
 
+    // Only the first six words have enough peers. Simulated mistakes
+    // cannot reveal later, unvisited words outside the retry budget.
+    private var retryScope: [StudyWord] {
+        Array(StudyWord.previewWords.prefix(6)) + [7, 12, 13, 41, 42, 52, 53].map { Catalog.preview.words[$0] }
+    }
+
     func testForecastKeepsRetryAndQuotaAcrossAnOpenChoiceAndItsFeedback() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         var now = date
         let session = try forecastSession(url: url, now: { now })
-        let items = StudyWord.previewWords.map { ExamItem(term: $0.word, wordID: $0.id) }
+        let items = retryScope.map { ExamItem(term: $0.word, wordID: $0.id) }
         let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),
                               timeZoneID: "Asia/Taipei", items: items)
         try session.saveExam(scope)
@@ -470,6 +477,7 @@ final class ExamTests: XCTestCase {
                               timeZoneID: "Asia/Taipei", items: [.init(term: words[0].word, wordID: words[0].id)])
         try session.add([words[0]])
         try session.record(.exposed([words[1].id, words[2].id, words[4].id], now))
+        session.memory.practice(words[1].id, at: now)
         try session.prepareNext()
         try session.present(words[0])
         let card = try XCTUnwrap(session.presentation)

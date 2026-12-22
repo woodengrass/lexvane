@@ -371,6 +371,7 @@ final class BackupTests: XCTestCase {
             let study = try StudySession(catalog: .preview, url: source.open().file.fileURL, now: { now })
             try study.add([word])
             try study.record(.exposed([words[1].id, words[2].id, words[4].id], now))
+            study.memory.practice(words[1].id, at: now)
             try study.prepareNext()
             try study.present(word)
             let card = try XCTUnwrap(study.presentation)

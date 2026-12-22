@@ -365,7 +365,7 @@ struct LearningSimulation {
             if !first { result.reviews += 1 }
             if retry == nil { student.seen[id] = student.step } else { result.retries += 1 }
             if card {
-                student.memory.expose(id, at: at)
+                student.memory.practice(id, at: at)
                 result.cards += 1
             } else {
                 let before = student.memory.status(id, direction: question.direction, at: at)

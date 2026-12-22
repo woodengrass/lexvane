@@ -42,6 +42,24 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(reopened.recent.count, 3)
     }
 
+    func testLookedUpSenseDoesNotReplacePracticedSenseWithTheSameSpelling() {
+        let practiced = words[1]
+        let lookup = StudyWord(id: "other", word: practiced.word, aliases: [], partOfSpeech: practiced.partOfSpeech,
+                               meaning: "借用（概念）", example: "", translation: "")
+        let group = [words[0], practiced, words[2], words[4]]
+        let catalog = Catalog(words: [lookup] + group, version: "multiple")
+        var memory = MemoryModel()
+        memory.expose(lookup.id, at: now)
+        for word in group.prefix(2) {
+            memory.review(word.id, direction: .englishToChinese, correct: true, at: now, day: now, eligible: false)
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(group.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let q = Exercise.make(entry: group[0], words: catalog.words, step: 1, mode: .choice, direction: .chineseToEnglish,
+                              cache: catalog.optionCache, scope: candidates.snapshot(memory: memory, at: now))
+        XCTAssertTrue(q.options.contains(practiced))
+    }
+
     func testWrongSelectionRevealsJustTheTwoMeaningsAndDefersTheNextWord() throws {
         let study = try session()
         let group = [0, 1, 2, 4].map { words[$0] }
@@ -89,6 +107,7 @@ final class SessionTests: XCTestCase {
         try study.open(scope[2])
         let resumed = try session(catalog: .preview)
         XCTAssertEqual(resumed.presentation?.exercise, choice.exercise)
+        for w in [scope[2], words[5], words[6], words[8]] { resumed.memory.practice(w.id, at: now) }
         try resumed.answer(choice.exercise.entry.id, for: choice.id)
         try resumed.next(choice.id)
         let next = try show(resumed)
@@ -118,11 +137,11 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(study.presentation?.choiceUnavailable, card.choiceUnavailable)
         try study.rate(true, for: card.id)
         check(group[0], expected: .card)
-        try study.open(group[1])
+        study.memory.practice(group[1].id, at: now)
         check(group[0], expected: .choice)
-        try study.open(group[2])
+        study.memory.practice(group[2].id, at: now)
         check(group[3], expected: .card)
-        try study.open(group[3])
+        study.memory.practice(group[3].id, at: now)
         check(group[3], expected: .choice)
     }
 
@@ -132,7 +151,7 @@ final class SessionTests: XCTestCase {
         let group = [words[0], target, words[1], words[2], words[4], words[5], words[10], words[11]]
         try study.add(group)
         let card = try show(study)
-        try study.open(target)
+        study.memory.practice(target.id, at: now)
         try study.reveal(true, for: card.id)
         try study.rate(true, for: card.id)
         let choice = try show(study)
@@ -141,7 +160,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(choice.exercise.options.contains(group[0]))
         try study.answer(target.id, for: choice.id)
         try study.next(choice.id)
-        for w in group.dropFirst(4) { try study.open(w) }
+        for w in group.dropFirst(4) { study.memory.practice(w.id, at: now) }
         let fresh = try show(study)
         XCTAssertEqual(fresh.exercise.entry, words[1])
         XCTAssertEqual(fresh.exercise.options.count, 4)
@@ -426,6 +445,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.memory.status(word.id, direction: card.exercise.direction, at: now).lastExposure, now)
         XCTAssertTrue(replay.answers.isEmpty)
         now.addTimeInterval(2 * 86400)
+        replay.memory.practice(words[1].id, at: now)
         let fresh = try show(replay)
         XCTAssertTrue(replay.correctionNotices.isEmpty)
         try replay.answer(word.id, for: fresh.id)
@@ -441,6 +461,7 @@ final class SessionTests: XCTestCase {
         try study.reveal(true, for: card.id)
         try study.rate(true, for: card.id)
         now.addTimeInterval(2 * 86400)
+        study.memory.practice(words[1].id, at: now)
         let old = try show(study)
         try study.answer(word.id, for: old.id)
         XCTAssertEqual(study.memory.status(word.id, direction: old.exercise.direction, at: now).lastDelayedCorrect, true)
@@ -450,6 +471,7 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(replay.memory.status(word.id, direction: old.exercise.direction, at: now).lastDelayedCorrect)
         XCTAssertEqual(replay.diagnosticIDs, [word.id])
         now.addTimeInterval(2 * 86400)
+        replay.memory.practice(words[1].id, at: now)
         let fresh = try show(replay)
         try replay.answer(word.id, for: fresh.id)
         let reopened = try session(catalog: catalog)
@@ -617,6 +639,7 @@ final class SessionTests: XCTestCase {
             try original.reveal(true, for: card.id)
             if resumeCorrection {
                 try original.rate(true, for: card.id)
+                original.memory.practice(words[1].id, at: now)
                 let choice = try show(original)
                 let wrong = try XCTUnwrap(choice.exercise.options.first { $0.id != word.id })
                 try original.answer(wrong.id, for: choice.id)
@@ -629,6 +652,7 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(resumed.memory.status(word.id, direction: .englishToChinese, at: now).lastExposure, now)
             now.addTimeInterval(3)
             if resumeCorrection { try resumed.next(id) } else { try resumed.rate(true, for: id) }
+            resumed.memory.practice(words[1].id, at: now)
             let next = try show(resumed)
             try resumed.reveal(true, for: next.id)
             try resumed.answer(word.id, for: next.id)
@@ -785,6 +809,7 @@ final class SessionTests: XCTestCase {
         let study = try session(catalog: catalog)
         try study.add([verb])
         try study.record(.exposed(words.prefix(3).map(\.id), now))
+        study.memory.practice(words[0].id, at: now)
         let card = try show(study)
         try study.reveal(true, for: card.id)
         try study.rate(true, for: card.id)
@@ -848,8 +873,11 @@ final class SessionTests: XCTestCase {
                 now.addTimeInterval(correction)
                 try study.rate(true, for: shown.id)
             } else {
-                let wrong = try XCTUnwrap(shown.exercise.options.first { $0.id != shown.exercise.entry.id })
-                try study.answer(wrong.id, for: shown.id)
+                // Probe later reviews independently: only reveal a correction for a word already done today.
+                let completed = study.queue.prefix(study.index)
+                let distractors = shown.exercise.options.filter { $0.id != shown.exercise.entry.id }
+                let wrong = try XCTUnwrap(distractors.first(where: completed.contains) ?? distractors.first)
+                try study.answer(completed.contains(wrong) ? wrong.id : shown.exercise.entry.id, for: shown.id)
                 now.addTimeInterval(correction)
                 try study.next(shown.id)
             }
@@ -1067,7 +1095,7 @@ final class SessionTests: XCTestCase {
             now.addTimeInterval(100)
             try study.startActivity()
             now.addTimeInterval(word == words[4] ? 61 : 2)
-            try study.answer(word == words[0] ? words[1].id : words[0].id, for: id)
+            try study.answer(word == words[1] ? words[2].id : words[1].id, for: id)
             now.addTimeInterval(5)
             try study.next(id)
         }
@@ -1400,12 +1428,14 @@ final class SessionTests: XCTestCase {
         let study = try session(catalog: .preview)
         let word = try XCTUnwrap(study.catalog.words.first { $0.word == "gradually" })
         try study.record(.exposed(study.catalog.words.filter { $0.partOfSpeech == word.partOfSpeech }.map(\.id), now))
+        let peers = study.catalog.words.filter { $0.partOfSpeech == word.partOfSpeech && $0.id != word.id }
         try study.open(word)
         try study.add([word])
         now.addTimeInterval(2 * 86400)
         let first = try show(study)
         try study.answer(word.id, for: first.id)
         try study.next(first.id)
+        for peer in peers { study.memory.practice(peer.id, at: now) }
         now.addTimeInterval(10)
         let previous = try show(study)
         try study.answer(word.id, for: previous.id)
@@ -1413,6 +1443,7 @@ final class SessionTests: XCTestCase {
 
         now.addTimeInterval(2 * 86400)
         let resumed = try session(catalog: .preview)
+        for peer in peers { resumed.memory.practice(peer.id, at: now.addingTimeInterval(-86400)) }
         let current = try show(resumed)
         XCTAssertEqual(current.exercise.questionID, previous.exercise.questionID)
         XCTAssertNotEqual(current.exercise.options, previous.exercise.options)

@@ -56,7 +56,7 @@ final class SimulationTests: XCTestCase {
                 }
             }
             // At 7½ days the fitted model puts this direction below 80% recall.
-            memory.expose("2", at: start.addingTimeInterval(-3600))
+            memory.practice("2", at: start.addingTimeInterval(-3600))
             memory.expose("1", at: start.addingTimeInterval(-9 * 86400))
             let forward = start.addingTimeInterval(-7.5 * 86400)
             let reverse = start.addingTimeInterval(-6.5 * 86400)

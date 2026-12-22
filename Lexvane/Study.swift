@@ -2343,7 +2343,7 @@ enum StudyEvent: Codable {
 
     private enum Evidence {
         case correction(String)
-        case exposure(String, Date, afterSubmission: Bool)
+        case exposure(String, Date, practice: Bool, afterSubmission: Bool)
         case answer(Int)
         case delayObservation(Int, assigned: Int?, seconds: Double?)
         case endDelayObservation(String)
@@ -2360,9 +2360,9 @@ enum StudyEvent: Codable {
         if !replaying { learn(evidence) }
     }
 
-    private func rememberExposure(_ id: String, at date: Date) {
+    private func rememberExposure(_ id: String, at date: Date, practice: Bool = false) {
         // Feedback can be resumed before advance records the already submitted probe.
-        remember(.exposure(id, date, afterSubmission: feedback?.exercise.entry.id == id))
+        remember(.exposure(id, date, practice: practice, afterSubmission: feedback?.exercise.entry.id == id))
     }
 
     private func rebuildMemory() {
@@ -2378,10 +2378,10 @@ enum StudyEvent: Codable {
         switch event {
         case .correction(let id):
             pendingCorrections.insert(id)
-        case .exposure(let id, let date, let afterSubmission):
+        case .exposure(let id, let date, let practice, let afterSubmission):
             // Repeat lookups replay after the event log, sometimes before the latest trial in wall time.
             if !afterSubmission, date >= (memory.lastExposure(id) ?? .distantPast) { delayExperiment.expose(id) }
-            memory.expose(id, at: date)
+            if practice { memory.practice(id, at: date) } else { memory.expose(id, at: date) }
         case .endDelayObservation(let id):
             delayExperiment.expose(id)
         case .delayObservation(let index, let assigned, let seconds):
@@ -2431,13 +2431,16 @@ enum StudyEvent: Codable {
             }
             let prior = pendingCorrections.contains(id)
                 ? memory.status(id, direction: direction, at: answer.date).delayedSuccesses : nil
+            let gap = evidence?.reviewGap ?? evidence?.lastExposure.map {
+                ReviewGap(shown: evidence?.presentedAt ?? answer.date, exposure: $0)
+            }
             memory.review(id, direction: direction, correct: answer.correct, at: answer.date,
                           day: evidence?.day.start ?? plan.day(containing: answer.date),
                           eligible: active && evidence?.eligible == true,
                           daysLeft: evidence?.daysLeft, budget: evidence?.budget,
                           presentedAt: evidence?.presentedAt, scopeCount: evidence?.scopeCount,
                           spacedAtPresentation: evidence?.spacedAtPresentation, load: evidence?.load,
-                          reviewGap: evidence?.reviewGap, choices: answer.exercise.options.count)
+                          timing: .recorded(gap), choices: answer.exercise.options.count)
             if let prior, memory.status(id, direction: direction, at: answer.date).delayedSuccesses > prior {
                 pendingCorrections.remove(id)
             }
@@ -2607,7 +2610,8 @@ enum StudyEvent: Codable {
             revealInfo = shown.exercise.mode == .choice ? Reveal(date: shown.date, manual: false) : nil
         case .resumedAnswer(let id, let date):
             guard let presentation, presentation.id == id else { return }
-            rememberExposure(presentation.exercise.entry.id, at: date)
+            rememberExposure(presentation.exercise.entry.id, at: date, practice: true)
+            if let feedback, !feedback.correct { rememberExposure(feedback.option.id, at: date, practice: true) }
         case .revealed(let id, let reveal):
             guard let presentation, presentation.id == id else { return }
             revealInfo = reveal
@@ -2615,14 +2619,14 @@ enum StudyEvent: Codable {
             if presentation.exercise.mode == .card {
                 phase = .reading
                 applyCorrections(to: presentation)
-                rememberExposure(presentation.exercise.entry.id, at: reveal.date)
+                rememberExposure(presentation.exercise.entry.id, at: reveal.date, practice: true)
             } else {
                 phase = .choosing
             }
         case .phase(let id, let newPhase, let date):
             guard let presentation, presentation.id == id else { return }
             if phase == .recall && newPhase == .reading {
-                rememberExposure(presentation.exercise.entry.id, at: date)
+                rememberExposure(presentation.exercise.entry.id, at: date, practice: true)
             }
             phase = newPhase
             lastInteraction = date
@@ -2638,6 +2642,16 @@ enum StudyEvent: Codable {
             answers.append(answer)
             applyCorrections(to: presentation)
             remember(.answer(answers.count - 1))
+            if !answer.correct {
+                rememberExposure(option.id, at: date, practice: true)
+                if usesSeparateExtraQueue(presentation) {
+                    plan.deferCorrection(option.id, in: &extraRound!.remaining, next: 0, key: \.self, fixed: { _ in false })
+                } else {
+                    plan.deferCorrection(option.id, in: &queue, next: index + 1, key: \.id) {
+                        retries[$0] != nil || priority[$0] != nil || nextPriority[$0] != nil
+                    }
+                }
+            }
             feedback = answer
             phase = answer.correct ? .feedback : .correction
             selection = nil

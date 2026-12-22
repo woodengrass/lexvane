@@ -241,7 +241,8 @@ private struct FamiliarScore {
     var practicedIDs = Set<String>(), freshIDs = Set<String>()
     var intersection = 0.0, singleInExam = 0
 
-    mutating func record(_ question: Exercise, known: Set<String>, scope: Set<String>, practicedLabels: Set<String>) {
+    mutating func record(_ question: Exercise, known: Set<String>, scope: Set<String>, practicedLabels: Set<String>,
+                         examIDs: Set<String>, practicedSenses: Set<String>) {
         attempts += 1
         guard question.mode != .card else { return }
         choices += 1
@@ -251,6 +252,11 @@ private struct FamiliarScore {
         let examRows = labels.indices.filter { scope.contains(labels[$0]) }
         let exposed = labels.indices.filter { practicedLabels.contains(labels[$0]) }
         let fresh = labels.indices.filter { !practicedLabels.contains(labels[$0]) }
+        let trained = practicedSenses.contains(question.entry.id)
+        let inExam = question.options.filter { examIDs.isEmpty || examIDs.contains($0.id) }
+        if inExam.count < 3 || !inExam.contains(where: {
+            $0.id != question.entry.id && practicedSenses.contains($0.id) == trained
+        }) { violations += 1 }
         if familiarRows.count == 1 { only += 1 }
         if exposed.contains(answer) {
             practicedIDs.insert(question.entry.id)
@@ -314,17 +320,18 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                         let pool = hasExam ? Array(sample.prefix(1000)) : entries
                         var memory = MemoryModel()
                         memory.simulation = true
-                        if lookup {
-                            for entry in sample.prefix(50) { memory.expose(entry.id, at: date) }
-                        }
+                        let lookedUp = lookup ? sample.prefix(50).flatMap { catalog.dictionary[$0.id]!.senses.map(\.study) } : []
+                        for entry in lookedUp { memory.expose(entry.id, at: date) }
                         for entry in entries.prefix(practiced) {
                             memory.review(entry.id, direction: direction, correct: true, at: date, day: date, eligible: false)
                         }
                         func label(_ w: StudyWord) -> String {
                             (direction == .chineseToEnglish ? w.word : w.meaning).lowercased()
                         }
-                        let known = lookup ? Set(sample.prefix(50).map(label)) : Set(pool.map(label))
+                        let known = Set((lookup ? lookedUp : pool).map(label))
                         let scope = hasExam ? Set(entries.map(label)) : []
+                        let examIDs = hasExam ? Set(entries.map(\.id)) : []
+                        let practicedSenses = Set(entries.prefix(practiced).map(\.id))
                         let exposed = Set(entries.prefix(practiced).map(label))
                         let exam = StudyExam(id: UUID(), name: "QA42", deadline: date.addingTimeInterval(86400),
                                              timeZoneID: "UTC", items: entries.map { ExamItem(term: $0.word, wordID: $0.id) })
@@ -335,7 +342,8 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                             for step in 0..<8 {
                                 let question = Exercise.make(entry: entry, words: catalog.words, step: step, paused: paused,
                                     mode: .choice, direction: direction, cache: catalog.optionCache, scope: snapshot)
-                                score.record(question, known: known, scope: scope, practicedLabels: exposed)
+                                score.record(question, known: known, scope: scope, practicedLabels: exposed,
+                                             examIDs: examIDs, practicedSenses: practicedSenses)
                             }
                         }
                     }

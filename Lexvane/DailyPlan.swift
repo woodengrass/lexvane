@@ -104,4 +104,16 @@ struct DailyPlan {
             }
         }
     }
+
+    // Keep retry slots fixed. The revealed word is still due, but the
+    // immediately following question should not give it away again.
+    func deferCorrection<T>(_ id: String, in order: inout [T], next: Int, key: KeyPath<T, String>,
+                            fixed: (String) -> Bool) {
+        guard order.indices.contains(next), order[next][keyPath: key] == id, !fixed(id),
+              let alternative = order.indices.dropFirst(next + 1).first(where: {
+                  let other = order[$0][keyPath: key]
+                  return other != id && !fixed(other)
+              }) else { return }
+        order.swapAt(next, alternative)
+    }
 }
