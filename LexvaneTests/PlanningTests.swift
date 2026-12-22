@@ -278,6 +278,38 @@ final class PlanningTests: XCTestCase {
         }
     }
 
+    func testSparseInitialsAppearAsDistractorsInEachOthersQuestions() {
+        let sparse = ["queer", "quick", "quiet", "ivory", "jolly", "young"]
+        let nearby = ["inside", "immune", "insect", "junior", "joyous", "joyful", "yearly", "yellow", "yogurt"]
+        let dense = ["a", "b", "c", "d"].flatMap { initial in (10..<25).map { "\(initial)rd\($0)" } }
+        let pool = (sparse + nearby + dense).map { option($0, "義\($0)") }
+        let cache = Exercise.OptionCache()
+        for entry in pool.prefix(sparse.count) {
+            let q = Exercise.make(entry: entry, words: pool, step: 0, mode: .choice,
+                                  direction: .chineseToEnglish, cache: cache)
+            let labels = q.options.map(\.word)
+            XCTAssertEqual(Set(labels.compactMap(\.first)), ["q", "i", "j", "y"], "\(entry.word): \(labels)")
+            XCTAssertEqual(Set(labels.map(\.count)), [5])
+        }
+    }
+
+    func testEnglishDistractorsCannotHideOverlappingSenses() {
+        let entry = option("yearly", "每年的")
+        let others = ["bright", "gentle", "lovely"].flatMap { prefix in
+            (1...4).map { option("\(prefix)\($0)", "\(prefix)義\($0)") }
+        }
+        let pool = [entry, option("yellow", "黃色的"), option("young", "年輕的、年幼的"),
+                    option("young", "剛起步的"), option("youthful", "年輕的、充滿青春活力的")] + others
+        let cache = Exercise.OptionCache()
+        for step in 0..<16 {
+            let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                  direction: .chineseToEnglish, cache: cache)
+            let labels = q.options.map(\.word)
+            XCTAssertEqual(labels.count, 4)
+            XCTAssertFalse(labels.contains("young") && labels.contains("youthful"), "\(labels)")
+        }
+    }
+
     func testBothDirectionsMixTheWholeSetIndependentlyOfCatalogOrder() {
         let catalog = (10..<50).map { option("term\($0)", "釋義\($0)") }
         let entry = catalog[0]
