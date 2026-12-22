@@ -673,6 +673,7 @@ enum StudyEvent: Codable {
     case phase(UUID, StudyPhase, Date)
     case slice(TimeSlice)
     case exam(StudyExam)
+    case connectExamTerms(UUID, [ExamTermConnection])
     case removeExam(UUID)
     case unenrolled([String], Date, clearsPlans: Bool? = nil)
     case extraRound(StudyDay, remaining: [String], elapsed: TimeInterval)
@@ -931,22 +932,23 @@ enum StudyEvent: Codable {
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            var boundary = try withStatement(db, sql: "SELECT id, data FROM events WHERE boundary = 1 ORDER BY id DESC LIMIT 1") { row -> Int64 in
+            let previous = try withStatement(db, sql: "SELECT id, data FROM events WHERE boundary = 1 ORDER BY id DESC LIMIT 1") { row -> (id: Int64, edition: StudyEdition)? in
                 let result = sqlite3_step(row)
-                if result == SQLITE_DONE { return 0 }
+                if result == SQLITE_DONE { return nil }
                 try check(result, expected: SQLITE_ROW, database: db)
                 guard let bytes = sqlite3_column_blob(row, 1),
                       case .edition(let written, _) = try JSONDecoder().decode(StudyEvent.self, from:
                         Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))) else { throw CocoaError(.fileReadCorruptFile) }
-                return written == edition ? sqlite3_column_int64(row, 0) : 0
+                return (sqlite3_column_int64(row, 0), written)
             }
-            if boundary == 0 {
+            let boundary = previous.flatMap { $0.edition == edition ? $0.id : nil }
+            if boundary == nil {
                 try invalidateCheckpoint(db)
                 try check(sqlite3_exec(db, "DELETE FROM current_plan", nil, nil, nil), expected: SQLITE_OK, database: db)
-                try Self.insert(.edition(edition, now()), into: db)
-                boundary = sqlite3_last_insert_rowid(db)
             }
-            let saved = history == .recent ? try restoreCheckpoint(db, calendar: calendar, boundary: boundary) : 0
+            let saved = if history == .recent, let boundary {
+                try restoreCheckpoint(db, calendar: calendar, boundary: boundary)
+            } else { Int64(0) }
             var latest = saved
             try withStatement(db, sql: """
                 SELECT e.id, e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
@@ -967,13 +969,33 @@ enum StudyEvent: Codable {
                     // A single daily plan can be much larger than a typical answer.
                     let ranking = sqlite3_column_blob(statement, 2).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 2))) }
                     if latest == boundary || rows.count == 1024 || size >= 1_048_576 || ranking != nil {
-                        try replay(rows, factsOnly: latest <= boundary, validating: validateReplay, lastOrder: ranking)
+                        try replay(rows, factsOnly: boundary.map { latest <= $0 } ?? true,
+                                   validating: validateReplay, lastOrder: ranking)
                         if latest == boundary { resolveEnrollment() }
                         rows.removeAll(keepingCapacity: true)
                         size = 0
                     }
                 }
-                if !rows.isEmpty { try replay(rows, factsOnly: false, validating: validateReplay) }
+                if !rows.isEmpty { try replay(rows, factsOnly: boundary == nil, validating: validateReplay) }
+            }
+            if boundary == nil {
+                let date = now()
+                // Persist the choices with the edition marker so future replay never reselects them.
+                if let old = previous?.edition, old.version != edition.version || old.digest != edition.digest {
+                    for exam in exams where exam.isActive(at: date) {
+                        let connections = exam.connections(in: catalog)
+                        if !connections.isEmpty {
+                            let event = StudyEvent.connectExamTerms(exam.id, connections)
+                            try Self.insert(event, into: db)
+                            readFact(event)
+                        }
+                    }
+                }
+                let marker = StudyEvent.edition(edition, date)
+                try Self.insert(marker, into: db)
+                latest = sqlite3_last_insert_rowid(db)
+                readFact(marker)
+                resolveEnrollment()
             }
             guard !awaitingOrder else { throw CocoaError(.fileReadCorruptFile) }
             replaying = false
@@ -1880,7 +1902,8 @@ enum StudyEvent: Codable {
                 guard let raw = item.wordID else { return item }
                 let id = catalog.currentID(raw)
                 guard seen.insert(id).inserted else { return nil }
-                return id == raw ? item : ExamItem(term: entries[id]?.word ?? item.term, wordID: id)
+                return id == raw ? item : ExamItem(term: entries[id]?.word ?? item.term, wordID: id,
+                                                  connectedByUpdate: item.connectedByUpdate)
             }
             let ids = exams[i].items.compactMap(\.wordID)
             examEnrollmentIDs.formUnion(ids)
@@ -2465,6 +2488,11 @@ enum StudyEvent: Codable {
         case .exam(let exam):
             applyExam(exam)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
+        case .connectExamTerms(let id, let connections):
+            if let index = exams.firstIndex(where: { $0.id == id }) {
+                exams[index].applyConnections(connections)
+                examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
+            }
         case .removeExam(let id):
             applyExamRemoval(id)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
