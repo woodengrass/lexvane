@@ -454,9 +454,14 @@ public struct VocabularyPack: Sendable {
     #if SWIFT_PACKAGE
     package static func encode(version: String, sources: [Source], wordlist: Wordlist?,
                                words: [Word], index: [String: [String]], corrections: [Correction]) throws -> Data {
-        let pack = Self(payload: Payload(schema: "lexvane.vocabulary.v4", version: version, sources: sources,
-                                        wordlist: wordlist, denominator: nil, coverage: nil, words: words,
-                                        index: index, corrections: corrections))
+        func payload(version: String) -> Payload {
+            Payload(schema: "lexvane.vocabulary.v4", version: version, sources: sources, wordlist: wordlist,
+                    denominator: nil, coverage: nil, words: words, index: index, corrections: corrections)
+        }
+        // Corrections name the reviewed edition; the suffix identifies the exact
+        // pack, including editorial ordering and changes to the runtime data.
+        let fingerprint = Self.digest(try Self.payloadBytes(payload(version: version)))
+        let pack = Self(payload: payload(version: "\(version):\(fingerprint.prefix(16))"))
         try pack.validate()
         return try pack.bytes()
     }
@@ -465,11 +470,18 @@ public struct VocabularyPack: Sendable {
     // Use the same bytes for hashing and embedding. Comparing the full envelope
     // also rejects duplicate or unmodeled keys, including appended private data.
     private func bytes() throws -> Data {
+        let data = try Self.payloadBytes(payload)
+        return Data("{\"payload\":".utf8) + data + Data(",\"sha256\":\"\(Self.digest(data))\"}".utf8)
+    }
+
+    private static func payloadBytes(_ payload: Payload) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(payload)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return Data("{\"payload\":".utf8) + data + Data(",\"sha256\":\"\(digest)\"}".utf8)
+        return try encoder.encode(payload)
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func identity(_ id: String, kind: String) -> Bool {

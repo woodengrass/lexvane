@@ -105,8 +105,13 @@ struct CatalogCorrection: Codable, Equatable, Sendable {
     let affectedSenseIDs: Set<String>
     let explanation: String
 
+    func applies(to version: String) -> Bool {
+        // Editorial variants of the same reviewed edition share withdrawals.
+        version == fromVersion || version.hasPrefix("\(fromVersion):")
+    }
+
     func matches(_ shown: Presentation) -> Bool {
-        fromVersion == shown.version && (affectedSenseIDs.contains(shown.exercise.entry.id)
+        applies(to: shown.version) && (affectedSenseIDs.contains(shown.exercise.entry.id)
             || withdrawnQuestions.contains(shown.exercise.questionID))
     }
 }

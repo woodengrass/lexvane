@@ -112,7 +112,9 @@ private struct BackupReplay {
     init(catalog: Catalog, backup: StudyBackup?) {
         available = Set(catalog.words.map(\.id))
         // Only a correction for the exported catalog can explain a newly missing enrollment.
-        let withdrawals = catalog.corrections.filter { $0.fromVersion == backup?.catalogVersion }
+        let withdrawals = backup.map { backup in
+            catalog.corrections.filter { $0.applies(to: backup.catalogVersion) }
+        } ?? []
         knownUnavailable = Set(backup?.unavailableAtExport ?? []).union(withdrawals.flatMap(\.affectedSenseIDs))
         legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
     }

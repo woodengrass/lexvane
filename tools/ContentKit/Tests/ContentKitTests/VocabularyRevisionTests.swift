@@ -305,7 +305,8 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(after.records[old["微光"]!]?.revision, 2)
         XCTAssertEqual(after.records[old["訊號"]!], before.records[old["訊號"]!])
         XCTAssertEqual(after.retiredIds, [old["火花"]!])
-        XCTAssertEqual(updated.corrections.map(\.fromVersion), [original.version])
+        let originalEdition = String(original.version.prefix { $0 != ":" })
+        XCTAssertEqual(updated.corrections.map(\.fromVersion), [originalEdition])
         XCTAssertEqual(updated.corrections.first?.affectedSenseIDs, [old["火花"]!])
         let articles = try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/dictionary.jsonl"))
         XCTAssertEqual(articles.count, 1)
@@ -319,7 +320,7 @@ final class VocabularyRevisionTests: XCTestCase {
         }
         try prepare("later", revision: true)
         try submit("later", ["訊號", "微光", "暗示"], ids: now)
-        XCTAssertEqual(try pack().corrections.map(\.fromVersion), [original.version])
+        XCTAssertEqual(try pack().corrections.map(\.fromVersion), [originalEdition])
     }
 
     func testWordingRevisionNeedsOneConfirmedPredecessorAndRetainsItsIdentity() throws {
