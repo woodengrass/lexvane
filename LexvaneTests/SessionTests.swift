@@ -27,6 +27,53 @@ final class SessionTests: XCTestCase {
         return try XCTUnwrap(session.presentation)
     }
 
+    func testLookupsCannotSupplyTheOnlyPracticedAnswerAfterReplay() throws {
+        let study = try session()
+        for i in [1, 2, 4] { try study.open(words[i]) }
+        try study.add([words[0]])
+        let first = try show(study)
+        try study.reveal(true, for: first.id)
+        try study.rate(true, for: first.id)
+        now.addTimeInterval(2 * 86400)
+        let reopened = try session()
+        let next = try show(reopened)
+        XCTAssertEqual(next.exercise.mode, .card)
+        XCTAssertTrue(next.choiceUnavailable)
+        XCTAssertEqual(reopened.recent.count, 3)
+    }
+
+    func testWrongSelectionRevealsJustTheTwoMeaningsAndDefersTheNextWord() throws {
+        let study = try session()
+        let group = [0, 1, 2, 4].map { words[$0] }
+        try study.add(group)
+        func present(_ word: StudyWord, in session: StudySession) throws -> UUID {
+            let q = Exercise(entry: word, mode: .choice, direction: .englishToChinese, options: group)
+            let p = Presentation(id: UUID(), exercise: q, version: session.catalog.version, date: now,
+                                 delaySeconds: 0, day: session.plan.savedDay(containing: now))
+            try session.record(.shown(p))
+            return p.id
+        }
+        let id = try present(group[0], in: study)
+        try study.answer(group[1].id, for: id)
+        XCTAssertEqual(study.memory.lastExposure(group[1].id), now)
+        XCTAssertNil(study.memory.lastExposure(group[2].id))
+        XCTAssertNil(study.memory.lastExposure(group[3].id))
+        now.addTimeInterval(86400)
+        let resumed = try session()
+        try resumed.record(.resumedAnswer(id, now))
+        XCTAssertEqual(resumed.memory.lastExposure(group[1].id), now)
+        try resumed.next(id)
+        XCTAssertNotEqual(resumed.current, group[1])
+        now.addTimeInterval(3)
+        // A saved question or a short queue can still present the correction immediately.
+        let soon = try present(group[1], in: resumed)
+        try resumed.answer(group[1].id, for: soon)
+        for state in [resumed, try session()] {
+            XCTAssertEqual(state.feedback?.evidence?.reviewGap, .tooSoon)
+            XCTAssertNil(state.memory.status(group[1].id, direction: .englishToChinese, at: now).lastReview)
+        }
+    }
+
     func testFamiliarChoicesFollowExposuresWithoutReplacingTheOpenQuestion() throws {
         let study = try session(catalog: .preview)
         let scope = [words[0], words[1], words[2], words[4]]

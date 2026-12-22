@@ -224,6 +224,56 @@ final class ExamTests: XCTestCase {
         return shown.exercise
     }
 
+    func testSavedOneWordExamAdvancesWithCardsAndMatchesForecast() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var now = date
+        let group = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
+        let items = group.map { ExamItem(term: $0.word, wordID: $0.id) }
+        let scope = exam([items[0]], days: 3)
+        let study = try forecastSession(url: url, now: { now })
+        try study.saveExam(scope)
+        for peer in group.dropFirst() { try study.open(peer) }
+        try study.setDailyMinutes(1)
+        let reopened = try forecastSession(url: url, now: { now })
+        XCTAssertEqual(reopened.exams, [scope])
+        let forecast = try XCTUnwrap(ExamForecast(session: reopened, exam: scope).simulate().first)
+        for _ in 0..<3 { XCTAssertEqual(try completeNext(reopened).mode, .card) }
+        XCTAssertEqual(reopened.todayCompleted, 3)
+        let actual = scope.progress(memory: reopened.memory, at: now)
+        XCTAssertEqual(actual.reached, 1)
+        XCTAssertEqual(forecast.progress.averageRecall, actual.averageRecall)
+        XCTAssertEqual(forecast.progress.english.checked + forecast.progress.chinese.checked, 0)
+        now.addTimeInterval(86400)
+        let expanded = StudyExam(id: scope.id, name: scope.name, deadline: scope.deadline, timeZoneID: "UTC", items: items)
+        try reopened.saveExam(expanded)
+        let planner = reopened.practicePlanner(at: now)
+        let q = planner.exercise(entry: group[0], catalog: reopened.catalog, step: 1, policy: reopened.policy,
+                                 paused: [], memory: reopened.memory, at: now, diagnostic: false)
+        XCTAssertEqual(q.mode, .card, "The other three words have only been looked up.")
+    }
+
+    func testExamAndPracticeMustHaveACommonDistractor() {
+        let group = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
+        let catalog = Catalog(words: group, version: "scope")
+        let quiz = exam(group.prefix(3).map { ExamItem(term: $0.word, wordID: $0.id) })
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            var memory = MemoryModel()
+            for word in group[1...2] {
+                memory.review(word.id, direction: direction, correct: false, at: date, day: date, eligible: false)
+            }
+            let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(group.map(\.id)),
+                                                 exams: [quiz], memory: memory, at: date)
+            func question() -> Exercise {
+                Exercise.make(entry: group[0], words: group, step: 1, mode: .choice, direction: direction,
+                              cache: catalog.optionCache, scope: candidates.snapshot(memory: memory, at: date))
+            }
+            XCTAssertEqual(question().mode, .card)
+            memory.review(group[0].id, direction: direction, correct: true, at: date, day: date, eligible: false)
+            XCTAssertEqual(question().mode, .choice)
+        }
+    }
+
     func testForecastCountsSpacedRetryAgainstTodaysNewWords() throws {
         let words = StudyWord.previewWords
         let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(3600),

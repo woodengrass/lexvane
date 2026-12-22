@@ -238,6 +238,8 @@ private struct FamiliarScore {
     var seen = ClueScore(), unseen = ClueScore()
     var onSeen = 0.0, onFresh = 0.0
     var practiced = 0, isolated = 0, unpracticed = 0, reversed = 0
+    var practicedIDs = Set<String>(), freshIDs = Set<String>()
+    var intersection = 0.0, singleInExam = 0
 
     mutating func record(_ question: Exercise, known: Set<String>, scope: Set<String>, practicedLabels: Set<String>) {
         attempts += 1
@@ -251,10 +253,12 @@ private struct FamiliarScore {
         let fresh = labels.indices.filter { !practicedLabels.contains(labels[$0]) }
         if familiarRows.count == 1 { only += 1 }
         if exposed.contains(answer) {
+            practicedIDs.insert(question.entry.id)
             practiced += 1
             onSeen += 1 / Double(exposed.count)
             if exposed.count == 1 { isolated += 1 }
         } else {
+            freshIDs.insert(question.entry.id)
             unpracticed += 1
             onFresh += 1 / Double(fresh.count)
             if fresh.count == 1 { reversed += 1 }
@@ -263,6 +267,12 @@ private struct FamiliarScore {
         exam.record(examRows, answer: answer, optionCount: 4)
         seen.record(exposed, answer: answer, optionCount: 4)
         unseen.record(fresh, answer: answer, optionCount: 4)
+        if !scope.isEmpty {
+            let same = exposed.contains(answer) ? exposed : fresh
+            let matches = examRows.filter(same.contains).count
+            if matches < 2 { singleInExam += 1 }
+            intersection += 1 / Double(max(1, matches))
+        }
         let initials = Set(labels.map { $0.first(where: \.isLetter) })
         var meanings = Set<String>()
         if familiarRows.count != 4 || (!scope.isEmpty && examRows.count < 3)
@@ -284,29 +294,42 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
         .sorted { $0.word.lowercased() < $1.word.lowercased() }
     let date = Date(timeIntervalSince1970: 1_800_000_000)
     var failed = false
-    for size in [20, 50, 200, 1000] where size <= heads.count {
+    for size in [10, 20, 50, 200, 1000] where size <= heads.count {
         for concentrated in [false, true] {
             for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
-                let ranges = [0, 10, 30, 100, 300].filter { $0 <= size }
-                for practiced in ranges {
+                var cases: [(practiced: Int, exam: Bool, lookup: Bool)] = []
+                if size >= 20 {
+                    cases.append((0, true, false))
+                    cases += [10, 30, 100, 300].filter { $0 <= size }.map { ($0, false, false) }
+                    cases.append((size - 1, true, false))
+                    cases.append((size / 2, true, false))
+                }
+                if size <= 50, heads.count >= 50 { cases.append((size, false, true)) }
+                for (practiced, hasExam, lookup) in cases {
                     var score = FamiliarScore()
                     for seed in 0..<(concentrated ? 1 : 8) {
                         var random = SampleRandom(state: UInt64(20261222 + seed))
                         let sample = concentrated ? heads : heads.shuffled(using: &random)
                         let entries = Array(sample.prefix(size))
-                        let pool = practiced == 0 && size < 200 ? Array(sample.prefix(1000)) : entries
+                        let pool = hasExam ? Array(sample.prefix(1000)) : entries
                         var memory = MemoryModel()
-                        for entry in entries.prefix(practiced) { memory.expose(entry.id, at: date) }
+                        memory.simulation = true
+                        if lookup {
+                            for entry in sample.prefix(50) { memory.expose(entry.id, at: date) }
+                        }
+                        for entry in entries.prefix(practiced) {
+                            memory.review(entry.id, direction: direction, correct: true, at: date, day: date, eligible: false)
+                        }
                         func label(_ w: StudyWord) -> String {
                             (direction == .chineseToEnglish ? w.word : w.meaning).lowercased()
                         }
-                        let known = Set(pool.map(label))
-                        let scope = practiced == 0 ? Set(entries.map(label)) : []
+                        let known = lookup ? Set(sample.prefix(50).map(label)) : Set(pool.map(label))
+                        let scope = hasExam ? Set(entries.map(label)) : []
                         let exposed = Set(entries.prefix(practiced).map(label))
                         let exam = StudyExam(id: UUID(), name: "QA42", deadline: date.addingTimeInterval(86400),
                                              timeZoneID: "UTC", items: entries.map { ExamItem(term: $0.word, wordID: $0.id) })
                         let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)),
-                            exams: practiced == 0 ? [exam] : [], memory: memory, at: date)
+                            exams: hasExam ? [exam] : [], memory: memory, at: date)
                         let snapshot = candidates.snapshot(memory: memory, at: date)
                         for entry in entries {
                             for step in 0..<8 {
@@ -318,13 +341,20 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                     }
                     let n = Double(max(1, score.choices))
                     func pct(_ value: Double) -> String { String(format: "%.2f%%", 100 * value / n) }
-                    let exceeds = score.violations > 0 || score.only > 0 || score.isolated > 0 || score.reversed > 0 || score.choices == 0
+                    // Repeating a target for eight rotations does not make eight independent samples.
+                    let enough = score.practicedIDs.count + score.freshIDs.count >= 200
+                    let conditional = (score.practicedIDs.count >= 200 && score.onSeen > 0.28 * Double(score.practiced))
+                        || (score.freshIDs.count >= 200 && score.onFresh > 0.28 * Double(score.unpracticed))
+                    let exceeds = score.violations > 0 || score.only > 0 || score.isolated > 0 || score.reversed > 0
+                        || score.singleInExam > 0 || conditional || (size >= 200 && score.choices == 0)
                         || score.familiar.expectedCorrect > n * 0.25
                         || (score.choices >= 200 && score.exam.expectedCorrect > n * 0.28)
+                        || (enough && max(score.seen.expectedCorrect, score.unseen.expectedCorrect, score.intersection) > n * 0.28)
                     failed = failed || exceeds
                     let line = "QA42 \(concentrated ? "集中" : "隨機") \(direction.rawValue) \(size) 字，已練 \(practiced)："
                         + "選擇 \(score.choices)/\(score.attempts)，眼熟 \(pct(score.familiar.expectedCorrect))，唯一 \(score.only)，"
-                        + (practiced == 0 ? "同考 \(pct(score.exam.expectedCorrect))，" : "同考 —，")
+                        + (hasExam ? "同考 \(pct(score.exam.expectedCorrect))，交集 \(pct(score.intersection))，交集唯一 \(score.singleInExam)，" : "")
+                        + (lookup ? "查過 50 字，" : "")
                         + "選練過 \(pct(score.seen.expectedCorrect))，選沒練過 \(pct(score.unseen.expectedCorrect))，"
                         + String(format: "限各自為正解 %.2f%%/%.2f%%，", 100 * score.onSeen / Double(max(1, score.practiced)),
                                  100 * score.onFresh / Double(max(1, score.unpracticed)))
