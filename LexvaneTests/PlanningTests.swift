@@ -241,6 +241,78 @@ final class PlanningTests: XCTestCase {
         XCTAssertEqual(ranked.prefix(6).filter { !recent.contains($0.id) }.count, 1)
     }
 
+    private func option(_ word: String, _ meaning: String) -> StudyWord {
+        StudyWord(id: "\(word):\(meaning)", word: word, aliases: [], partOfSpeech: "名詞",
+                  meaning: meaning, example: "", translation: "")
+    }
+
+    func testEnglishOptionsShareInitialAndLengthWhenPossible() {
+        let entry = option("Delta", "三角洲")
+        let peers = ["dance", "debut", "delay", "depth", "diary", "doubt", "draft", "dream"]
+        let others = ["cable", "camel", "cargo", "chair", "cloud", "day", "development"]
+        let catalog = (others + peers).map { option($0, "義\($0)") } + [entry]
+        let cache = Exercise.OptionCache()
+        for step in 0..<12 {
+            let question = Exercise.make(entry: entry, words: catalog, step: step, mode: .choice,
+                                         direction: .chineseToEnglish, cache: cache)
+            let labels = question.options.map(\.word)
+            XCTAssertEqual(Set(labels).intersection(peers).count, 3, "\(labels)")
+        }
+    }
+
+    func testScarceInitialDoesNotSingleOutTheAnswer() {
+        let entry = option("desk", "書桌")
+        let others = ["cake", "camp", "card", "cart", "case", "coat", "apple", "bone", "fish"]
+        let catalog = [entry] + others.map { option($0, "義\($0)") }
+        let cache = Exercise.OptionCache()
+        for step in 0..<12 {
+            let question = Exercise.make(entry: entry, words: catalog, step: step, mode: .choice,
+                                         direction: .chineseToEnglish)
+            XCTAssertEqual(Set(question.options.map { $0.word.first }).count, 4, "\(question.options.map(\.word))")
+            XCTAssertEqual(Exercise.choiceLength(entry: entry, words: catalog, step: step, choiceCount: 4,
+                                                 direction: .chineseToEnglish, cache: cache),
+                           question.options.reduce(0) { $0 + $1.word.count })
+        }
+    }
+
+    func testBothDirectionsMixTheWholeSetIndependentlyOfCatalogOrder() {
+        let catalog = (10..<50).map { option("term\($0)", "釋義\($0)") }
+        let entry = catalog[0]
+        let cache = Exercise.OptionCache()
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            var groups = Set<Exercise.QuestionID>()
+            var orders = Set<[Int]>()
+            var separated = 0
+            for step in 0..<64 {
+                let q = Exercise.make(entry: entry, words: catalog, step: step, mode: .delayed,
+                                      direction: direction, cache: cache)
+                let wrong = q.options.filter { $0 != entry }.map { catalog.firstIndex(of: $0)! }
+                let sorted = wrong.sorted()
+                orders.insert(wrong.map { sorted.firstIndex(of: $0)! })
+                if zip(sorted, sorted.dropFirst()).allSatisfy({ $1 - $0 > 1 }) { separated += 1 }
+                groups.insert(q.questionID)
+            }
+            XCTAssertEqual(orders.count, 6, "\(direction)")
+            XCTAssertGreaterThan(separated, 32, "\(direction)")
+            XCTAssertGreaterThan(groups.count, 40, "\(direction)")
+            XCTAssertEqual(Exercise.make(entry: entry, words: catalog, step: 7, seed: 19, mode: .choice,
+                                         direction: direction, cache: cache),
+                           Exercise.make(entry: entry, words: catalog, step: 7, seed: 19, mode: .choice,
+                                         direction: direction))
+        }
+    }
+
+    func testEnglishOptionsSampleSpellingsAcrossSenses() {
+        let catalog = (10..<22).map { option("term\($0)", "釋義\($0)") }
+            + (1...24).map { option("target", "常見義\($0)") }
+        let cache = Exercise.OptionCache()
+        let appearances = (0..<128).filter { step in
+            Exercise.make(entry: catalog[0], words: catalog, step: step, mode: .choice,
+                          direction: .chineseToEnglish, cache: cache).options.contains { $0.word == "target" }
+        }
+        XCTAssertLessThan(appearances.count, 64)
+    }
+
     func testChineseOptionsShareTheAnswerFormatWhenPossible() {
         let catalog = Catalog.preview.words
         for step in [32, 120, 17] {
@@ -251,6 +323,12 @@ final class PlanningTests: XCTestCase {
                 $0.id != entry.id && $0.meaning.contains("；") == entry.meaning.contains("；")
             }, "\(entry.word): \(question.options.map(\.meaning))")
         }
+        let entry = option("desk", "書桌；桌子")
+        let peers = ["剪刀；剪子", "現金;現款", "小艇；小船", "相片；照片", "燈具；電燈"]
+        let others = ["窗簾", "鉛筆", "牆上的時鐘", "停在路邊的車輛；汽車"]
+        let pool = [entry] + (others + peers).enumerated().map { option("term\($0)", $1) }
+        let question = Exercise.make(entry: entry, words: pool, step: 0, mode: .choice, direction: .englishToChinese)
+        XCTAssertEqual(Set(question.options.map(\.meaning)).intersection(peers).count, 3)
     }
 
     func testOneSidedExclusionAppliesToEitherAnswerAndItsOtherSenses() {
