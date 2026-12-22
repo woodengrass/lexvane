@@ -570,7 +570,7 @@ struct ReviewEvidence: Codable {
     var independentDelayProbe: Bool?
 }
 
-// Consecutive new words usually share a reason and their original enrollment order.
+// Only the live plan keeps its full order.
 private struct PlanOrder: Codable {
     let ids: [String]
     var reasons: [String: String]
@@ -643,7 +643,7 @@ enum StudyEvent: Codable {
     case exposed([String], Date)
     case added([String], day: StudyDay, target: Int?, batch: AdditionBatchID)
     case undidAddition([String])
-    case removedAdditions([String], Date)
+    case removedAdditions([String])
     case shown(Presentation)
     case resumedAnswer(UUID, Date)
     case revealed(UUID, Reveal)
@@ -1840,7 +1840,7 @@ enum StudyEvent: Codable {
     func removeAdditions(_ ids: [String]) throws {
         let selected = Set(ids).intersection(additions.keys)
         guard !selected.isEmpty else { return }
-        try record(.removedAdditions(sourceIDs(selected), now()))
+        try record(.removedAdditions(sourceIDs(selected)))
     }
 
     // A removal made after a merge also cancels additions logged under the original IDs.
@@ -1872,18 +1872,12 @@ enum StudyEvent: Codable {
         needsPlan = !enrolled.isEmpty
     }
 
-    private func unenroll(_ removed: Set<String>, at date: Date?) {
-        guard !removed.isEmpty else { return }
-        if let date, let shown = presentation, removed.contains(shown.exercise.entry.id) {
-            if feedback == nil { clearPresentation() }
-            else { advance(shown, at: date, day: plan.day(containing: date)) }
-        }
+    private func unenroll(_ removed: Set<String>) {
         enrolled.subtract(removed)
         enrolledWords.removeAll { removed.contains($0.id) }
         index -= queue.prefix(index).filter { removed.contains($0.id) }.count
         queue.removeAll { removed.contains($0.id) }
         for id in removed {
-            remember(.endDelayObservation(id))
             retries.removeValue(forKey: id)
             priority.removeValue(forKey: id)
             nextPriority.removeValue(forKey: id)
@@ -1896,8 +1890,7 @@ enum StudyEvent: Codable {
         }
     }
 
-    // Keep historical IDs for replay and backup validation even when the catalog cannot show them.
-    private(set) var lastAdditionIDs = Set<String>()
+    private var lastAdditionIDs = Set<String>()
     var undoableIDs: Set<String> { lastAdditionIDs.intersection(enrolled) }
 
     func undoAddition() throws {
@@ -2115,7 +2108,7 @@ enum StudyEvent: Codable {
                 leaving = retiredScope(replacing: exam.id, with: exam.items)
             case .removeExam(let id):
                 leaving = retiredScope(replacing: id, with: [])
-            case .removedAdditions(let ids, _), .undidAddition(let ids):
+            case .removedAdditions(let ids), .undidAddition(let ids):
                 leaving = enrolled.intersection(ids).subtracting(examEnrollmentIDs)
             default: leaving = []
             }
@@ -2222,12 +2215,6 @@ enum StudyEvent: Codable {
         policy.recordRecent(id, in: &recentWords)
     }
 
-    private func advance(_ shown: Presentation, at date: Date, day: Date) {
-        finishActivity(shown, at: date, day: day)
-        if enrolled.contains(shown.exercise.entry.id) && !usesSeparateExtraQueue(shown) { index += 1 }
-        clearPresentation()
-    }
-
     private func choiceSeconds(on day: Date) -> Double? {
         var seconds = 0.0
         var chose = false
@@ -2306,19 +2293,6 @@ enum StudyEvent: Codable {
                   let original = queue.prefix(index).lastIndex(where: { $0.id == word.id }) else { continue }
             placeRetry(word, retry: retry, after: original)
         }
-    }
-
-    private func reorderPendingWords(_ order: [String]) {
-        // A saved budget revision ranks pending words. Its old retry slots may no
-        // longer fit the catalog, so keep the slots derived from the ratings.
-        let ranked = Set(order)
-        let slots = queue.indices.dropFirst(pendingStart).filter {
-            let id = queue[$0].id
-            return retries[id] == nil && priority[id] == nil && ranked.contains(id)
-        }
-        var pending = Set(slots.map { queue[$0].id })
-        let words = order.compactMap { pending.remove($0) == nil ? nil : entries[$0] }
-        for (position, word) in zip(slots, words) { queue[position] = word }
     }
 
     private func alignShownWord(_ id: String) {
@@ -2488,7 +2462,7 @@ enum StudyEvent: Codable {
                 additionSequence += 1
                 additions[id] = AdditionMembership(batch: group, sequence: additionSequence)
             }
-        case .undidAddition(let ids), .removedAdditions(let ids, _):
+        case .undidAddition(let ids), .removedAdditions(let ids):
             lastAdditionIDs.subtract(ids)
             for id in ids { additions.removeValue(forKey: id) }
         case .unenrolled(let ids, let date):
@@ -2584,13 +2558,11 @@ enum StudyEvent: Codable {
                 remember(.endDelayObservation(presentation.exercise.entry.id))
                 clearPresentation()
             }
-        case .rated(let id, let familiar, _, let date, let day):
+        case .rated(let id, _, _, let date, let day), .advanced(let id, let date, let day):
             guard let presentation, presentation.id == id else { return }
-            familiarSince[catalog.currentID(presentation.exercise.entry.id)] = familiar ? answerCount : nil
-            finishActivity(presentation, at: date, day: plan.localStart(day))
-            clearPresentation()
-        case .advanced(let id, let date, let day):
-            guard let presentation, presentation.id == id else { return }
+            if case .rated(_, let familiar, _, _, _) = event {
+                familiarSince[catalog.currentID(presentation.exercise.entry.id)] = familiar ? answerCount : nil
+            }
             finishActivity(presentation, at: date, day: plan.localStart(day))
             clearPresentation()
         }
@@ -2601,9 +2573,6 @@ enum StudyEvent: Codable {
         switch event {
         case .added, .undidAddition, .removedAdditions, .exam, .removeExam, .opened, .exposed:
             optionCandidates = nil
-        default: break
-        }
-        switch event {
         case .shown(var shown):
             if let nextID = shown.nextPresentationID { nextPresentationID = nextID }
             if shown.reason?.contains("查詢") == true { hasLookupHistory = true }
@@ -2615,16 +2584,12 @@ enum StudyEvent: Codable {
             lastInteraction = shown.date
             readFact(.shown(shown))
             return
-        case .rated(let id, let familiar, let gap, _, _):
+        case .rated(let id, _, _, _, _), .advanced(let id, _, _):
             guard let presentation, presentation.id == id else { return }
-            applyRating(presentation.exercise, familiar: familiar, gap: gap)
+            if case .rated(_, let familiar, let gap, _, _) = event {
+                applyRating(presentation.exercise, familiar: familiar, gap: gap)
+            }
             if enrolled.contains(presentation.exercise.entry.id) && !usesSeparateExtraQueue(presentation) { index += 1 }
-        case .advanced(let id, _, _):
-            guard let presentation, presentation.id == id else { return }
-            if enrolled.contains(presentation.exercise.entry.id) && !usesSeparateExtraQueue(presentation) { index += 1 }
-        case .unenrolled(let ids, let date):
-            unenroll(Set(ids), at: date)
-            return
         default: break
         }
         readFact(event)
@@ -2646,6 +2611,7 @@ enum StudyEvent: Codable {
             enroll(ids)
             setTarget(count, on: plan.localStart(day))
         case .removedAdditions: needsPlan = true
+        case .unenrolled(let ids, _): unenroll(Set(ids))
         case .planned(let saved, let order, let count, let reasons, let load, _, let keep, let open):
             let day = plan.localStart(saved)
             if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }
@@ -2655,11 +2621,7 @@ enum StudyEvent: Codable {
             setTarget(count, on: day)
             if let order {
                 self.reasons = reasons ?? [:]
-                if keep == true && !awaitingOrder { reorderPendingWords(order) }
-                else {
-                    queue = order.compactMap { entries[$0] }
-                    if keep == true { respacePendingRetries() }
-                }
+                queue = order.compactMap { entries[$0] }
                 awaitingOrder = false
             } else if keep != nil {
                 awaitingOrder = true

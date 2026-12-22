@@ -28,6 +28,143 @@ final class BackupTests: XCTestCase {
         }
     }
 
+    func testUpdatesAtRandomPracticeBoundariesKeepLearningAndReplan() throws {
+        enum Fact {
+            case exposure(String, Date)
+            case answer(PracticeAnswer)
+        }
+        var seed: UInt64 = 0x5122_DAEC
+        func draw(_ limit: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 32) % limit
+        }
+        let original = Catalog(words: words, version: "before")
+        let retained = words.dropFirst(3).map { DictionarySense($0) }
+        let merged = Catalog(senses: [DictionarySense(help("both", "動詞・名詞"), replaces: [words[0].id, words[1].id])]
+                             + retained, version: "after")
+        let split = Catalog(senses: [DictionarySense(help("verb", "動詞"), replaces: [words[0].id]),
+                                     DictionarySense(help("noun", "名詞"), replaces: [words[1].id])]
+                            + retained, version: "after") // Same version label, different content.
+        var covered = Set<String>()
+        for trial in 0..<36 {
+            let source = store("trial\(trial)", catalog: original)
+            var clock = DailyPlan(calendar: .current).day(containing: Date()).addingTimeInterval(3600)
+            let url = try source.open().file.fileURL
+            let s = try StudySession(catalog: original, url: url, policy: source.policy, now: { clock })
+            var facts: [Fact] = []
+            try s.setDailyMinutes(12 + draw(10))
+            try s.add(words)
+            let exam = StudyExam(id: UUID(), name: "複習", deadline: clock.addingTimeInterval(7 * 86400),
+                                 timeZoneID: "Asia/Taipei", items: [words[1], words[2], words[4]].map { .init(term: $0.word, wordID: $0.id) })
+            try s.saveExam(exam)
+            try s.removeAdditions([words[4].id, words[5 + draw(5)].id])
+            if draw(2) == 0 { try s.removeExam(exam.id) }
+            try s.startActivity()
+            let end = draw(15)
+            let cut = draw(5)
+            var extra = false
+            for turn in 0...end {
+                if turn == 5 {
+                    if trial.isMultiple(of: 3) {
+                        clock.addTimeInterval(60)
+                        try s.stopActivity()
+                        try s.setTodayMinutes(1)
+                        extra = try s.startExtraPractice()
+                    } else {
+                        try s.stopActivity()
+                        clock.addTimeInterval(2 * 86400)
+                    }
+                    try s.startActivity()
+                }
+                try s.prepareNext(extraPractice: extra)
+                guard let word = s.current else { break }
+                if turn == end && cut == 0 { break }
+                try s.present(word)
+                let shown = try XCTUnwrap(s.presentation)
+                if s.isRetry { covered.insert("retry") }
+                if shown.extra == true { covered.insert("extra") }
+                clock.addTimeInterval(3)
+                if turn == end && cut == 1 { break }
+                try s.reveal(true, for: shown.id)
+                if shown.exercise.mode == .card { facts.append(.exposure(word.id, clock)) }
+                clock.addTimeInterval(Double(1 + draw(3)))
+                if turn == end && cut == 2 { break }
+                if shown.exercise.mode == .card {
+                    try s.rate(turn != 0 && draw(2) == 0, for: shown.id)
+                } else {
+                    let options = shown.exercise.options
+                    try s.answer(draw(2) == 0 ? word.id : options[draw(options.count)].id, for: shown.id)
+                    let answer = try XCTUnwrap(s.feedback)
+                    facts.append(.answer(answer))
+                    if !answer.correct { facts.append(.exposure(answer.option.id, clock)) }
+                    if draw(8) == 0 { try s.pause(shown.id) }
+                    if turn == end && cut == 3 { break }
+                    clock.addTimeInterval(1)
+                    try s.next(shown.id)
+                }
+            }
+            try s.stopActivity()
+            if trial.isMultiple(of: 2) { try s.removeAdditions([words[0].id]) }
+            if s.feedback != nil { covered.insert("submitted") }
+            else if s.presentation != nil { covered.insert("open") }
+            let count = s.todayCompleted + (s.feedback == nil ? 0 : 1)
+            let editions = trial.isMultiple(of: 2) ? [original, merged, split] : [merged, split]
+            for catalog in editions {
+                let build = trial.isMultiple(of: 2) ? "next" : source.build
+                let updated = try StudySession(catalog: catalog, url: url, policy: source.policy, build: build, now: { clock })
+                try updated.prepareNext()
+                let label = "trial \(trial) \(catalog.words.first!.id)"
+                let available = Set(catalog.words.map(\.id))
+                let members = Set(s.enrolled.map(catalog.currentID)).intersection(available)
+                XCTAssertEqual(updated.additionIDs, Set(s.additionIDs.map(catalog.currentID)), label)
+                XCTAssertEqual(updated.exams.map(\.id), s.exams.map(\.id), label)
+                XCTAssertEqual(updated.exams.flatMap(\.items).compactMap(\.wordID),
+                               s.exams.flatMap(\.items).compactMap(\.wordID).map(catalog.currentID), label)
+                XCTAssertEqual(updated.normalMinutes, s.normalMinutes)
+                XCTAssertEqual(updated.todayMinutes, s.todayMinutes)
+                XCTAssertEqual(updated.todayCompleted, count, label)
+                XCTAssertEqual(updated.spentSeconds, s.spentSeconds)
+                XCTAssertNil(updated.presentation, label)
+                XCTAssertNil(updated.feedback, label)
+                XCTAssertEqual(updated.index, 0, label)
+                XCTAssertEqual(updated.queue.count, members.count, label)
+                XCTAssertEqual(Set(updated.queue.map(\.id)), members, label)
+                XCTAssertEqual(updated.answers.map(\.presentationID), s.answers.map(\.presentationID), label)
+                XCTAssertEqual(updated.answers.map(\.correct), s.answers.map(\.correct), label)
+                XCTAssertEqual(updated.excludedAnswers, s.excludedAnswers, label)
+
+                // No lookups expire in these sessions: the model can infer gaps directly
+                // from the actual views and taps, independently of the storage reader.
+                var expected = MemoryModel()
+                for fact in facts {
+                    switch fact {
+                    case .exposure(let id, let at): expected.practice(catalog.currentID(id), at: at)
+                    case .answer(let a):
+                        let e = a.evidence
+                        expected.review(catalog.currentID(a.exercise.entry.id), direction: a.exercise.direction,
+                                        correct: a.correct, at: a.date, day: e.day.start,
+                                        eligible: e.eligible && !s.excludedAnswers.contains(a.presentationID),
+                                        daysLeft: e.daysLeft, budget: e.budget, presentedAt: e.presentedAt,
+                                        scopeCount: e.scopeCount, load: e.load, choices: a.exercise.options.count)
+                    }
+                }
+                if catalog.version == original.version { expected = s.memory }
+                for id in available {
+                    for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                        let want = expected.status(id, direction: direction, at: clock)
+                        let got = updated.memory.status(id, direction: direction, at: clock)
+                        XCTAssertEqual(got.due, want.due, "\(label) \(id)")
+                        XCTAssertEqual(got.probability, want.probability, "\(label) \(id)")
+                        XCTAssertEqual(got.lastExposure, want.lastExposure, "\(label) \(id)")
+                        XCTAssertEqual(got.lastReview, want.lastReview, "\(label) \(id)")
+                        XCTAssertEqual(got.delayedSuccesses, want.delayedSuccesses, "\(label) \(id)")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(covered, ["retry", "extra", "submitted", "open"])
+    }
+
     func testRemovingCompletedPredecessorsBeforeUpgradeKeepsOnlySurvivingMemberships() throws {
         let first = help("verb", "動詞"), second = help("noun", "名詞")
         let walk = StudyWord(id: "walk", word: "walk", aliases: [], partOfSpeech: "動詞",
@@ -167,9 +304,10 @@ final class BackupTests: XCTestCase {
                                        items: [ExamItem(term: person.word, wordID: person.id)]))
         try session.prepareToday()
         let card = Exercise(entry: person, mode: .card, direction: .englishToChinese, options: [])
-        let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: now, delaySeconds: 0)
+        let past = now.addingTimeInterval(-2 * 86400)
+        let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: past, delaySeconds: 0)
         try session.record(.shown(shown))
-        try session.reveal(true, for: shown.id)
+        try session.record(.revealed(shown.id, Reveal(date: past, manual: true)))
         let before = try StudyBackup(data: source.export())
         let intermediate = store("source", catalog: middle)
         _ = try intermediate.open(history: .recent)
@@ -177,6 +315,13 @@ final class BackupTests: XCTestCase {
         XCTAssertTrue(try records(StudyBackup(data: intermediate.export())).starts(with: records(before)))
         XCTAssertNil(resumed.presentation)
         try resumed.setDailyMinutes(12)
+        let choice = Exercise(entry: combined, mode: .choice, direction: .englishToChinese,
+                              options: [combined, merged, third])
+        let prompt = Presentation(id: UUID(), exercise: choice, version: middle.version,
+                                  date: now, delaySeconds: 0, day: resumed.plan.savedDay(containing: now))
+        try resumed.record(.shown(prompt))
+        try resumed.answer(combined.id, for: prompt.id)
+        XCTAssertNotNil(resumed.memory.status(combined.id, direction: choice.direction, at: now).lastReview)
         let backup = try StudyBackup(data: intermediate.export())
         XCTAssertTrue(try records(backup).starts(with: records(before)))
         let updated = store("source", catalog: latest)
@@ -184,7 +329,10 @@ final class BackupTests: XCTestCase {
         for s in [try updated.open(history: .recent), try updated.open(), try target.prepare(backup)] {
             XCTAssertEqual(s.additionIDs, [final.id, restoredAdjective.id])
             XCTAssertEqual(s.examEnrollmentIDs, [restoredPerson.id])
-            XCTAssertEqual(s.todayCompleted, 0)
+            XCTAssertEqual(s.todayCompleted, 1)
+            XCTAssertEqual(s.answers.map(\.presentationID), [prompt.id])
+            XCTAssertNil(s.memory.status(restoredPerson.id, direction: choice.direction, at: now).lastReview)
+            XCTAssertNil(s.memory.status(restoredAdjective.id, direction: choice.direction, at: now).lastReview)
             XCTAssertEqual(s.memory.lastExposure(restoredPerson.id), session.memory.lastExposure(person.id))
             XCTAssertNil(s.memory.lastExposure(restoredAdjective.id))
             XCTAssertEqual(Set(s.queue.map(\.id)), [final.id, restoredAdjective.id, restoredPerson.id])
