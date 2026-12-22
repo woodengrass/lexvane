@@ -85,6 +85,8 @@ public struct IdentityEvent: Codable {
     public let evidenceRefs: [String]
     // Nil on historical events, so their canonical hash payload remains byte-compatible.
     public var observations: [IdentityObservation]? = nil
+    // Only for undoing an erroneous merge: new ID → original, pre-merge ID.
+    public var restoredFrom: [String: String]? = nil
 }
 public struct IdentitySnapshot {
     public var records: [String: IdentityRecord] = [:]
@@ -126,6 +128,7 @@ public enum IdentityLedger {
             guard event.operation == .registerExisting || event.observations == nil else {
                 throw IdentityFailure("unexpected_registration_evidence")
             }
+            guard event.operation == .split || event.restoredFrom == nil else { throw IdentityFailure("invalid_transition") }
             switch event.operation {
             case .issue:
                 guard event.records.count == 1, event.predecessors.isEmpty else { throw IdentityFailure("invalid_issue") }
@@ -151,7 +154,12 @@ public enum IdentityLedger {
                       event.records.allSatisfy({ $0.kind == state.records[event.predecessors[0]]?.kind }) else {
                     throw IdentityFailure("invalid_transition")
                 }
-                if !split {
+                if let mapping = event.restoredFrom {
+                    guard let originals = state.mergedFrom[event.predecessors[0]],
+                          Set(mapping.keys) == Set(event.records.map(\.id)), mapping.count == originals.count,
+                          Set(mapping.values) == Set(originals) else { throw IdentityFailure("invalid_restore_mapping") }
+                    for (id, original) in mapping { state.mergedFrom[id] = [original] }
+                } else if !split {
                     state.mergedFrom[event.records[0].id] = event.predecessors.flatMap { [$0] + (state.mergedFrom[$0] ?? []) }
                 }
                 state.retiredIds.formUnion(event.predecessors)
@@ -254,7 +262,8 @@ public enum IdentityLedger {
     /// Replay checks each predecessor and revision before the single append.
     @discardableResult
     package static func apply(_ registrations: [IdentityRegistration], revisions: [IdentityObservation],
-                              withdrawing: [String], merging: [String: [String]] = [:], at url: URL) throws -> [IdentityRecord] {
+                              withdrawing: [String], merging: [String: [String]] = [:],
+                              restoring: [String: [String: String]] = [:], at url: URL) throws -> [IdentityRecord] {
         return try transaction(at: url) { events, state, handle in
             var current = state
             var keys = Set(state.records.values.map(\.issuanceKey))
@@ -263,6 +272,7 @@ public enum IdentityLedger {
                 adoptions[event.records[0].id] = event
             }
             var pending: [IdentityEvent] = []; var result: [IdentityRecord] = []
+            let restoredIDs = Set(restoring.values.flatMap(\.keys))
             for registration in registrations {
                 guard registration.draft.basis == .coordinator else { throw IdentityFailure("translation_cannot_be_identity") }
                 let draft = registration.draft
@@ -281,6 +291,10 @@ public enum IdentityLedger {
                     result.append(old); continue
                 }
                 guard keys.insert(candidate.issuanceKey).inserted else { throw IdentityFailure("issuance_key_conflict") }
+                if restoredIDs.contains(candidate.id) {
+                    result.append(candidate)
+                    continue
+                }
                 if let ids = merging[candidate.id] {
                     event = IdentityEvent(sequence: event.sequence, previousHash: event.previousHash, eventHash: "",
                         operation: .merge, records: [candidate], predecessors: ids, reason: "reviewed vocabulary merge",
@@ -290,6 +304,14 @@ public enum IdentityLedger {
                 pending.append(event); adoptions[candidate.id] = event; result.append(candidate)
                 current.records[candidate.id] = candidate
                 current.eventCount += 1; current.terminalHash = event.eventHash
+            }
+            for merged in restoring.keys.sorted() {
+                let mapping = restoring[merged]!
+                let event = IdentityEvent(sequence: current.eventCount + 1, previousHash: current.terminalHash, eventHash: "",
+                    operation: .split, records: result.filter { mapping[$0.id] != nil }, predecessors: [merged],
+                    reason: "restore separately reviewed meanings", evidenceRefs: ["vocabulary/records.jsonl"], restoredFrom: mapping)
+                pending.append(event)
+                current.eventCount += 1; current.terminalHash = try digest(event)
             }
             for revision in revisions {
                 guard let old = state.records[revision.recordId], old.kind == .word || old.kind == .sense else {

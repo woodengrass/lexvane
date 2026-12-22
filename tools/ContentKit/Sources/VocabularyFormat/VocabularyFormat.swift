@@ -526,7 +526,7 @@ public struct VocabularyPack: Sendable {
             let keys = Set(forms.map(Self.key))
             let parts = Set(word.parts)
             if let ids = word.replaces {
-                guard merged, ids.count >= 2, ids.allSatisfy({ Self.identity($0, kind: "sense") && retired.insert($0).inserted })
+                guard merged, !ids.isEmpty, ids.allSatisfy({ Self.identity($0, kind: "sense") && retired.insert($0).inserted })
                 else { throw Invalid.word(word.id) }
             }
             if let noun = word.nounForm {

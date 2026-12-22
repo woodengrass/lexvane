@@ -15,10 +15,12 @@ extension VocabularyBatch {
         var revisions: [IdentityObservation] = []
         var withdrawn = [String]()
         var merges = [String: [String]]()
+        var restorations = [String: [String: String]]()
         var replacements = [String: String]()
 
         func updateLedger(at url: URL) throws {
-            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(), merging: merges, at: url)
+            try IdentityLedger.apply(registrations, revisions: revisions, withdrawing: withdrawn.sorted(),
+                                     merging: merges, restoring: restorations, at: url)
         }
 
         func replaceArticles() throws {
@@ -75,6 +77,7 @@ extension VocabularyBatch {
             }
             let id = previous?.entry.recordId ?? "lx:word:\(UUID().uuidString.lowercased())"
             var claimed = Set<String>()
+            var splits = [String: [Int]]()
             let matches = try article.senses.indices.map { j -> Int? in
                 let definition = article.senses[j]
                 let invalid = ContractFailure("invalid_sense_identity:\(word)#\(j + 1)")
@@ -86,6 +89,12 @@ extension VocabularyBatch {
                 guard let key = definition.senseId else { throw invalid }
                 if key == "new" {
                     if let ids = definition.replaces {
+                        if ids.count == 1, let parent = previous.article.senses.first(where: {
+                            $0.replaces?.contains(ids[0]) == true
+                        })?.senseId {
+                            splits[parent, default: []].append(j)
+                            return nil
+                        }
                         let originals = previous.senses.filter { ids.contains($0.recordId) }
                         guard ids.count >= 2, originals.count == ids.count,
                               Set(originals.flatMap { $0.payload.parts }) == Set(definition.parts),
@@ -102,8 +111,18 @@ extension VocabularyBatch {
             let ids = matches.map { index in
                 index.flatMap { previous?.senses[$0].recordId } ?? "lx:sense:\(UUID().uuidString.lowercased())"
             }
+            for (parent, indices) in splits {
+                guard claimed.insert(parent).inserted,
+                      let original = previous?.article.senses.first(where: { $0.senseId == parent }),
+                      Set(indices.flatMap { article.senses[$0].parts }) == Set(original.parts) else {
+                    throw ContractFailure("invalid_sense_split:\(word)")
+                }
+                restorations[parent] = Dictionary(uniqueKeysWithValues: indices.map { (ids[$0], article.senses[$0].replaces![0]) })
+            }
             for j in ids.indices {
-                if matches[j] == nil { merges[ids[j]] = article.senses[j].replaces }
+                if matches[j] == nil, let replaced = article.senses[j].replaces, replaced.count > 1 {
+                    merges[ids[j]] = replaced
+                }
                 article.senses[j].senseId = ids[j]
             }
             if let previous { withdrawn += previous.entry.payload.senseIds.filter { !claimed.contains($0) } }
