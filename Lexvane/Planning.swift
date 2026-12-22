@@ -74,6 +74,7 @@ struct LearningPlanner: Sendable {
     var fixedTarget = false
     var candidateTarget = false
     var explain = true
+    var candidates: Exercise.Candidates?
 
     struct Decision {
         let id: String
@@ -141,7 +142,8 @@ struct LearningPlanner: Sendable {
                   diagnostic: Bool) -> Exercise {
         let (mode, direction) = mix(entry: entry, step: step, memory: memory, at: date, diagnostic: diagnostic)
         return Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
-                             paused: paused, mode: mode, direction: direction, cache: catalog.optionCache)
+                             paused: paused, mode: mode, direction: direction, cache: catalog.optionCache,
+                             scope: candidates?.snapshot(memory: memory, at: date))
     }
 
     private func mix(entry: StudyWord, step: Int, memory: borrowing MemoryModel, at date: Date,
@@ -202,16 +204,17 @@ struct LearningPlanner: Sendable {
                            cardDetail: @autoclosure () -> CardDetail) -> EstimatedQuestion {
         let (mode, direction) = mix(entry: entry, step: step, memory: memory, at: date, diagnostic: diagnostic,
                                     scheduledRecall: scheduledRecall)
+        let scope = candidates?.snapshot(memory: memory, at: date)
         if !paused.isEmpty {
             let question = Exercise.make(entry: entry, words: catalog.words, step: step, choiceCount: policy.choiceCount,
-                                         paused: paused, mode: mode, direction: direction, cache: catalog.optionCache)
+                                         paused: paused, mode: mode, direction: direction, cache: catalog.optionCache, scope: scope)
             let estimate = durations.predict(question, first: first, detail: question.mode == .card ? cardDetail() : .standard,
                                              delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
             return EstimatedQuestion(mode: question.mode, direction: question.direction,
                                      choiceCount: question.options.count, seconds: estimate.seconds)
         }
         let answer = mode == .card ? nil : Exercise.choiceLength(entry: entry, words: catalog.words, step: step,
-            choiceCount: policy.choiceCount, direction: direction, cache: catalog.optionCache)
+            choiceCount: policy.choiceCount, direction: direction, cache: catalog.optionCache, scope: scope)
         let actualMode: Exercise.Mode = answer == nil ? .card : mode
         let forward = direction == .englishToChinese
         let prompt = forward ? (textLengths?.english ?? entry.word.count) : (textLengths?.chinese ?? entry.meaning.count)

@@ -16,6 +16,64 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testUpgradePreservesRetryAfterLegacyCorrection() throws {
+        try checkCorrectionOrder(restore: false)
+    }
+
+    func testRestorePreservesRetryAfterLegacyCorrection() throws {
+        try checkCorrectionOrder(restore: true)
+    }
+
+    private func checkCorrectionOrder(restore: Bool) throws {
+        let group = [0, 1, 2, 4, 5, 6].map { words[$0] }
+        let catalog = Catalog(words: group, version: "retry")
+        let source = store("source", catalog: catalog)
+        let url = try source.open().file.fileURL
+        var now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(43200)
+        let session = try StudySession(catalog: catalog, url: url, now: { now })
+        try session.setDailyMinutes(2)
+        try session.add(group)
+        try session.startActivity()
+        for i in 0..<4 {
+            // Replay the original shown order even if a newer scheduler would change it.
+            let q = Exercise(entry: group[i], mode: i == 0 ? .card : .choice,
+                             direction: .englishToChinese, options: i == 0 ? [] : Array(group.prefix(4)))
+            let day = session.plan.savedDay(containing: now)
+            let shown = Presentation(id: UUID(), exercise: q, version: catalog.version, date: now, delaySeconds: 3, day: day)
+            try session.record(.shown(shown))
+            now.addTimeInterval(13)
+            if i == 0 { try session.reveal(true, for: shown.id) }
+            now.addTimeInterval(13)
+            if i == 0 {
+                try session.rate(false, for: shown.id)
+            } else {
+                let selected = i == 2 ? group[3] : group[i]
+                let evidence = ReviewEvidence(version: 2, day: day, presentedAt: shown.date, scopeCount: group.count,
+                                              eligible: true, daysLeft: nil, budget: 120)
+                try session.record(.recognized(shown.id, optionID: selected.id, choice: selected.meaning, now, evidence: evidence))
+                try session.next(shown.id)
+            }
+        }
+        try session.stopActivity()
+        let db: URL
+        if restore {
+            let target = store("restored", catalog: catalog)
+            let prepared = try target.prepare(StudyBackup(data: source.export()))
+            try target.install(prepared, replacing: nil)
+            db = prepared.file.fileURL
+        } else {
+            db = url
+        }
+        let reopened = try StudySession(catalog: catalog, url: db, history: .recent, now: { now })
+        try reopened.prepareNext()
+        XCTAssertEqual(reopened.todayCompleted, 4)
+        XCTAssertEqual(reopened.spentSeconds, 104)
+        XCTAssertEqual(reopened.queue.dropFirst(reopened.index).map(\.word), ["abandon", "expand", "hesitate"])
+        XCTAssertTrue(reopened.isRetry)
+        XCTAssertEqual(reopened.current, group[0])
+        XCTAssertEqual(reopened.memory.status(group[3].id, direction: .englishToChinese, at: now).lastReview, now)
+    }
+
     @MainActor
     func testNinetyMinuteSettingSurvivesBackupAndIncreasesThePlan() async throws {
         let source = store("source")
@@ -369,7 +427,9 @@ final class BackupTests: XCTestCase {
             var now = start.addingTimeInterval(-90000)
             let source = store("source-\(offset)")
             let study = try StudySession(catalog: .preview, url: source.open().file.fileURL, now: { now })
-            try study.saveExam(exam)
+            try study.add([word])
+            try study.record(.exposed([words[1].id, words[2].id, words[4].id], now))
+            study.memory.practice(words[1].id, at: now)
             try study.prepareNext()
             try study.present(word)
             let card = try XCTUnwrap(study.presentation)
@@ -433,7 +493,8 @@ final class BackupTests: XCTestCase {
                              items: [ExamItem(term: words[0].word, wordID: words[0].id), ExamItem(term: "缺詞", wordID: nil)])
         try session.saveExam(exam)
         try session.setDailyMinutes(11)
-        try session.add(words)
+        try session.add([words[0], words[1], try XCTUnwrap(words.last)])
+        try session.record(.exposed([words[4].id], date))
         try session.prepareNext()
         try session.present(XCTUnwrap(session.current))
         let card = try XCTUnwrap(session.presentation)

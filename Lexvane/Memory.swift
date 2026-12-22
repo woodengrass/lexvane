@@ -191,7 +191,10 @@ struct MemoryModel: Codable, Sendable {
     }
 
     private var records: [MemoryKey: Record] = [:]
-    private var exposures: [String: Date] = [:]
+    private(set) var exposures: [String: Date] = [:]
+    // Derived from reveals and submissions. Older disposable checkpoints
+    // lack this field and replay the event log to distinguish lookups.
+    private(set) var practiced = Set<String>()
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
@@ -253,20 +256,35 @@ struct MemoryModel: Codable, Sendable {
         if recent.count > 3 { recent.removeFirst() }
     }
 
+    mutating func practice(_ id: String, at: Date) {
+        practiced.insert(id)
+        expose(id, at: at)
+    }
+
+    enum Timing {
+        case infer
+        // A recorded first attempt has no gap, even if newer versions
+        // reconstruct additional correction exposures during replay.
+        case recorded(ReviewGap?)
+    }
+
     mutating func review(_ id: String, direction: Exercise.Direction, correct: Bool, at: Date,
                          day: Date, eligible: Bool, seconds: Double? = nil, daysLeft: Int? = nil,
                          budget: Double? = nil, presentedAt: Date? = nil, scopeCount: Int? = nil,
-                         spacedAtPresentation: Bool? = nil, load: Double? = nil, reviewGap: ReviewGap? = nil,
+                         spacedAtPresentation: Bool? = nil, load: Double? = nil, timing: Timing = .infer,
                          choices: Int = 0) {
         let exposure = exposures[id]
-        defer { expose(id, at: at) }
+        defer { practice(id, at: at) }
         let shown = presentedAt ?? at
         guard eligible, at.timeIntervalSinceReferenceDate.isFinite, day.timeIntervalSinceReferenceDate.isFinite,
               day <= shown, shown <= at else { return }
         let key = MemoryKey(id: id, direction: direction)
         let prior = records[key]
         let sameDay = prior?.day == day
-        let gap = reviewGap ?? exposure.map { ReviewGap(shown: shown, exposure: $0) }
+        let gap = switch timing {
+        case .infer: exposure.map { ReviewGap(shown: shown, exposure: $0) }
+        case .recorded(let gap): gap
+        }
         let days: Double
         if case .days(let count) = gap, !sameDay { days = count } else { days = 0 }
         let delayed = days > 0

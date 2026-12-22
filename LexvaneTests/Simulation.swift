@@ -182,6 +182,10 @@ struct LearningSimulation {
         let start = Self.midnight(0).addingTimeInterval(18 * 3600)
         history(&fixed.memory, start)
         history(&personalized.memory, start)
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(catalog.words.map(\.id)),
+                                             exams: exams, memory: personalized.memory, at: start)
+        fixed.planner.candidates = candidates
+        personalized.planner.candidates = candidates
         var basic = fixed
         basic.basic = true
         var result = Pair()
@@ -361,7 +365,7 @@ struct LearningSimulation {
             if !first { result.reviews += 1 }
             if retry == nil { student.seen[id] = student.step } else { result.retries += 1 }
             if card {
-                student.memory.expose(id, at: at)
+                student.memory.practice(id, at: at)
                 result.cards += 1
             } else {
                 let before = student.memory.status(id, direction: question.direction, at: at)

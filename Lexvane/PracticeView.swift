@@ -615,7 +615,7 @@ private struct QuizView: View {
                 }
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
                              cardDetail: session.cardDetail,
-                             choiceUnavailable: ExerciseView.choiceUnavailable(for: shown.exercise, in: session),
+                             choiceUnavailable: shown.choiceUnavailable,
                              phase: session.phase, studying: studying,
                              select: { answer($0, for: shown.id) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },

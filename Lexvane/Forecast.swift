@@ -34,6 +34,7 @@ struct ExamForecast: Sendable {
     private let exams: [StudyExam]
     private let words: [StudyWord]
     private let catalog: Catalog
+    private let planner: LearningPlanner
     private let policy: PracticePolicy
     private let plan: DailyPlan
     private let memory: MemoryModel
@@ -54,6 +55,9 @@ struct ExamForecast: Sendable {
         exams = session.exams
         words = session.enrolledWords
         catalog = session.catalog
+        var planner = session.practicePlanner(at: start)
+        planner.explain = false
+        self.planner = planner
         policy = session.planningPolicy(at: start)
         plan = session.plan
         memory = session.memory
@@ -125,7 +129,7 @@ struct ExamForecast: Sendable {
                 delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
             return .init(mode: .card, direction: direction, choiceCount: 0, seconds: estimate.seconds)
         }
-        return LearningPlanner(explain: false).estimatedQuestion(entry: word, catalog: catalog, step: step,
+        return planner.estimatedQuestion(entry: word, catalog: catalog, step: step,
             policy: policy, paused: paused, memory: memory, at: date,
             diagnostic: diagnostic, durations: durations, first: first, scheduledRecall: recall,
             textLengths: lengths, cardDetail: first ? detail() : .standard)
@@ -183,7 +187,6 @@ struct ExamForecast: Sendable {
                 if let id = item.wordID { deadlines[id, default: []].append(exam.deadline) }
             }
         }
-        let planner = LearningPlanner(explain: false)
         let scope = PlanningCosts.Scope(words)
         let lengths = words.map(LearningPlanner.TextLengths.init)
         let examScopes = exams.map { LearningPlanner.ExamScope($0, scope: scope) }
@@ -221,7 +224,7 @@ struct ExamForecast: Sendable {
             var shown = queue.shown
             if let id = queue.submittedOrExtra {
                 // An unfinished extra card is revealed before regular practice, outside its quota.
-                if queue.unrevealedExtraCard { model.expose(id, at: start) }
+                if queue.unrevealedExtraCard { model.practice(id, at: start) }
                 policy.recordRecent(id, in: &recentWords)
                 pending.removeValue(forKey: id)
                 retries.remove(id)
@@ -243,7 +246,7 @@ struct ExamForecast: Sendable {
                                      detail: firstDetail(position, word))
                 }
                 while budget > 0 && quota > 0 {
-                    let order: [String]
+                    var order: [String]
                     let load: Double?
                     if let ids = remaining, !ids.isEmpty {
                         order = ids
@@ -295,7 +298,8 @@ struct ExamForecast: Sendable {
                         }
                     }
                     let before = quota
-                    for id in order {
+                    for slot in order.indices {
+                        let id = order[slot]
                         try Task.checkCancellation()
                         guard quota > 0, let wordPosition = scope.positions[id] else { break }
                         let entry = words[wordPosition]
@@ -336,7 +340,7 @@ struct ExamForecast: Sendable {
                         diagnostic.remove(id)
                         policy.recordRecent(id, in: &recentWords)
                         if mode == .card {
-                            if shown == nil || !queue.revealed { model.expose(id, at: date) }
+                            if shown == nil || !queue.revealed { model.practice(id, at: date) }
                         } else {
                             // Fixed draws keep scenario differences reproducible. Untested choices start at chance.
                             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -349,10 +353,26 @@ struct ExamForecast: Sendable {
                             }
                             let eligible = shown == nil || (shown?.day.map(plan.localStart) == day && shown?.version == catalog.version
                                 && date >= presentedAt && shown?.reviewGap != .revealed)
-                            model.review(id, direction: direction, correct: draw < probability,
+                            let correct = draw < probability
+                            var correction: String?
+                            if !correct {
+                                // Use the actual presented alternatives, including a resumed
+                                // question from a previous catalog or a different scope.
+                                let q = shown?.exercise ?? Exercise.make(entry: entry, words: catalog.words, step: index - 1,
+                                    choiceCount: choices, paused: paused, mode: mode, direction: direction, cache: catalog.optionCache,
+                                    scope: planner.candidates?.snapshot(memory: model, at: presentedAt))
+                                let wrong = q.options.filter { $0.id != id }
+                                correction = wrong[Int(seed % UInt64(wrong.count))].id
+                            }
+                            model.review(id, direction: direction, correct: correct,
                                          at: date, day: day, eligible: eligible, daysLeft: daysLeft,
                                          presentedAt: presentedAt, spacedAtPresentation: shown?.spacedAtPresentation,
-                                         load: shown?.load ?? load, reviewGap: shown?.reviewGap, choices: choices)
+                                         load: shown?.load ?? load, timing: shown.map { .recorded($0.reviewGap) } ?? .infer,
+                                         choices: choices)
+                            if let correction {
+                                model.practice(correction, at: date)
+                                plan.deferCorrection(correction, in: &order, next: slot + 1, key: \.self) { pending[$0] != nil }
+                            }
                         }
                         shown = nil
                     }

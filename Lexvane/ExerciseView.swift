@@ -19,16 +19,6 @@ struct ExerciseView: View {
     @AccessibilityFocusState private var feedbackFocused: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var promptSize: CGFloat = 46
 
-    private static let options = Exercise.OptionCache()
-
-    // The planner can choose a quiz even on a step that normally starts as a card.
-    static func choiceUnavailable(for exercise: Exercise, in session: StudySession) -> Bool {
-        guard exercise.mode == .card else { return false }
-        return Exercise.make(entry: exercise.entry, words: session.catalog.words, step: session.step - 1,
-                             choiceCount: session.policy.choiceCount, paused: session.paused,
-                             mode: .choice, direction: exercise.direction, cache: options).mode == .card
-    }
-
     var body: some View {
         Group {
             if exercise.mode == .card {
