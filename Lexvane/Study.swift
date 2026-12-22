@@ -699,6 +699,11 @@ enum StudyEvent: Codable {
     private var senseIDs = [String: String]()
     private var pendingSenseMap = false
     func studyID(_ id: String) -> String { senseIDs[id] ?? id }
+    // Only needed while crossing multiple editions in one replay. A catalog
+    // change always invalidates the checkpoint and recovers these from events.
+    private var additionOrigins = [String: [String: AdditionMembership]]()
+    private var examOrigins = [UUID: [String: [String]]]()
+    private var completedOrigins = Set<String>()
     private struct Retry: Codable {
         let direction: Exercise.Direction
         let gap: Int
@@ -980,6 +985,9 @@ enum StudyEvent: Codable {
                 unenroll(enrolled.filter { entries[$0] == nil }, at: nil)
                 recent.removeAll { entries[$0.id] == nil }
             }
+            additionOrigins.removeAll()
+            examOrigins.removeAll()
+            completedOrigins.removeAll()
             replaying = false
             for event in self.history { learn(event) }
             // Repeated lookups replay after answers and expire separately. Never bake them into a checkpoint.
@@ -1961,7 +1969,10 @@ enum StudyEvent: Codable {
     }
 
     private func removePersonalEnrollment(_ ids: Set<String>, at date: Date? = nil) {
-        for id in ids { additions.removeValue(forKey: id) }
+        for id in ids {
+            additions.removeValue(forKey: id)
+            additionOrigins.removeValue(forKey: id)
+        }
         unenroll(ids.subtracting(examEnrollmentIDs), at: date)
     }
 
@@ -1998,43 +2009,65 @@ enum StudyEvent: Codable {
             Dictionary(source.keys.sorted().map { (studyID($0), source[$0]!) }, uniquingKeysWith: combine)
         }
 
-        // Ordinals in the event log never change. New ranks may refer to the
-        // first predecessor's position; a split can introduce a new position.
-        let active = distinct(enrolledWords.map(\.id))
-        enrolledWords = active.compactMap(queueWord)
-        enrolled = Set(active)
-        if !split.isEmpty { registerPositions(active) }
-        examEnrollmentIDs = Set(examEnrollmentIDs.flatMap(destinations))
+        // If a merge is reversed, restore each source independently. Only an
+        // enrollment made on the combined item itself covers both descendants.
         for i in exams.indices {
-            var seen = Set<String>()
+            let exam = exams[i]
+            let prior = examOrigins[exam.id] ?? [:]
+            var origins = [String: [String]]()
             exams[i].items = exams[i].items.flatMap { item -> [ExamItem] in
                 guard let original = item.wordID else { return [item] }
-                return destinations(original).compactMap { id in
-                    guard seen.insert(id).inserted else { return nil }
-                    if original == id { return item }
-                    return ExamItem(term: entries[id]?.word ?? item.term, wordID: id)
+                return (prior[original] ?? [original]).flatMap { source in
+                    destinations(source).compactMap { id -> ExamItem? in
+                        let first = origins[id] == nil
+                        origins[id, default: []].append(split[source] == nil ? source : id)
+                        guard first else { return nil }
+                        if original == id { return item }
+                        return ExamItem(term: entries[id]?.word ?? item.term, wordID: id)
+                    }
                 }
             }
+            examOrigins[exam.id] = origins
         }
+        examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
         // The earliest surviving addition owns the item. Undoing a later
         // batch must never remove an earlier enrollment.
         var undoable = Set(lastAdditionIDs.flatMap(destinations))
         var members = [String: AdditionMembership]()
+        var origins = [String: [String: AdditionMembership]]()
         for (original, member) in additions {
-            for id in destinations(original) {
-                if !lastAdditionIDs.contains(original) { undoable.remove(id) }
-                if member.sequence < (members[id]?.sequence ?? .max) { members[id] = member }
+            for (source, membership) in additionOrigins[original] ?? [original: member] {
+                for id in destinations(source) {
+                    origins[id, default: [:]][split[source] == nil ? source : id] = membership
+                    if !lastAdditionIDs.contains(original) { undoable.remove(id) }
+                    if membership.sequence < (members[id]?.sequence ?? .max) { members[id] = membership }
+                }
             }
         }
+        additionOrigins = origins
         additions = members
-        lastAdditionIDs = undoable
+        lastAdditionIDs = undoable.intersection(members.keys)
+
+        // Ordinals in the event log never change. New ranks may refer to the
+        // first predecessor's position; a split can introduce a new position.
+        enrolled = examEnrollmentIDs.union(members.keys)
+        for (parent, children) in split {
+            split[parent] = children.filter(enrolled.contains)
+            if let first = split[parent]?.first { senseIDs[parent] = first }
+        }
+        let active = distinct(enrolledWords.map(\.id))
+        enrolledWords = active.compactMap(queueWord)
+        if !split.isEmpty { registerPositions(active) }
 
         if queue.contains(where: { senseIDs[$0.id] != nil }) {
             // Completed slots (including completed retries) count actual work.
             // Only the suffix can still be practised. Reserve the open question
             // and leave one slot per pending retry, with its gap recomputed
             // against the last completed predecessor.
-            let prefix = queue.prefix(index).flatMap { destinations($0.id) }
+            let completedIDs = Set(completedOrigins.map(studyID))
+            let prefix = queue.prefix(index).flatMap { word in
+                split[word.id]?.filter(completedIDs.contains) ?? [studyID(word.id)]
+            }
             let open = usesSeparateExtraQueue(presentation) ? nil : presentation.map { studyID($0.exercise.entry.id) }
             let completed = Set(prefix)
             var seen = completed
@@ -2044,7 +2077,7 @@ enum StudyEvent: Codable {
                 tail.append(open)
             }
             var pendingRetries = Set<String>()
-            for word in queue.dropFirst(index) {
+            for (position, word) in queue.enumerated() where position >= index || split[word.id] != nil {
                 for id in destinations(word.id) {
                     if seen.insert(id).inserted {
                         tail.append(id)
@@ -2452,7 +2485,10 @@ enum StudyEvent: Codable {
         }
         policy.recordRecent(id, in: &recentWords)
         // A retired entry can still have recorded feedback, but has no slot in the current catalog.
-        if enrolled.contains(id) && !usesSeparateExtraQueue(shown) { index += 1 }
+        if enrolled.contains(id) && !usesSeparateExtraQueue(shown) {
+            if replaying { completedOrigins.insert(shown.exercise.entry.id) }
+            index += 1
+        }
         clearPresentation()
     }
 
@@ -2729,12 +2765,17 @@ enum StudyEvent: Codable {
             if enrolledWords.isEmpty { target = nil }
             lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
             registerPositions(exam.items.compactMap(\.wordID))
+            if let prior = examOrigins[exam.id] {
+                let retained = Set(exam.items.compactMap(\.wordID))
+                examOrigins[exam.id] = prior.filter { retained.contains($0.key) }
+            }
             // Legacy logs contain reviews of removed scope. New edits reconcile in the same transaction.
             examEnrollmentIDs.formUnion(exam.items.compactMap(\.wordID))
             applyExam(exam)
             activeExams = nil
             needsPlan = true
         case .removeExam(let id):
+            examOrigins.removeValue(forKey: id)
             applyExamRemoval(id)
             activeExams = nil
             needsPlan = true
@@ -2822,6 +2863,7 @@ enum StudyEvent: Codable {
             priority.merge(retries.mapValues(\.direction)) { _, new in new }
             nextPriority.removeAll()
             retries.removeAll()
+            completedOrigins.removeAll()
             index = 0
             // An obsolete plan has lost its ranking. A question carried over
             // midnight was already shown and will never emit another .shown.
@@ -2948,6 +2990,7 @@ enum StudyEvent: Codable {
             guard let presentation, presentation.id == id else { return }
             advance(presentation, at: date, day: day.map(plan.localStart) ?? plan.day(containing: date))
         case .newRound:
+            completedOrigins.removeAll()
             index = 0
             priority = nextPriority
             nextPriority.removeAll()
