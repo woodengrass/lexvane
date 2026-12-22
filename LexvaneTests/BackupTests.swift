@@ -21,9 +21,12 @@ final class BackupTests: XCTestCase {
             StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
         }
         let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
+        let defaultHelp = StudyWord(id: "default", word: "help", aliases: [], partOfSpeech: "動詞",
+                                    meaning: "避免", example: "", translation: "")
         let other = Array(words.prefix(3))
         let old = Catalog(words: [verb, noun] + other, version: "before")
-        let new = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id])] + other.map { DictionarySense($0) },
+        let new = Catalog(senses: [DictionarySense(defaultHelp), DictionarySense(merged, replaces: [verb.id, noun.id])]
+                          + other.map { DictionarySense($0) },
                           version: "after")
         let source = store("before", catalog: old)
         let study = try source.open()
@@ -62,6 +65,13 @@ final class BackupTests: XCTestCase {
         let restored = try store("restored", catalog: new).prepare(snapshot)
         for session in [upgraded, restored, try updated.open(history: .recent)] {
             XCTAssertEqual(session.exams.first?.items.compactMap(\.wordID), [merged.id])
+            let exam = try XCTUnwrap(session.exams.first)
+            let draft = ExamScope(catalog: new).resolve("", selections: [:], keeping: exam.items)
+            XCTAssertEqual(draft.rows.map(\.selected), [Set([merged.id])])
+            XCTAssertEqual(draft.items, exam.items)
+            let batch = new.preview("help", enrolled: session.additionIDs, selections: ["help": [merged.id]])
+            XCTAssertEqual(batch.existing, [merged.id])
+            XCTAssertTrue(batch.newWords.isEmpty)
             XCTAssertEqual(session.recent.map(\.id), [merged.id])
             XCTAssertEqual(session.answerCount, 3)
             XCTAssertEqual(session.paused, [Exercise.QuestionID(entryID: merged.id, direction: .englishToChinese,
@@ -75,12 +85,18 @@ final class BackupTests: XCTestCase {
             XCTAssertEqual(session.queue.dropFirst(session.index).filter { $0 == merged }.count, 1)
         }
         XCTAssertEqual(try StudyBackup(data: updated.export()).events, snapshot.events)
+        let exam = try XCTUnwrap(upgraded.exams.first)
+        let draft = ExamScope(catalog: new).resolve("", selections: [:], keeping: exam.items)
+        try upgraded.saveExam(StudyExam(id: exam.id, name: "Renamed", deadline: exam.deadline,
+                                        timeZoneID: exam.timeZoneID, items: draft.items))
         try upgraded.rate(true, for: open.id)
         try upgraded.setDailyMinutes(12)
         let next = try store("again", catalog: new).prepare(StudyBackup(data: updated.export()))
         XCTAssertNil(next.presentation)
         XCTAssertEqual(next.queue.map(\.id), upgraded.queue.map(\.id))
         XCTAssertEqual(next.todayCompleted, upgraded.todayCompleted)
+        XCTAssertEqual(next.exams.first?.name, "Renamed")
+        XCTAssertEqual(next.exams.first?.items, exam.items)
     }
 
     func testUpgradePreservesRetryAfterLegacyCorrection() throws {
