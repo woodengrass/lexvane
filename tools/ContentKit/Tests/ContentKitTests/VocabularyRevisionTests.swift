@@ -146,6 +146,7 @@ final class VocabularyRevisionTests: XCTestCase {
         try (JSONSerialization.data(withJSONObject: row) + Data([0x0a])).write(to: dictionary)
 
         let reordered = try pack()
+        XCTAssertNotEqual(reordered.version, rebuilt.version)
         XCTAssertEqual(reordered.words.map(\.id), source.reversed().map(\.id))
         XCTAssertEqual(reordered.words.first { $0.priority == .foundational }?.id, source[2].id)
         XCTAssertEqual(reordered.index["glims"], source.reversed().map(\.id))
