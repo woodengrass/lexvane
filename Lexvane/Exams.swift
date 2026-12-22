@@ -10,7 +10,7 @@ struct StudyExam: Codable, Identifiable, Hashable {
     let name: String
     let deadline: Date
     let timeZoneID: String
-    let items: [ExamItem]
+    var items: [ExamItem]
     // Older exams and backups have no flag.
     var important: Bool? = nil
 

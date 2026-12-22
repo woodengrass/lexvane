@@ -189,6 +189,16 @@ struct RetentionPlan: Codable, Sendable {
     fileprivate var change = ScheduleChange()
     fileprivate var ratios: [String: Ratios] = [:]
 
+    mutating func resolveSenses(in catalog: Catalog) {
+        fixed = catalog.currentIDs(fixed)
+        candidate = catalog.currentIDs(candidate)
+        for id in ratios.keys.sorted() {
+            if let current = catalog.replacements[id], let value = ratios.removeValue(forKey: id), ratios[current] == nil {
+                ratios[current] = value
+            }
+        }
+    }
+
     fileprivate struct Ratios: Codable, Sendable {
         let forward: Double
         let reverse: Double

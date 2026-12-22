@@ -22,7 +22,7 @@ struct DurationEstimate: Codable, Equatable, Sendable {
     enum Display: String, Codable, Sendable { case answerOnly, standard, usage, options }
 
     let version: Int
-    let entryID: String
+    var entryID: String
     let mode: Exercise.Mode
     let direction: Exercise.Direction
     let first: Bool

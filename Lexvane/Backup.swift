@@ -27,8 +27,10 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    // Older readers don't know the new exam enrollment and extra round events.
-    private static let version: UInt8 = 4
+    // Version 5 needs a reader that understands merged sense IDs and the
+    // migration event. Keep exports from catalogs without merges at v4.
+    static let version: UInt8 = 5
+    var mergedSenses: Bool?
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
@@ -40,7 +42,7 @@ struct StudyBackup: Codable, Sendable {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = try encoder.encode(self)
         var data = Self.signature
-        data.append(Self.version)
+        data.append(mergedSenses == true ? Self.version : 4)
         data.append(contentsOf: SHA256.hash(data: payload))
         guard data.count + payload.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
         data.append(payload)
@@ -128,14 +130,14 @@ private struct BackupReplay {
         }
         // Live enrollment omits retired entries. Validate their original membership
         // in event order without putting them back in the current study queue.
-        for id in event.enrollmentIDs where !available.contains(id) {
+        for id in event.enrollmentIDs where !available.contains(session.catalog.currentID(id)) {
             if historical.insert(id).inserted && !knownUnavailable.contains(id) {
                 guard legacySameCatalog else { throw BackupFailure.incompatible }
                 // For legacy files require an earlier version's question or a valid undo.
                 unverified.insert(id)
             }
         }
-        func enrolled(_ id: String) -> Bool { session.enrolled.contains(id) || historical.contains(id) }
+        func enrolled(_ id: String) -> Bool { session.enrolled.contains(session.catalog.currentID(id)) || historical.contains(id) }
         let current = session.presentation
         switch event {
         case .added(_, _, let count, _, _):
@@ -275,7 +277,8 @@ struct StudyStore: Sendable {
         for data in snapshot.events {
             referenced.formUnion(try decoder.decode(StudyEvent.self, from: data).enrollmentIDs)
         }
-        snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).sorted()
+        snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).subtracting(catalog.replacements.keys).sorted()
+        if !catalog.replacements.isEmpty { snapshot.mergedSenses = true }
         return try snapshot.encoded()
     }
 

@@ -20,6 +20,17 @@ struct Exercise: Codable, Equatable {
         QuestionID(entryID: entry.id, direction: direction, optionIDs: Set(options.map(\.id)))
     }
 
+    // A saved question may now have different labels on either side.
+    func unambiguous(in catalog: Catalog) -> Bool {
+        guard mode != .card else { return true }
+        let index = catalog.optionCache.index(for: catalog.words)
+        guard let target = index.positions[entry.id] else { return false }
+        return options.filter { $0.id != entry.id }.allSatisfy { option in
+            guard let row = index.positions[option.id] else { return false }
+            return index.compatible(target, row, english: direction == .chineseToEnglish)
+        } && questionID.optionIDs.count == options.count
+    }
+
     var prompt: String {
         direction == .englishToChinese ? entry.word : entry.meaning
     }
@@ -490,9 +501,9 @@ struct Exercise: Codable, Equatable {
         func spellingsOverlap(_ i: Int, _ j: Int) -> Bool {
             func overlaps(_ sense: Int) -> Bool {
                 let row = neighbors[options[sense].related]
-                return options[j].spellingSenses?.contains(where: row.contains) ?? row.contains(j)
+                return options[j].sameWord?.contains(where: row.contains) ?? row.contains(j)
             }
-            return options[i].spellingSenses?.contains(where: overlaps) ?? overlaps(i)
+            return options[i].sameWord?.contains(where: overlaps) ?? overlaps(i)
         }
 
         func compatible(_ i: Int, _ j: Int, close: Bool = false, english: Bool = true, distractors: Bool = false) -> Bool {
@@ -785,7 +796,7 @@ struct Exercise: Codable, Equatable {
                     return false
                 }
             }
-            senses = fragments.map { normalized(String($0)) }.filter { !$0.isEmpty }
+            senses = fragments.map { normalized(String($0.prefix { $0 != "（" && $0 != "(" })) }.filter { !$0.isEmpty }
             // Separator matching uses scalars, whereas format matching uses
             // Character equivalence (for example, Greek question mark equals ";").
             var chineseLength = 0

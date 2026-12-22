@@ -16,6 +16,73 @@ final class BackupTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testMergedSensesReplayBothHistoriesAndResumeOneItemAfterUpgradeAndRestore() throws {
+        func help(_ id: String, _ part: String) -> StudyWord {
+            StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
+        }
+        let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
+        let other = Array(words.prefix(3))
+        let old = Catalog(words: [verb, noun] + other, version: "before")
+        let new = Catalog(senses: [DictionarySense(merged, replaces: [verb.id, noun.id])] + other.map { DictionarySense($0) },
+                          version: "after")
+        let source = store("before", catalog: old)
+        let study = try source.open()
+        let now = Date()
+        try study.add([verb])
+        try study.add([noun])
+        try study.undoAddition()
+        try study.add([noun] + other)
+        try study.saveExam(StudyExam(id: UUID(), name: "Test", deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
+                                     items: [verb, noun].map { ExamItem(term: $0.word, wordID: $0.id) }))
+        try study.prepareToday()
+        var dates: [Exercise.Direction: Date] = [:]
+        for (i, word) in [verb, noun, verb].enumerated() {
+            let direction: Exercise.Direction = i == 1 ? .chineseToEnglish : .englishToChinese
+            let date = now.addingTimeInterval(Double(i - 3) * 86400)
+            let day = study.plan.savedDay(containing: date)
+            let question = Exercise(entry: word, mode: .choice, direction: direction, options: [word] + other)
+            let shown = Presentation(id: UUID(), exercise: question, version: old.version, date: date, delaySeconds: 0, day: day)
+            try study.record(.shown(shown))
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: 5, eligible: true,
+                                          daysLeft: nil, budget: 600)
+            try study.record(.recognized(shown.id, optionID: word.id, choice: question.label(for: word), date, evidence: evidence))
+            if i == 2 { try study.pause(shown.id) } else { dates[direction] = date }
+            try study.record(.advanced(shown.id, date, day: day))
+        }
+        try study.open(noun, at: now.addingTimeInterval(-10))
+        try study.open(noun, at: now)
+        let card = Exercise(entry: noun, mode: .card, direction: .englishToChinese, options: [])
+        let open = Presentation(id: UUID(), exercise: card, version: old.version, date: now, delaySeconds: 0)
+        try study.record(.shown(open))
+        try study.reveal(true, for: open.id)
+        let snapshot = try StudyBackup(data: source.export())
+        let updated = store("before", catalog: new)
+        let upgraded = try updated.open(history: .recent)
+        XCTAssertEqual(upgraded.enrolled, Set([merged.id] + other.map(\.id)))
+        let restored = try store("restored", catalog: new).prepare(snapshot)
+        for session in [upgraded, restored, try updated.open(history: .recent)] {
+            XCTAssertEqual(session.exams.first?.items.compactMap(\.wordID), [merged.id])
+            XCTAssertEqual(session.recent.map(\.id), [merged.id])
+            XCTAssertEqual(session.answerCount, 3)
+            XCTAssertEqual(session.paused, [Exercise.QuestionID(entryID: merged.id, direction: .englishToChinese,
+                                                                optionIDs: Set([merged.id] + other.map(\.id)))])
+            for (direction, date) in dates {
+                XCTAssertEqual(session.memory.status(merged.id, direction: direction, at: now).lastReview, date)
+            }
+            XCTAssertEqual(session.presentation?.id, open.id)
+            XCTAssertEqual(session.current, merged)
+            XCTAssertTrue(session.revealed)
+            XCTAssertEqual(session.queue.dropFirst(session.index).filter { $0 == merged }.count, 1)
+        }
+        XCTAssertEqual(try StudyBackup(data: updated.export()).events, snapshot.events)
+        try upgraded.rate(true, for: open.id)
+        try upgraded.setDailyMinutes(12)
+        let next = try store("again", catalog: new).prepare(StudyBackup(data: updated.export()))
+        XCTAssertNil(next.presentation)
+        XCTAssertEqual(next.queue.map(\.id), upgraded.queue.map(\.id))
+        XCTAssertEqual(next.todayCompleted, upgraded.todayCompleted)
+    }
+
     func testUpgradePreservesRetryAfterLegacyCorrection() throws {
         try checkCorrectionOrder(restore: false)
     }
@@ -577,7 +644,7 @@ final class BackupTests: XCTestCase {
         try reject(Data(contentsOf: active.file.fileURL), .wrongFormat)
         try reject(valid.dropLast(), .damaged)
         var future = valid
-        future[StudyBackup.signature.count] = 5
+        future[StudyBackup.signature.count] = StudyBackup.version + 1
         try reject(future, .newer)
         var obsolete = valid
         obsolete[StudyBackup.signature.count] = 0
