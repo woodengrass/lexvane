@@ -27,6 +27,83 @@ final class SessionTests: XCTestCase {
         return try XCTUnwrap(session.presentation)
     }
 
+    func testFamiliarChoicesFollowExposuresWithoutReplacingTheOpenQuestion() throws {
+        let study = try session(catalog: .preview)
+        let scope = [words[0], words[1], words[2], words[4]]
+        try study.add(scope)
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        let choice = try show(study)
+        XCTAssertEqual(Set(choice.exercise.options), Set(scope))
+        try study.open(words[5])
+        try study.open(words[6])
+        try study.open(words[8])
+        try study.open(scope[2])
+        let resumed = try session(catalog: .preview)
+        XCTAssertEqual(resumed.presentation?.exercise, choice.exercise)
+        try resumed.answer(choice.exercise.entry.id, for: choice.id)
+        try resumed.next(choice.id)
+        let next = try show(resumed)
+        XCTAssertEqual(next.exercise.options.count, 4)
+        XCTAssertTrue(next.exercise.options.allSatisfy { resumed.memory.lastExposure($0.id) != nil })
+        XCTAssertFalse(next.exercise.options.contains(scope[3]))
+    }
+
+    func testOneExposedPeerOutranksMatchingInitialsAndFreshAnswersGetFreshPeers() throws {
+        let study = try session(catalog: .preview)
+        let target = words[9]
+        let group = [words[0], target, words[1], words[2], words[4], words[5], words[10], words[11]]
+        try study.add(group)
+        let card = try show(study)
+        try study.open(target)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        let choice = try show(study)
+        XCTAssertEqual(choice.exercise.entry, target)
+        XCTAssertEqual(choice.exercise.options.count, 4)
+        XCTAssertTrue(choice.exercise.options.contains(group[0]))
+        try study.answer(target.id, for: choice.id)
+        try study.next(choice.id)
+        for w in group.dropFirst(4) { try study.open(w) }
+        let fresh = try show(study)
+        XCTAssertEqual(fresh.exercise.entry, words[1])
+        XCTAssertEqual(fresh.exercise.options.count, 4)
+        XCTAssertTrue(fresh.exercise.options.contains(words[2]))
+    }
+
+    func testExamChoicesUseAtMostOneOtherFamiliarWordAndRespectExpiry() throws {
+        let study = try session(catalog: .preview)
+        try study.add(words)
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        let exam = StudyExam(id: UUID(), name: "段考", deadline: now.addingTimeInterval(3600), timeZoneID: "UTC",
+                             items: [1, 4, 5].map { ExamItem(term: words[$0].word, wordID: words[$0].id) })
+        try study.saveExam(exam)
+        let question = try show(study)
+        let ids = Set(exam.items.compactMap(\.wordID))
+        XCTAssertTrue(ids.contains(question.exercise.entry.id))
+        XCTAssertEqual(question.exercise.options.count, 4)
+        XCTAssertEqual(ids.intersection(question.exercise.options.map(\.id)), ids)
+        XCTAssertTrue(question.exercise.options.allSatisfy { study.enrolled.contains($0.id) })
+        try study.answer(question.exercise.entry.id, for: question.id)
+        try study.next(question.id)
+        var reduced = exam.items.filter { $0.wordID != question.exercise.entry.id }
+        try study.saveExam(StudyExam(id: exam.id, name: exam.name, deadline: exam.deadline,
+                                    timeZoneID: "UTC", items: reduced))
+        let fallback = try show(study)
+        XCTAssertEqual(fallback.exercise.mode, .card)
+        XCTAssertTrue(reduced.contains { $0.wordID == fallback.exercise.entry.id })
+        try study.reveal(true, for: fallback.id)
+        try study.rate(true, for: fallback.id)
+        reduced.removeAll { $0.wordID == fallback.exercise.entry.id }
+        now.addTimeInterval(3601)
+        let after = try show(study)
+        XCTAssertEqual(after.exercise.entry.id, reduced.first?.wordID)
+        XCTAssertEqual(after.exercise.options.count, 4)
+    }
+
     func testAdditionHistoryUsesCalendarDatesAndDoesNotClaimAnExactDateForLegacyEvents() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
