@@ -544,7 +544,8 @@ struct Reveal: Codable {
     let manual: Bool
 }
 
-struct PracticeAnswer: Codable {
+// The history, timing and delay observations all refer to the same immutable submission.
+final class PracticeAnswer: Codable, Sendable {
     let presentationID: UUID
     let exercise: Exercise
     let version: String
@@ -554,6 +555,17 @@ struct PracticeAnswer: Codable {
     let date: Date
     let evidence: ReviewEvidence
     var correct: Bool { option.id == exercise.entry.id }
+
+    init(_ shown: Presentation, reveal: Reveal, option: StudyWord, choice: String, date: Date, evidence: ReviewEvidence) {
+        presentationID = shown.id
+        exercise = shown.exercise
+        version = shown.version
+        self.reveal = reveal
+        self.option = option
+        self.choice = choice
+        self.date = date
+        self.evidence = evidence
+    }
 }
 
 struct ReviewEvidence: Codable {
@@ -2319,8 +2331,8 @@ enum StudyEvent: Codable {
     private enum Evidence {
         case correction(String)
         case exposure(String, Date, practice: Bool, afterSubmission: Bool)
-        indirect case answer(PracticeAnswer, number: Int)
-        indirect case delayObservation(PracticeAnswer, assigned: Int?, seconds: Double?)
+        case answer(PracticeAnswer, number: Int)
+        case delayObservation(PracticeAnswer, assigned: Int?, seconds: Double?)
         case endDelayObservation(String)
         indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: PracticeAnswer?)
         indirect case comparison(RetentionPlan, Date)
@@ -2539,8 +2551,7 @@ enum StudyEvent: Codable {
         case .recognized(let id, let optionID, let choice, let date, let evidence):
             guard let presentation, presentation.id == id, let revealInfo, feedback == nil,
                   let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
-            let answer = PracticeAnswer(presentationID: id, exercise: presentation.exercise, version: presentation.version,
-                                        reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
+            let answer = PracticeAnswer(presentation, reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
             applyCorrections(to: presentation)
             remember(.answer(answer, number: answerCount - 1))
