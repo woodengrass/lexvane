@@ -97,6 +97,20 @@ final class IdentityCoverageTests: XCTestCase {
         let state = try IdentityLedger.audit(at: ledger)
         XCTAssertEqual(state.retiredIds, Set(old.map(\.id))); XCTAssertEqual(merged.first?.revision, 1)
     }
+    func testSplitOfMergedSenseRequiresRestorationMapping() throws {
+        let ledger = try workspace().appendingPathComponent("ledger.jsonl")
+        let old = try ["a", "b"].map { try IdentityLedger.issue(draft($0, kind: .sense), at: ledger) }
+        let merged = try XCTUnwrap(IdentityLedger.transition(IdentityTransition(operation: .merge,
+            predecessors: old.map(\.id), successors: [draft("merged", kind: .sense)], reason: "Same meaning",
+            evidenceRefs: ["fixture:decision"]), at: ledger).first)
+        let before = try Data(contentsOf: ledger)
+        failure("invalid_restore_mapping") {
+            _ = try IdentityLedger.transition(IdentityTransition(operation: .split, predecessors: [merged.id],
+                successors: [draft("new-a", kind: .sense), draft("new-b", kind: .sense)],
+                reason: "Restore meanings", evidenceRefs: ["fixture:decision"]), at: ledger)
+        }
+        XCTAssertEqual(try Data(contentsOf: ledger), before)
+    }
     func testSplitRequiresEvidenceAndMultipleSuccessors() throws {
         let ledger = try workspace().appendingPathComponent("ledger.jsonl")
         let old = try IdentityLedger.issue(draft("a"), at: ledger)
