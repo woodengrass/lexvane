@@ -200,20 +200,17 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(after.options.count, 4)
     }
 
-    func testAdditionHistoryUsesCalendarDatesAndDoesNotClaimAnExactDateForLegacyEvents() throws {
+    func testAdditionHistoryUsesCalendarDatesAcrossStudyDays() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
         let iso = ISO8601DateFormatter()
         now = try XCTUnwrap(iso.date(from: "2026-12-21T01:59:00+08:00"))
-        let dec20 = try XCTUnwrap(iso.date(from: "2026-12-20T00:00:00Z"))
         let dec21 = try XCTUnwrap(iso.date(from: "2026-12-21T00:00:00Z"))
         let allWords = words + StudyWord.additionalPreviewWords
         let catalog = Catalog(words: allWords, version: "test")
         let study = try StudySession(catalog: catalog, url: url, calendar: calendar, now: { self.now })
-        let legacyWords = Array(allWords.prefix(20))
         let studyDay = study.plan.savedDay(containing: now)
         XCTAssertEqual(calendar.component(.day, from: studyDay.start), 20)
-        try study.record(.added(legacyWords.map(\.id), day: studyDay, undoable: true))
         let submission = Array(allWords[20...21])
         try study.add(submission)
         try study.addFromDictionary(allWords[22])
@@ -222,14 +219,11 @@ final class SessionTests: XCTestCase {
 
         let replay = try StudySession(catalog: catalog, url: url, calendar: calendar, now: { self.now })
         let batches = replay.additionBatches
-        XCTAssertEqual(batches.map(\.words), [Array(allWords[22...23]), submission, legacyWords])
-        XCTAssertEqual(batches.dropLast().map(\.id.day), [dec21, dec21])
-        let legacy = try XCTUnwrap(batches.last)
-        XCTAssertNil(legacy.id.day, "The old event records a study day, not an exact calendar date.")
-        XCTAssertEqual(legacy.id.legacyCalendarDates, dec20..<dec21)
+        XCTAssertEqual(batches.map(\.words), [Array(allWords[22...23]), submission])
+        XCTAssertEqual(batches.map(\.id.day), [dec21, dec21])
     }
 
-    func testRemovedCompletedChoicePreservesAnswerAndExamGapWithoutSkippingNextWord() throws {
+    func testRemovedCompletedChoicePreservesAnswerAndExamGapWithFreshPlan() throws {
         let study = try session()
         let exam = StudyExam(id: UUID(), name: "考試", deadline: now.addingTimeInterval(86400),
                              timeZoneID: "UTC", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
@@ -254,9 +248,10 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(progress.total, words.count)
         XCTAssertEqual(progress.missing, [ExamItem(term: old.word, wordID: old.id)])
         XCTAssertEqual(replay.todayCompleted, 2)
-        XCTAssertEqual(replay.index, 1)
-        XCTAssertEqual(try show(replay).exercise.entry.id, study.current?.id)
-        XCTAssertEqual(try session(catalog: catalog).current?.id, study.current?.id)
+        XCTAssertEqual(replay.index, 0)
+        let next = try show(replay)
+        XCTAssertEqual(replay.queue.first, next.exercise.entry)
+        XCTAssertEqual(try session(catalog: catalog).presentation?.id, next.id)
     }
 
     func testRemovedUnfamiliarCardCannotReturnAsRetry() throws {
@@ -317,7 +312,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(original.undoableIDs, [unavailable.id])
     }
 
-    func testBudgetReplayCannotRestoreRetryWithoutEnoughInterveningWords() throws {
+    func testUpdateKeepsAdjustedBudgetAndDiscardsRetry() throws {
         let study = try session()
         try study.add(Array(words.prefix(4)))
         let card = try show(study)
@@ -327,10 +322,11 @@ final class SessionTests: XCTestCase {
         let catalog = Catalog(words: words.filter { $0 != words[1] }, version: "updated")
         let replay = try session(catalog: catalog)
         XCTAssertEqual(replay.queue.map(\.word), ["abandon", "clarify", "compare"])
-        XCTAssertEqual(replay.forecastQueue(at: now).nextPriority[words[0].id], card.exercise.direction)
+        XCTAssertEqual(replay.todayMinutes, 10)
+        XCTAssertTrue(replay.forecastQueue(at: now).nextPriority.isEmpty)
     }
 
-    func testWithdrawnInterveningWordKeepsOpenRetryAndItsSuccessor() throws {
+    func testWithdrawnInterveningWordDropsOpenRetryAndKeepsAnswers() throws {
         let study = try session()
         try study.add(Array(words.prefix(6)))
         let card = try show(study)
@@ -347,13 +343,14 @@ final class SessionTests: XCTestCase {
         try study.reveal(true, for: retry.id)
         let catalog = Catalog(words: words.filter { $0 != words[1] }, version: "updated")
         let replay = try session(catalog: catalog)
-        XCTAssertEqual(replay.presentation?.id, retry.id)
-        XCTAssertEqual(replay.queue[replay.index], card.exercise.entry)
+        XCTAssertNil(replay.presentation)
+        try replay.prepareNext()
         try replay.rate(true, for: retry.id)
         for run in [replay, try session(catalog: catalog)] {
             XCTAssertEqual(run.answers.map(\.exercise), study.answers.map(\.exercise))
-            XCTAssertEqual(run.todayCompleted, 5)
-            XCTAssertEqual(run.queue.dropFirst(run.index).map(\.word), ["donate", "expand"])
+            XCTAssertEqual(run.todayCompleted, 4)
+            XCTAssertEqual(run.index, 0)
+            XCTAssertEqual(Set(run.queue), Set(words.prefix(6)).subtracting([words[1]]))
         }
     }
 
@@ -385,14 +382,14 @@ final class SessionTests: XCTestCase {
         ])
     }
 
-    func testCatalogWithdrawalExpiresOnlyMatchingOpenChoiceAndBlocksRegeneration() throws {
+    func testCatalogWithdrawalDropsOpenChoiceAndBlocksRegeneration() throws {
         let (_, choice) = try openChoice()
         let question = choice.exercise.questionID
         let catalog = updatedCatalog(withdrawn: [question])
         let replay = try session(catalog: catalog)
         XCTAssertNil(replay.presentation?.id)
         XCTAssertTrue(replay.correctionNotices.isEmpty)
-        XCTAssertEqual(replay.current, choice.exercise.entry)
+        XCTAssertTrue(replay.enrolled.contains(choice.exercise.entry.id))
         try replay.answer(question.entryID, for: choice.id)
         XCTAssertTrue(replay.answers.isEmpty)
         XCTAssertTrue(replay.paused.contains(question))
@@ -412,7 +409,8 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.excludedAnswers, [choice.id])
         XCTAssertEqual(replay.correctionNotices, catalog.corrections.map(\.explanation))
         XCTAssertEqual(replay.answers.map(\.exercise), [choice.exercise, other.exercise])
-        XCTAssertEqual(replay.feedback?.presentationID, other.id)
+        XCTAssertNil(replay.feedback)
+        XCTAssertEqual(replay.todayCompleted, 3)
         let status = replay.memory.status(word.id, direction: choice.exercise.direction, at: now)
         XCTAssertNil(status.lastReview)
         XCTAssertEqual(status.lastExposure, now)
@@ -489,20 +487,20 @@ final class SessionTests: XCTestCase {
         let catalog = Catalog(words: words.filter { $0 != prompt }, version: "updated")
         let replay = try session(catalog: catalog)
         XCTAssertNil(replay.presentation?.id)
-        XCTAssertEqual(replay.current?.id, study.queue[2].id)
+        XCTAssertFalse(replay.enrolled.contains(prompt.id))
         try replay.answer(prompt.id, for: choice.id)
         XCTAssertTrue(replay.answers.isEmpty)
         XCTAssertEqual(replay.todayCompleted, 1)
     }
 
-    func testWithdrawnOptionReplacesChoiceForSameWord() throws {
+    func testWithdrawnOptionIsAbsentFromNewQuestions() throws {
         let (_, choice) = try openChoice()
         let prompt = choice.exercise.entry
         let distractor = try XCTUnwrap(choice.exercise.options.first { $0 != prompt })
         let catalog = Catalog(words: words.filter { $0 != distractor }, version: "updated")
         let replay = try session(catalog: catalog)
         let fresh = try show(replay)
-        XCTAssertEqual(fresh.exercise.entry, prompt)
+        XCTAssertTrue(replay.enrolled.contains(prompt.id))
         XCTAssertFalse(fresh.exercise.options.contains(distractor))
         XCTAssertEqual(try session(catalog: catalog).presentation?.id, fresh.id)
         try replay.answer(distractor.id, for: choice.id)
@@ -516,7 +514,7 @@ final class SessionTests: XCTestCase {
         let catalog = Catalog(words: words.filter { $0 != prompt }, version: "updated")
         let replay = try session(catalog: catalog)
         XCTAssertNil(replay.feedback)
-        XCTAssertEqual(replay.current?.id, study.queue[2].id)
+        XCTAssertFalse(replay.enrolled.contains(prompt.id))
         let reopened = try session(catalog: catalog)
         XCTAssertEqual(reopened.todayCompleted, 2)
         XCTAssertEqual(reopened.answers.map(\.correct), [true])
@@ -1394,11 +1392,12 @@ final class SessionTests: XCTestCase {
                       meaning: "義\($0)", example: "", translation: "")
         }
         let catalog = Catalog(words: entries.reversed(), version: "test")
-        _ = try StudySession(catalog: catalog, url: url)
-        let rows = entries.map { #"('{"added":{"_0":["\#($0.id)"]}}')"# }.joined(separator: ",")
-        try SQLiteFile(fileURL: url, schema: "").withDatabase { db in
-            try check(sqlite3_exec(db, "INSERT INTO events(data) VALUES \(rows)", nil, nil, nil),
-                      expected: SQLITE_OK, database: db)
+        let study = try StudySession(catalog: catalog, url: url)
+        let day = study.plan.savedDay(containing: now)
+        try study.file.withDatabase { db in
+            for word in entries {
+                try StudySession.insert(.added([word.id], day: day, target: nil, batch: .dictionary(day.start)), into: db)
+            }
         }
         let replay = try StudySession(catalog: catalog, url: url)
         XCTAssertEqual(replay.queue.map(\.id), entries.map(\.id))
