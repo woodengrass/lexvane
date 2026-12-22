@@ -232,6 +232,7 @@ struct Catalog {
     let candidates: [String: [StudyWord]]
     let dictionary: [String: DictionaryEntry]
     let replacements: [String: String]
+    private let otherSenseIDs: Set<String>
 
     func currentID(_ id: String) -> String { replacements[id] ?? id }
 
@@ -259,6 +260,7 @@ struct Catalog {
         replacements = Dictionary(uniqueKeysWithValues: senses.flatMap { sense in
             sense.replaces.map { ($0, sense.id) }
         })
+        otherSenseIDs = Set(senses.lazy.filter { !$0.isFoundational }.map(\.id))
         words = senses.map(\.study)
         self.version = version
         self.corrections = corrections
@@ -416,20 +418,22 @@ struct Catalog {
         return dictionaryMatches(words.lazy.filter { nearby($0.word) || $0.aliases.contains(where: nearby) }, limit: 3)
     }
 
-    struct Ambiguity {
-        let key: String
+    struct ImportRow: Identifiable {
         let term: String
-        let choices: [StudyWord]
+        let core: [StudyWord]
+        let other: [StudyWord]
+        let selected: Set<String>
+        var id: String { Catalog.key(term) }
+        var isMissing: Bool { core.isEmpty && other.isEmpty }
+        var selectedWords: [StudyWord] { (core + other).filter { selected.contains($0.id) } }
     }
 
     struct Batch {
-        var ambiguous: [Ambiguity] = []
-        var existing: [StudyWord] = []
+        var rows: [ImportRow] = []
+        var existing = Set<String>()
         var newWords: [StudyWord] = []
         var missing: [String] = []
         var repeated: [String] = []
-        var duplicates: Int { repeated.count + existing.count }
-        var unresolved = false
     }
 
     static func importTerm(_ line: Substring) -> String {
@@ -441,7 +445,26 @@ struct Catalog {
         text.split(whereSeparator: \.isNewline).map(importTerm).filter { !$0.isEmpty }
     }
 
-    func preview(_ text: String, enrolled: Set<String>, selections: [String: String] = [:]) -> Batch {
+    static func removingImportTerm(_ key: String, from text: String) -> String {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .filter { Self.key(importTerm($0)) != key }
+            .joined(separator: "\n")
+    }
+
+    func importRow(_ term: String, selecting selection: Set<String>?,
+                   excluding existing: Set<String> = [], including saved: [StudyWord] = []) -> ImportRow {
+        let key = Self.key(term)
+        var seen = Set<String>()
+        let matches = ((candidates[key] ?? []) + (overlappingAliases[key] ?? []) + saved)
+            .filter { seen.insert($0.id).inserted }
+        let core = matches.filter { !otherSenseIDs.contains($0.id) }
+        let other = matches.filter { otherSenseIDs.contains($0.id) }
+        let fallback = core.first.map { Set([$0.id]) } ?? []
+        return ImportRow(term: term, core: core, other: other,
+                         selected: (selection ?? fallback).intersection(seen).subtracting(existing))
+    }
+
+    func preview(_ text: String, enrolled: Set<String>, selections: [String: Set<String>] = [:]) -> Batch {
         var result = Batch()
         var seen = Set<String>()
         var terms = Set<String>()
@@ -451,25 +474,24 @@ struct Catalog {
                 result.repeated.append(term)
                 continue
             }
-            guard let matches = candidates[key], var entry = matches.first else {
+            let row = importRow(term, selecting: selections[key], excluding: enrolled)
+            guard !row.isMissing else {
                 result.missing.append(term)
                 continue
             }
-            if matches.count > 1 {
-                result.ambiguous.append(Ambiguity(key: key, term: term, choices: matches))
-                guard let chosen = matches.first(where: { $0.id == selections[key] }) else {
-                    result.unresolved = true
-                    continue
+            result.rows.append(row)
+            for entry in row.core + row.other where enrolled.contains(entry.id) {
+                result.existing.insert(entry.id)
+            }
+            var repeated = false
+            for entry in row.selectedWords {
+                if seen.insert(entry.id).inserted {
+                    result.newWords.append(entry)
+                } else {
+                    repeated = true
                 }
-                entry = chosen
             }
-            if !seen.insert(entry.id).inserted {
-                result.repeated.append(term)
-            } else if enrolled.contains(entry.id) {
-                result.existing.append(entry)
-            } else {
-                result.newWords.append(entry)
-            }
+            if repeated { result.repeated.append(term) }
         }
         return result
     }

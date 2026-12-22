@@ -2,7 +2,7 @@ import XCTest
 
 final class ExamScopeTests: XCTestCase {
     @MainActor
-    func testChoosingExamSenseAfterDismissingKeyboard() {
+    func testExamCanSaveDefaultAndToggleMoreSensesAfterDismissingKeyboard() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["LEXVANE_QA_STUDY_ID"] = UUID().uuidString
@@ -19,13 +19,16 @@ final class ExamScopeTests: XCTestCase {
         app.buttons["收起鍵盤"].tap()
 
         let save = app.buttons["儲存"]
-        XCTAssertFalse(save.isEnabled)
-        app.buttons["變更 charge 的義項"].tap()
+        XCTAssertTrue(save.isEnabled)
+        let defaultSense = app.buttons["charge · 動詞 · 收費；索價"]
+        XCTAssertEqual(defaultSense.value as? String, "已選取")
         let sense = app.buttons["charge · 動詞 · 充電"]
         XCTAssertTrue(sense.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         XCTAssertTrue(sense.isHittable)
         sense.tap()
+        XCTAssertEqual(sense.value as? String, "已選取")
+        XCTAssertEqual(defaultSense.value as? String, "已選取")
         XCTAssertTrue(save.isEnabled)
     }
 }
