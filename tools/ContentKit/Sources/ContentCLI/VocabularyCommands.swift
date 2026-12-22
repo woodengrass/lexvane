@@ -5,6 +5,7 @@ import VocabularyFormat
 enum VocabularyCommands {
     static let usage = """
         Usage: contentkit vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
+               contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --adverbs WORD ...
                contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --revise --words WORD ...
                contentkit vocabulary import --root CONTENT_DIR --batch NAME
                contentkit vocabulary build --root CONTENT_DIR --out DIRECTORY
@@ -14,6 +15,8 @@ enum VocabularyCommands {
         Prepare chooses up to 25 unimported entries. Hand jobs/vocabulary/NAME/input.json to
         the writer, then input.json and draft.json to an independent reviewer. Import requires
         review.json in the same directory. See prompts/vocabulary/ and policies/vocabulary.md.
+        --adverbs uses editorial headwords indexed with index_vocabulary.py --adverbs WORD ...;
+        these entries use lexical sources only and do not count toward CEEC coverage.
         --refresh updates only input.json for an unimported batch, including a revision
         whose published articles have not changed. Existing evidence is preserved.
         The writer must update input_hash and obtain a new review before import.

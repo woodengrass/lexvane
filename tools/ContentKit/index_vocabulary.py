@@ -1,5 +1,6 @@
 """Extract an offline lexical index once per pinned edition. Run from the repo root."""
 
+import argparse
 from collections import Counter, defaultdict
 import gzip
 import hashlib
@@ -180,7 +181,8 @@ def phrase_evidence(words, phrases, examples):
     return result
 
 
-def main():
+def main(adverbs=()):
+    adverbs = sorted(set(adverbs))
     sources = Path("content/sources")
     local = Path("content/coverage/local")
     registry = {r["source_id"]: r for r in map(json.loads, (sources / "registry.jsonl").read_text().splitlines())}
@@ -206,6 +208,10 @@ def main():
             words[word] = {"forms": [], "evidence": {}}
             if "’" in word:
                 words[word.replace("’", "'")] = words[word]
+    for word in adverbs:
+        if not re.fullmatch(r"[a-z]+", word) or word in words:
+            raise SystemExit(f"invalid additional adverb: {word}")
+        words[word] = {"forms": [], "evidence": {}}
     phrases = defaultdict(dict)
     examples, noun_links = wiktionary(sources / "originals/S28", words, phrases)
     noun_bases = {base: {} for base in noun_links.values()}
@@ -239,6 +245,18 @@ def main():
         entries[item["original_id"]] = dict(lemma=forms[0], variants=forms[1:], pos=item["pos"],
                                             forms=usage, reserved=conflicts, evidence=evidence)
     index = dict(versions=versions, coverageHash=digest(coverage), entries=entries, phrases=by_head)
+    if adverbs:
+        index["adverbs"] = {}
+        for word in adverbs:
+            evidence = {}
+            for key, text in words[word]["evidence"].items():
+                tags = text.split(":", 1)[0].split(", ")
+                if tags[0] in {"r", "adv"} and not SKIP.intersection(tags):
+                    evidence[key] = f"{word} · {text}"
+            if not evidence:
+                raise SystemExit(f"missing adverb evidence: {word}")
+            index["adverbs"][word] = dict(lemma=word, variants=[], pos="adv.", forms=[],
+                                          reserved=[], evidence=evidence)
     target = local / "lexical.json"
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")))
@@ -248,4 +266,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adverbs", nargs="+", default=[], help="additional editorial adverb headwords")
+    main(parser.parse_args().adverbs)

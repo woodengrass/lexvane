@@ -59,7 +59,7 @@ struct AcknowledgementsView: View {
                 Section("大考中心") {
                     sourceRow(title: wordlist?.title ?? ceec.title, author: wordlist?.publisher ?? ceec.publisher,
                               url: wordlist.flatMap { URL(string: $0.locator) } ?? ceec.locator,
-                              credit: "收錄單字依此詞表選定，不適用 CC 授權。Lexvane 不是大考中心的官方產品。",
+                              credit: "多數收錄單字依此詞表選定，其餘由 Lexvane 補充。原詞表不適用 CC 授權。Lexvane 不是大考中心的官方產品。",
                               licence: "原詞表權利說明", licenceURL: ceec.rightsURL)
                 }
             }
