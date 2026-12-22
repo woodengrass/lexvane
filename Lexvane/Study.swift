@@ -1109,18 +1109,6 @@ enum StudyEvent: Codable {
         let durations: DurationModel
     }
 
-    private struct LegacyCheckpoint: Decodable {
-        private enum CodingKeys: String, CodingKey { case memory, durations }
-        let checkpoint: Checkpoint
-
-        init(from decoder: Decoder) throws {
-            let core = try CheckpointState(from: decoder)
-            let models = try decoder.container(keyedBy: CodingKeys.self)
-            checkpoint = Checkpoint(core: core, memory: try models.decode(MemoryModel.self, forKey: .memory),
-                                    durations: try models.decode(DurationModel.self, forKey: .durations))
-        }
-    }
-
     private struct CheckpointState: Codable, Sendable {
         let revision: Int
         let zone: String
@@ -1128,8 +1116,7 @@ enum StudyEvent: Codable {
         var senseIDs: [String: String]?
         var pendingSenseMap: Bool?
         var pendingExamMigration: Bool?
-        let catalogFingerprint: Data?
-        let catalogIDs: [String]?
+        let catalogFingerprint: Data
         let retryGap: Int
         let enrollment: [String]
         let queue: [String]
@@ -1155,7 +1142,7 @@ enum StudyEvent: Codable {
         let paused: Set<Exercise.QuestionID>
         let exams: [StudyExam]
         let insights: StudyInsights
-        let delayExperiment: ChoiceDelayExperiment?
+        let delayExperiment: ChoiceDelayExperiment
         let plannedDay: Date?
         let comparisonDay: StudyDay?
         let needsPlan: Bool
@@ -1178,7 +1165,7 @@ enum StudyEvent: Codable {
         let step: Int
         let lastRegularStep: [String: Int]
         let presentation: Presentation?
-        let nextPresentationID: UUID?
+        let nextPresentationID: UUID
         let lastSnapshot: MemorySnapshot?
         let reveal: Reveal?
         let firstPresentation: Bool
@@ -1226,10 +1213,7 @@ enum StudyEvent: Codable {
         var hash = SHA256()
         withUnsafeBytes(of: event.bigEndian) { hash.update(bufferPointer: $0) }
         for segment in segments {
-            // Revision 4 hashed a single unframed JSON blob.
-            if segments.count != 1 {
-                withUnsafeBytes(of: UInt64(segment.count).bigEndian) { hash.update(bufferPointer: $0) }
-            }
+            withUnsafeBytes(of: UInt64(segment.count).bigEndian) { hash.update(bufferPointer: $0) }
             hash.update(data: segment)
         }
         return hash.finalize()
@@ -1246,7 +1230,7 @@ enum StudyEvent: Codable {
         }
         let state = CheckpointState(revision: 8, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    senseIDs: senseIDs, pendingSenseMap: pendingSenseMap, pendingExamMigration: needsExamEnrollmentMigration,
-                   catalogFingerprint: checkpointCatalogFingerprint, catalogIDs: nil, retryGap: policy.retryGapWords,
+                   catalogFingerprint: checkpointCatalogFingerprint, retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
@@ -1285,29 +1269,16 @@ enum StudyEvent: Codable {
                 sqlite3_column_blob(statement, index).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, index))) }
             }
             guard let core = data(1), let digest = data(4) else { return 0 }
-            let checkpoint: Checkpoint
-            if let memoryData = data(2), let durationData = data(3),
+            guard let memoryData = data(2), let durationData = data(3),
                Self.checkpointDigest(event: event, segments: [core, memoryData, durationData]) == digest,
                let (saved, memory, durations) = try? Self.checkpointWork(
                 { try JSONDecoder().decode(CheckpointState.self, from: core) },
                 { try JSONDecoder().decode(MemoryModel.self, from: memoryData) },
                 { try JSONDecoder().decode(DurationModel.self, from: durationData) }
                ),
-               saved.revision == 8, saved.catalogFingerprint == checkpointCatalogFingerprint {
-                checkpoint = Checkpoint(core: saved, memory: memory, durations: durations)
-            } else if Self.checkpointDigest(event: event, segments: [core]) == digest,
-                      let legacy = try? JSONDecoder().decode(LegacyCheckpoint.self, from: core),
-                      legacy.checkpoint.core.revision == 4,
-                      legacy.checkpoint.core.catalogIDs == catalog.words.map(\.id) {
-                checkpoint = legacy.checkpoint
-            } else {
-                return 0
-            }
-            let saved = checkpoint.core
-            // Rebuild early experiment checkpoints that discarded probes on feedback resume.
-            guard saved.delayExperiment == nil || saved.nextPresentationID != nil else { return 0 }
-            guard saved.zone == calendar.timeZone.identifier, saved.catalogVersion == catalog.version,
-                  saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
+                saved.revision == 8, saved.catalogFingerprint == checkpointCatalogFingerprint,
+                saved.zone == calendar.timeZone.identifier, saved.catalogVersion == catalog.version,
+                saved.retryGap == policy.retryGapWords, saved.corrections == catalog.corrections else { return 0 }
             enrollmentIDs = saved.enrollment
             senseIDs = saved.senseIDs ?? [:]
             pendingSenseMap = saved.pendingSenseMap == true
@@ -1338,9 +1309,9 @@ enum StudyEvent: Codable {
             feedback = saved.feedback ? answers.last : nil
             selection = saved.selection
             paused = saved.paused
-            memory = checkpoint.memory
-            durations = checkpoint.durations
-            delayExperiment = saved.delayExperiment ?? ChoiceDelayExperiment()
+            self.memory = memory
+            self.durations = durations
+            delayExperiment = saved.delayExperiment
             exams = saved.exams
             insights = saved.insights
             plannedDay = saved.plannedDay
@@ -1365,7 +1336,7 @@ enum StudyEvent: Codable {
             step = saved.step
             lastRegularStep = saved.lastRegularStep
             presentation = saved.presentation
-            if let nextID = saved.nextPresentationID { nextPresentationID = nextID }
+            nextPresentationID = saved.nextPresentationID
             lastSnapshot = saved.lastSnapshot
             revealInfo = saved.reveal
             firstPresentation = saved.firstPresentation
@@ -2454,7 +2425,7 @@ enum StudyEvent: Codable {
         }
     }
 
-    private func advance(_ shown: Presentation, at date: Date, day: Date) {
+    private func finishActivity(_ shown: Presentation, at date: Date, day: Date) {
         let submitted = submissionDay ?? day
         if shown.extra == true {
             extraCompleted[submitted, default: 0] += 1
@@ -2468,15 +2439,14 @@ enum StudyEvent: Codable {
             }
         }
         if let duration = shown.duration {
-            remember(.duration(duration, slices, manual: revealInfo?.manual == true,
-                               answer: feedback == nil ? nil : answers.count - 1))
+            remember(.duration(duration, slices, manual: revealInfo?.manual == true, answer: feedback))
         }
         let id = studyID(shown.exercise.entry.id)
         if let feedback {
             let experimental = shown.exercise.mode == .delayed && shown.delayExperimentVersion == ChoiceDelayExperiment.version
             if shown.extra != true, experimental || shown.exercise.mode == .choice,
                feedback.evidence?.eligible == true, shown.day.map(plan.localStart) == day, submitted == day {
-                remember(.delayObservation(answers.count - 1, assigned: experimental ? shown.delaySeconds : nil,
+                remember(.delayObservation(feedback, assigned: experimental ? shown.delaySeconds : nil,
                                            seconds: choiceSeconds(on: day)))
                 if shown.delayObservationClosed == true { remember(.endDelayObservation(id)) }
             } else {
@@ -2484,6 +2454,11 @@ enum StudyEvent: Codable {
             }
         }
         policy.recordRecent(id, in: &recentWords)
+    }
+
+    private func advance(_ shown: Presentation, at date: Date, day: Date) {
+        finishActivity(shown, at: date, day: day)
+        let id = studyID(shown.exercise.entry.id)
         // A retired entry can still have recorded feedback, but has no slot in the current catalog.
         if enrolled.contains(id) && !usesSeparateExtraQueue(shown) {
             if replaying { completedOrigins.insert(shown.exercise.entry.id) }
@@ -2613,10 +2588,10 @@ enum StudyEvent: Codable {
         case correction(String)
         case exposure(String, Date, practice: Bool, afterSubmission: Bool)
         case correctionExposure(String, Date)
-        case answer(Int)
-        case delayObservation(Int, assigned: Int?, seconds: Double?)
+        indirect case answer(PracticeAnswer, number: Int)
+        indirect case delayObservation(PracticeAnswer, assigned: Int?, seconds: Double?)
         case endDelayObservation(String)
-        indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: Int?)
+        indirect case duration(DurationEstimate, [TimeSlice], manual: Bool, answer: PracticeAnswer?)
         indirect case comparison(RetentionPlan, Date)
         case cancelComparison(Date)
         case finished(String, Exercise.Direction, Date, Date, Double)
@@ -2667,8 +2642,7 @@ enum StudyEvent: Codable {
             if practice { memory.practice(id, at: date) } else { memory.expose(id, at: date) }
         case .endDelayObservation(let id):
             delayExperiment.expose(studyID(id))
-        case .delayObservation(let index, let assigned, let seconds):
-            let answer = answers[index]
+        case .delayObservation(let answer, let assigned, let seconds):
             let id = studyID(answer.exercise.entry.id)
             guard !excludedAnswers.contains(answer.presentationID), let evidence = answer.evidence,
                   let shown = evidence.presentedAt else {
@@ -2686,16 +2660,14 @@ enum StudyEvent: Codable {
             memory.cancelComparison(on: day)
         case .finished(let id, let direction, let at, let day, let seconds):
             memory.finishActivity(studyID(id), direction: direction, at: at, day: day, seconds: seconds)
-        case .duration(var estimate, let slices, let manual, let index):
+        case .duration(var estimate, let slices, let manual, let answer):
             estimate.entryID = studyID(estimate.entryID)
-            let correct = index.flatMap { index -> Bool? in
-                let answer = answers[index]
+            let correct = answer.flatMap { answer -> Bool? in
                 guard answer.evidence?.eligible == true, !excludedAnswers.contains(answer.presentationID) else { return nil }
                 return answer.correct
             }
             durations.observe(estimate, slices: slices, manual: manual, correct: correct)
-        case .answer(let index):
-            let answer = answers[index]
+        case .answer(let answer, let number):
             let id = studyID(answer.exercise.entry.id)
             let direction = answer.exercise.direction
             let active = !excludedAnswers.contains(answer.presentationID)
@@ -2703,7 +2675,7 @@ enum StudyEvent: Codable {
                 if answer.correct {
                     mistakes[id]?.consecutive = 0
                 } else {
-                    mistakes[id] = Mistake(last: archivedAnswers + index, consecutive: (mistakes[id]?.consecutive ?? 0) + 1)
+                    mistakes[id] = Mistake(last: number, consecutive: (mistakes[id]?.consecutive ?? 0) + 1)
                 }
             }
             let evidence = answer.evidence
@@ -2958,7 +2930,7 @@ enum StudyEvent: Codable {
                                         reveal: revealInfo, option: option, choice: choice, date: date, evidence: evidence)
             answers.append(answer)
             applyCorrections(to: presentation)
-            remember(.answer(answers.count - 1))
+            remember(.answer(answer, number: answerCount - 1))
             rememberCorrection(answer, at: date)
             if !answer.correct, evidence?.spacesCorrection == true {
                 if usesSeparateExtraQueue(presentation) {
