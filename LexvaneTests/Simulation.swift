@@ -182,6 +182,10 @@ struct LearningSimulation {
         let start = Self.midnight(0).addingTimeInterval(18 * 3600)
         history(&fixed.memory, start)
         history(&personalized.memory, start)
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(catalog.words.map(\.id)),
+                                             exams: exams, memory: personalized.memory, at: start)
+        fixed.planner.candidates = candidates
+        personalized.planner.candidates = candidates
         var basic = fixed
         basic.basic = true
         var result = Pair()

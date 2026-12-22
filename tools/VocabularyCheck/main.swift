@@ -303,10 +303,15 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                         let known = Set(pool.map(label))
                         let scope = practiced == 0 ? Set(entries.map(label)) : []
                         let exposed = Set(entries.prefix(practiced).map(label))
+                        let exam = StudyExam(id: UUID(), name: "QA42", deadline: date.addingTimeInterval(86400),
+                                             timeZoneID: "UTC", items: entries.map { ExamItem(term: $0.word, wordID: $0.id) })
+                        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)),
+                            exams: practiced == 0 ? [exam] : [], memory: memory, at: date)
+                        let snapshot = candidates.snapshot(memory: memory, at: date)
                         for entry in entries {
                             for step in 0..<8 {
                                 let question = Exercise.make(entry: entry, words: catalog.words, step: step, paused: paused,
-                                    mode: .choice, direction: direction, cache: catalog.optionCache)
+                                    mode: .choice, direction: direction, cache: catalog.optionCache, scope: snapshot)
                                 score.record(question, known: known, scope: scope, practicedLabels: exposed)
                             }
                         }

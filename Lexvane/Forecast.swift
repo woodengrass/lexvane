@@ -34,6 +34,7 @@ struct ExamForecast: Sendable {
     private let exams: [StudyExam]
     private let words: [StudyWord]
     private let catalog: Catalog
+    private let planner: LearningPlanner
     private let policy: PracticePolicy
     private let plan: DailyPlan
     private let memory: MemoryModel
@@ -54,6 +55,9 @@ struct ExamForecast: Sendable {
         exams = session.exams
         words = session.enrolledWords
         catalog = session.catalog
+        var planner = session.practicePlanner(at: start)
+        planner.explain = false
+        self.planner = planner
         policy = session.planningPolicy(at: start)
         plan = session.plan
         memory = session.memory
@@ -125,7 +129,7 @@ struct ExamForecast: Sendable {
                 delay: policy.choiceDelaySeconds, feedbackMS: policy.correctFeedbackMilliseconds)
             return .init(mode: .card, direction: direction, choiceCount: 0, seconds: estimate.seconds)
         }
-        return LearningPlanner(explain: false).estimatedQuestion(entry: word, catalog: catalog, step: step,
+        return planner.estimatedQuestion(entry: word, catalog: catalog, step: step,
             policy: policy, paused: paused, memory: memory, at: date,
             diagnostic: diagnostic, durations: durations, first: first, scheduledRecall: recall,
             textLengths: lengths, cardDetail: first ? detail() : .standard)
@@ -183,7 +187,6 @@ struct ExamForecast: Sendable {
                 if let id = item.wordID { deadlines[id, default: []].append(exam.deadline) }
             }
         }
-        let planner = LearningPlanner(explain: false)
         let scope = PlanningCosts.Scope(words)
         let lengths = words.map(LearningPlanner.TextLengths.init)
         let examScopes = exams.map { LearningPlanner.ExamScope($0, scope: scope) }

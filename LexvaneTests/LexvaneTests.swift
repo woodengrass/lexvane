@@ -231,7 +231,7 @@ final class StudyTests: XCTestCase {
     }
 
     func testCardUsageNeedsTwoConsecutiveUnpausedErrors() throws {
-        let words = Array(StudyWord.previewWords.prefix(4))
+        let words = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
         let word = words[0]
         let catalog = Catalog(words: words, version: "test")
         let usage = CardDetail.usage(english: word.example, translation: word.translation)
@@ -240,6 +240,7 @@ final class StudyTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: url) }
             let session = try StudySession(catalog: catalog, url: url)
             try session.add([word])
+            try session.record(.exposed(words.dropFirst().map(\.id), Date()))
             try session.present(word)
             let card = try XCTUnwrap(session.presentation)
             try session.reveal(true, for: card.id)
@@ -275,6 +276,7 @@ final class StudyTests: XCTestCase {
         try first.open(entry)
         XCTAssertTrue(first.queue.isEmpty)
         try first.add([entry, entry])
+        try first.record(.exposed([words[1].id, words[2].id, words[4].id], Date()))
         try first.present(entry)
         let card = try XCTUnwrap(first.presentation)
         XCTAssertEqual(card.exercise.mode, .card)
@@ -424,7 +426,7 @@ final class StudyTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         var now = Date(timeIntervalSince1970: 1_800_000_000)
-        let words = Array(StudyWord.previewWords.prefix(4))
+        let words = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
         let catalog = Catalog(words: words, version: "demo-2")
         let session = try StudySession(catalog: catalog, url: url, now: { now })
         try session.add(words)
@@ -550,7 +552,7 @@ final class StudyTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         var now = Date(timeIntervalSince1970: 1_800_000_000)
-        let words = Array(StudyWord.previewWords.prefix(4))
+        let words = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
         let catalog = Catalog(words: words, version: "demo-2")
         func reopen() throws -> StudySession { try StudySession(catalog: catalog, url: url, now: { now }) }
         let session = try reopen()
@@ -681,9 +683,9 @@ final class LexvaneTests: XCTestCase {
                 CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL);
                 PRAGMA user_version = 1;
                 INSERT INTO events(data) VALUES
-                ('{"added":{"_0":["demo-02","demo-01"]}}'),
+                ('{"added":{"_0":["demo-02","demo-01","demo-03","demo-05"]}}'),
                 ('{"todayBudget":{"minutes":1,"day":809899200,"target":4}}'),
-                ('{"planned":{"day":809899200,"order":["demo-01","demo-02"],"reasons":{"demo-02":"舊排程"},"target":4}}'),
+                ('{"planned":{"day":809899200,"order":["demo-01","demo-02","demo-03","demo-05"],"reasons":{"demo-02":"舊排程"},"target":4}}'),
                 ('{"shown":{"_0":{"id":"\(id)","exercise":\(question),"version":"demo-2","date":809928000,"delaySeconds":4,"day":809899200,"snapshot":\(snapshot)}}}'),
                 ('{"recognized":{"_0":"\(id)","optionID":"demo-01","choice":"abandon","_3":809928000}}');
                 """)
@@ -736,12 +738,13 @@ final class LexvaneTests: XCTestCase {
 
     func testResumeSelectionBeforeScoringAndPauseAfterFeedback() throws {
         try withTemporaryDatabase { url in
-            let words = Array(StudyWord.previewWords.prefix(4))
+            let words = [0, 1, 2, 5].map { StudyWord.previewWords[$0] }
             let catalog = Catalog(words: words, version: "demo-2")
             let first = words[0]
             let policy = try PracticePolicy.bundled()
             let session = try StudySession(catalog: catalog, url: url, policy: policy)
             try session.add([first])
+            try session.record(.exposed(words.dropFirst().map(\.id), Date()))
             try session.present(first)
             let card = try XCTUnwrap(session.presentation)
             try session.reveal(true, for: card.id)

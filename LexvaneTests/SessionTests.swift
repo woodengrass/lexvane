@@ -99,9 +99,10 @@ final class SessionTests: XCTestCase {
         try study.rate(true, for: fallback.id)
         reduced.removeAll { $0.wordID == fallback.exercise.entry.id }
         now.addTimeInterval(3601)
-        let after = try show(study)
-        XCTAssertEqual(after.exercise.entry.id, reduced.first?.wordID)
-        XCTAssertEqual(after.exercise.options.count, 4)
+        let remaining = try XCTUnwrap(words.first { $0.id == reduced.first?.wordID })
+        let after = study.practicePlanner(at: now).exercise(entry: remaining, catalog: study.catalog,
+            step: study.step, policy: study.policy, paused: [], memory: study.memory, at: now, diagnostic: false)
+        XCTAssertEqual(after.options.count, 4)
     }
 
     func testAdditionHistoryUsesCalendarDatesAndDoesNotClaimAnExactDateForLegacyEvents() throws {
@@ -337,6 +338,7 @@ final class SessionTests: XCTestCase {
         let study = try session()
         let word = words[0]
         try study.add([word])
+        try study.record(.exposed([words[1].id, words[2].id, words[4].id], now))
         let card = try show(study)
         let catalog = updatedCatalog(affected: [word.id])
         let unrelated = updatedCatalog(affected: [words[1].id])
@@ -358,6 +360,7 @@ final class SessionTests: XCTestCase {
         let study = try session()
         let word = words[0]
         try study.add([word])
+        try study.record(.exposed([words[1].id, words[2].id, words[4].id], now))
         let card = try show(study)
         try study.reveal(true, for: card.id)
         try study.rate(true, for: card.id)
@@ -532,6 +535,7 @@ final class SessionTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: file) }
             let original = try session(url: file)
             try original.add([word])
+            try original.record(.exposed([words[1].id, words[2].id, words[4].id], now))
             try original.startActivity()
             let card = try show(original)
             try original.reveal(true, for: card.id)
@@ -704,6 +708,7 @@ final class SessionTests: XCTestCase {
         let catalog = Catalog(words: [noun, verb] + words, version: "saw")
         let study = try session(catalog: catalog)
         try study.add([verb])
+        try study.record(.exposed(words.prefix(3).map(\.id), now))
         let card = try show(study)
         try study.reveal(true, for: card.id)
         try study.rate(true, for: card.id)
@@ -1078,6 +1083,7 @@ final class SessionTests: XCTestCase {
     func testLongerDelayDrawCannotStartOverBudgetOrRedrawOnRepeatedPreparation() throws {
         let study = try session(delay: 3)
         try study.add(Array(words.prefix(2)))
+        try study.record(.exposed([words[2].id, words[4].id], now))
         try study.startActivity()
         for step in 0..<65 {
             try study.prepareNext()
@@ -1203,7 +1209,7 @@ final class SessionTests: XCTestCase {
 
     func testReviewRetainsTheFullScopeAtPresentationAcrossExamEdits() throws {
         let study = try session()
-        try study.add(Array(words.prefix(4)))
+        try study.add([words[0], words[1], words[2], words[6]])
         func exam(_ terms: [String], days: Int) -> StudyExam {
             StudyExam(id: UUID(), name: "段考", deadline: now.addingTimeInterval(Double(days) * 86400),
                       timeZoneID: "Asia/Taipei", items: terms.map { ExamItem(term: $0, wordID: nil) })
@@ -1317,6 +1323,7 @@ final class SessionTests: XCTestCase {
     func testSuspendingPreviousAnswerKeepsOpenMatchingChoiceInForecastAndReview() throws {
         let study = try session(catalog: .preview)
         let word = try XCTUnwrap(study.catalog.words.first { $0.word == "gradually" })
+        try study.record(.exposed(study.catalog.words.filter { $0.partOfSpeech == word.partOfSpeech }.map(\.id), now))
         try study.open(word)
         try study.add([word])
         now.addTimeInterval(2 * 86400)

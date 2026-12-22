@@ -256,7 +256,8 @@ final class ExamTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: url) }
             var now = date
             let session = try forecastSession(url: url, now: { now })
-            try session.saveExam(scope)
+            try session.add([word])
+            try session.record(.exposed([1, 2, 4].map { StudyWord.previewWords[$0].id }, now))
             let first = try completeNext(session, familiar: familiar)
             now.addTimeInterval(86400)
             try session.prepareToday()
@@ -281,7 +282,7 @@ final class ExamTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         var now = date
         let session = try forecastSession(url: url, now: { now })
-        let words = Array(StudyWord.previewWords.prefix(4))
+        let words = [0, 1, 2, 4].map { StudyWord.previewWords[$0] }
         let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86535),
                               timeZoneID: "Asia/Taipei", items: words.map { ExamItem(term: $0.word, wordID: $0.id) })
         try session.saveExam(scope)
@@ -416,7 +417,8 @@ final class ExamTests: XCTestCase {
         let session = try StudySession(catalog: Catalog(words: words, version: "test"), url: url, now: { now })
         let scope = StudyExam(id: UUID(), name: "小考", deadline: date.addingTimeInterval(86460),
                               timeZoneID: "Asia/Taipei", items: [.init(term: words[0].word, wordID: words[0].id)])
-        try session.saveExam(scope)
+        try session.add([words[0]])
+        try session.record(.exposed([words[1].id, words[2].id, words[4].id], now))
         try session.prepareNext()
         try session.present(words[0])
         let card = try XCTUnwrap(session.presentation)

@@ -678,7 +678,13 @@ enum StudyEvent: Codable {
     private(set) var plan: DailyPlan
     private let followsSystemCalendar: Bool
     let now: () -> Date
-    let planner: LearningPlanner
+    @ObservationIgnored private var optionCandidates: Exercise.Candidates?
+    func practicePlanner(at date: Date) -> LearningPlanner {
+        if optionCandidates == nil {
+            optionCandidates = Exercise.Candidates(catalog: catalog, enrolled: enrolled, exams: exams, memory: memory, at: date)
+        }
+        return LearningPlanner(candidates: optionCandidates)
+    }
     private(set) var generation = 0
     var memory = MemoryModel()
     var durations = DurationModel()
@@ -815,7 +821,6 @@ enum StudyEvent: Codable {
          validateReplay: ((StudySession, StudyEvent) throws -> Void)? = nil, now: @escaping () -> Date = Date.init) throws {
         followsSystemCalendar = calendar == nil
         let calendar = calendar ?? .current
-        planner = LearningPlanner()
         self.catalog = catalog
         self.entries = Dictionary(uniqueKeysWithValues: catalog.words.map { ($0.id, $0) })
         self.policy = policy
@@ -1272,13 +1277,12 @@ enum StudyEvent: Codable {
     }
 
     private init(catalog: Catalog, entries: [String: StudyWord], file: SQLiteFile, policy: PracticePolicy,
-                 plan: DailyPlan, planner: LearningPlanner, date: Date) {
+                 plan: DailyPlan, date: Date) {
         self.catalog = catalog
         self.entries = entries
         self.file = file
         self.policy = policy
         self.plan = plan
-        self.planner = planner
         followsSystemCalendar = false
         now = { date }
     }
@@ -1286,7 +1290,8 @@ enum StudyEvent: Codable {
     // Copy-on-write collections make taking a consistent planning snapshot independent of catalog size.
     private func planningSnapshot(at date: Date) -> sending StudySession {
         let copy = StudySession(catalog: catalog, entries: entries, file: Self.database(at: file.fileURL), policy: policy,
-                                plan: plan, planner: planner, date: date)
+                                plan: plan, date: date)
+        copy.optionCandidates = optionCandidates
         copy.enrollmentIndex = enrollmentIndex
         copy.enrolled = enrolled
         copy.enrolledWords = enrolledWords
@@ -1423,17 +1428,18 @@ enum StudyEvent: Codable {
     }
 
     private func exercise(_ entry: StudyWord, step: Int, at date: Date, diagnostics: Set<String>,
-                          pending: Bool = true) -> Exercise {
+                          pending: Bool = true, planner: LearningPlanner? = nil) -> Exercise {
         if pending, let direction = retries[entry.id]?.direction ?? priority[entry.id] ?? nextPriority[entry.id] {
             return Exercise(entry: entry, mode: .card, direction: direction, options: [])
         }
-        return planner.exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
+        return (planner ?? practicePlanner(at: date)).exercise(entry: entry, catalog: catalog, step: step, policy: policy, paused: paused,
                                 memory: memory, at: date, diagnostic: diagnostics.contains(entry.id))
     }
 
     // Freeze the projected mix for this budget. Short queues cycle with new steps,
     // but only the first encounter can incur the cost of first teaching.
-    private func plannedCount(minutes: Int, words: [StudyWord], starting start: Int = 0, at date: Date) -> Int {
+    private func plannedCount(minutes: Int, words: [StudyWord], starting start: Int = 0, at date: Date,
+                              planner: LearningPlanner? = nil) -> Int {
         guard !words.isEmpty else { return 0 }
         let diagnostics = diagnosticIDs
         let delay = planningPolicy(at: date).choiceDelaySeconds
@@ -1452,7 +1458,7 @@ enum StudyEvent: Codable {
                 cost = duration.seconds
             } else {
                 let position = step + offset - (regularPresentation == nil ? 0 : 1)
-                let question = exercise(word, step: position, at: date, diagnostics: diagnostics, pending: unique)
+                let question = exercise(word, step: position, at: date, diagnostics: diagnostics, pending: unique, planner: planner)
                 cost = estimate(question, first: unique && lastRegularStep[word.id] == nil, delay: delay).seconds
             }
             guard plan.canBegin(remainingSeconds: remaining, estimatedSeconds: cost) else { break }
@@ -1545,7 +1551,7 @@ enum StudyEvent: Codable {
         let costs = PlanningCosts(words: words, minimum: durations.minimumSeconds) { [self] offset, word in
             estimate(exercise(word, step: step + offset, at: date, diagnostics: diagnostics), first: false).seconds
         }
-        let decisions = planner.decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
+        let decisions = practicePlanner(at: date).decisions(words: words, memory: memory, exams: exams, diagnostics: diagnostics,
                                           seen: lastRegularStep.mapValues { step - $0 }, at: date,
                                           budget: Self.extraRoundSeconds, estimates: costs)
         try record(.extraRound(plan.savedDay(day), remaining: decisions.map(\.id), elapsed: extraElapsed[day, default: 0]))
@@ -1590,6 +1596,7 @@ enum StudyEvent: Codable {
         let budget = max(0, Double(minutes ?? dailyMinutes) * 60 - spentSeconds)
         let history = cardHistory
         let policy = planningPolicy(at: date)
+        let planner = practicePlanner(at: date)
         var reusable = newWordCosts.flatMap { $0.delay == policy.choiceDelaySeconds ? $0.seconds : nil } ?? [:]
         let costs = PlanningCosts(words: enrolledWords, minimum: durations.minimumSeconds) {
             [step, lastRegularStep, planner, catalog, policy, paused, memory, durations, retries, priority, nextPriority] offset, word in
@@ -1823,8 +1830,13 @@ enum StudyEvent: Codable {
         var seen = Set<String>()
         let ids = words.map(\.id).filter { !isPersonallyAdded($0) && seen.insert($0).inserted }
         guard !ids.isEmpty else { return }
-        let count = enrolledWords.isEmpty ? plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: now()) : nil
+        let date = now()
+        let initial = enrolledWords.isEmpty ? Exercise.Candidates(catalog: catalog, enrolled: Set(ids), exams: exams,
+                                                                 memory: memory, at: date) : nil
+        let count = initial.map { plannedCount(minutes: dailyMinutes, words: ids.compactMap { entries[$0] }, at: date,
+                                              planner: LearningPlanner(candidates: $0)) }
         try record(.added(ids, day: plan.savedDay(today), target: count, undoable: true, batch: batch))
+        optionCandidates = initial
     }
 
     func removeAdditions(batch: AdditionBatchID) throws {
@@ -2426,6 +2438,11 @@ enum StudyEvent: Codable {
     }
 
     private func apply(_ event: StudyEvent) {
+        switch event {
+        case .added, .undidAddition, .removedAdditions, .exam, .removeExam, .reconcileExamEnrollment, .opened, .exposed:
+            optionCandidates = nil
+        default: break
+        }
         switch event {
         case .exam(let exam):
             if enrolledWords.isEmpty { target = nil }

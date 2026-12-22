@@ -44,12 +44,12 @@ struct Exercise: Codable, Equatable {
     /// Count new presentations from zero, keeping the same step on resume.
     static func make(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64 = 0, choiceCount: Int = 4,
                      paused: Set<QuestionID> = [], mode: Mode? = nil, direction: Direction? = nil,
-                     cache: OptionCache? = nil) -> Exercise {
+                     cache: OptionCache? = nil, scope: Scope? = nil) -> Exercise {
         let mode = mode ?? initialMix(step: step).mode
         let direction = direction ?? initialMix(step: step).direction
         let card = Exercise(entry: entry, mode: .card, direction: direction, options: [])
         guard mode != .card, let options = select(entry: entry, words: words, step: step, seed: seed,
-            choiceCount: choiceCount, direction: direction, cache: cache, { _, _, indices, random in
+            choiceCount: choiceCount, direction: direction, cache: cache, scope: scope, { _, _, indices, random in
                 var options = [entry]
                 options.reserveCapacity(choiceCount)
                 for i in indices { options.append(words[i]) }
@@ -62,9 +62,9 @@ struct Exercise: Codable, Equatable {
 
     // Scheduling needs the exact same distractors but only their combined length.
     static func choiceLength(entry: StudyWord, words: [StudyWord], step: Int, choiceCount: Int,
-                             direction: Direction, cache: OptionCache) -> Int? {
+                             direction: Direction, cache: OptionCache, scope: Scope? = nil) -> Int? {
         select(entry: entry, words: words, step: step, seed: 0,
-               choiceCount: choiceCount, direction: direction, cache: cache) { index, target, indices, _ in
+               choiceCount: choiceCount, direction: direction, cache: cache, scope: scope) { index, target, indices, _ in
             let english = direction == .chineseToEnglish
             var length = english ? target.englishLength : target.chineseLength
             for i in indices {
@@ -75,7 +75,7 @@ struct Exercise: Codable, Equatable {
     }
 
     // SplitMix64 keeps sampling and the final shuffle reproducible across launches.
-    private struct Generator: RandomNumberGenerator {
+    fileprivate struct Generator: RandomNumberGenerator {
         var state: UInt64
 
         mutating func next() -> UInt64 {
@@ -88,12 +88,15 @@ struct Exercise: Codable, Equatable {
     }
 
     private static func select<Result>(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64,
-                                       choiceCount: Int, direction: Direction, cache: OptionCache?,
+                                       choiceCount: Int, direction: Direction, cache: OptionCache?, scope: Scope?,
                                        _ result: (OptionIndex, Option, UnsafeBufferPointer<Int>, inout Generator) -> Result)
         -> Result? {
         guard choiceCount >= 2, words.count >= choiceCount - 1 else { return nil }
 
-        let index = cache?.index(for: words) ?? OptionIndex(words)
+        let exam = scope.flatMap { current in
+            current.candidates.exams[entry.id]?.first { $0.deadline > current.date }?.index
+        }
+        let index = exam ?? scope?.candidates.familiar ?? cache?.index(for: words) ?? OptionIndex(words)
         guard let pool = index.byPart[entry.partOfSpeech], pool.count >= choiceCount - 1 else { return nil }
         let target: Option
         let related: ArraySlice<Int>
@@ -121,6 +124,21 @@ struct Exercise: Codable, Equatable {
         let english = direction == .chineseToEnglish
         let length = english ? target.englishLength : target.chineseLength
         return withUnsafeTemporaryAllocation(of: Int.self, capacity: choiceCount - 1) { selected in
+            func finish(_ count: Int) -> Result? {
+                if let scope, let row = catalogRow {
+                    let seen = scope.exposed(row, english: english)
+                    let complete = count == selected.count && selected.allSatisfy {
+                        scope.candidates.available($0, at: scope.date, exposures: scope.exposures)
+                    }
+                    if !complete || selected.contains(where: { scope.exposed($0, english: english) != seen }) {
+                        if let group = scope.match(row, pool: pool, exam: exam, english: english, seen: seen,
+                                                   count: selected.count, random: &random) {
+                            for slot in selected.indices { selected[slot] = group[slot] }
+                        } else if !complete { return nil }
+                    }
+                } else if count != selected.count { return nil }
+                return result(index, target, UnsafeBufferPointer(selected), &random)
+            }
             if english, let row = catalogRow,
                let group = index.mixedGroup(row, choiceCount: choiceCount, step: step, seed: seed, hash: hash) {
                 var slot = 0
@@ -128,7 +146,7 @@ struct Exercise: Codable, Equatable {
                     selected[slot] = i
                     slot += 1
                 }
-                return result(index, target, UnsafeBufferPointer(selected), &random)
+                return finish(slot)
             }
             var count = 0
             var matchLength = true
@@ -174,7 +192,7 @@ struct Exercise: Codable, Equatable {
                         continue
                     }
                     let candidate: Int
-                    if english, let senses = option.spellingSenses {
+                    if english, scope == nil, let senses = option.spellingSenses {
                         let start = Int.random(in: senses.indices, using: &random)
                         guard let match = senses[start...].first(where: eligible) ?? senses[..<start].first(where: eligible)
                         else { continue }
@@ -217,10 +235,137 @@ struct Exercise: Codable, Equatable {
                     count = 0
                     fill(mixed, distinctInitials: true)
                 }
-                if count < selected.count { fill(mixed) }
+                if count < selected.count, english, scope != nil {
+                    count = 0
+                    if let bands = pool.english[target.initial] { fill(bands) }
+                } else if count < selected.count { fill(mixed) }
             }
-            guard count == selected.count else { return nil }
-            return result(index, target, UnsafeBufferPointer(selected), &random)
+            return finish(count)
+        }
+    }
+
+    // Membership changes much less often than exposure. Keep the bands and
+    // eight rotations, and read exposure from the caller's frozen memory.
+    struct Candidates: Sendable {
+        fileprivate let familiar: OptionIndex
+        fileprivate var exams = [String: [(deadline: Date, index: OptionIndex)]]()
+        private let enrolled: Set<String>
+        private let expires: Date
+
+        init(catalog: Catalog, enrolled: Set<String>, exams: [StudyExam], memory: borrowing MemoryModel, at date: Date) {
+            self.enrolled = enrolled
+            let full = catalog.optionCache.index(for: catalog.words)
+            var ids = enrolled
+            var expiry = Date.distantFuture
+            for (id, exposure) in memory.exposures where !enrolled.contains(id) {
+                let until = exposure.addingTimeInterval(90 * 86400)
+                if until > date {
+                    ids.insert(id)
+                    expiry = min(expiry, until)
+                }
+            }
+            expires = expiry
+            familiar = ids.count == full.positions.count && ids.allSatisfy { full.positions[$0] != nil }
+                ? full : OptionIndex(full, ids: ids)
+            for exam in exams.sorted(by: { ($0.deadline, $0.id.uuidString) < ($1.deadline, $1.id.uuidString) }) {
+                let members = Set(exam.items.compactMap(\.wordID)).intersection(enrolled)
+                let index = members == ids ? familiar : OptionIndex(full, ids: members)
+                for id in members { self.exams[id, default: []].append((exam.deadline, index)) }
+            }
+        }
+
+        func snapshot(memory: borrowing MemoryModel, at date: Date) -> Scope {
+            Scope(candidates: self, date: date, exposures: memory.exposures)
+        }
+
+        fileprivate func available(_ row: Int, at date: Date, exposures: [String: Date]) -> Bool {
+            if date < expires { return true }
+            let id = familiar.words[row].id
+            return enrolled.contains(id) || exposures[id].map { date.timeIntervalSince($0) < 90 * 86400 } == true
+        }
+    }
+
+    struct Scope: Sendable {
+        fileprivate let candidates: Candidates
+        fileprivate let date: Date
+        fileprivate let exposures: [String: Date]
+
+        fileprivate func exposed(_ row: Int, english: Bool) -> Bool {
+            guard !exposures.isEmpty else { return false }
+            let index = candidates.familiar
+            func seen(_ i: Int) -> Bool {
+                guard let at = exposures[index.words[i].id] else { return false }
+                return date.timeIntervalSince(at) < 90 * 86400
+            }
+            let option = index.options[row]
+            let peers = english ? option.sameWord : option.sameMeaning
+            return peers?.contains(where: seen) ?? seen(row)
+        }
+
+        // Search only when the usual rotation cannot supply a matching set.
+        // Try the strongest exposure match first; at most one slot may come
+        // from outside the exam. Backtrack when two distractors conflict.
+        fileprivate func match(_ row: Int, pool: OptionIndex.Pool, exam: OptionIndex?, english: Bool, seen: Bool,
+                               count: Int, random: inout Generator) -> [Int]? {
+            let index = candidates.familiar
+            let options = index.options
+            let target = options[row]
+            let length = english ? target.englishLength : target.chineseLength
+            let all = index.byPart[index.words[row].partOfSpeech]!
+            let inside = exam == nil ? nil : Set(pool.rows)
+            var matching = [Int](), other = [Int]()
+            var initials = Set<Character?>()
+            var matchingInside = 0
+            let bands = english ? all.allEnglish : all.allChinese
+            for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
+                let start = Int.random(in: band.rows.indices, using: &random)
+                for offset in band.rows.indices {
+                    let i = band.rows[(start + offset) % band.rows.count]
+                    guard i != row, candidates.available(i, at: date, exposures: exposures) else { continue }
+                    if exposed(i, english: english) == seen {
+                        matching.append(i)
+                        if inside?.contains(i) != false { matchingInside += 1 }
+                    } else { other.append(i) }
+                    if english { initials.insert(options[i].initial) }
+                }
+            }
+            initials.remove(target.initial)
+            var result = [Int]()
+            func search(_ needed: Int, _ outside: Int, _ same: Bool, _ close: Bool, _ start: Int = 0) -> Bool {
+                if result.count == count { return true }
+                let rows = needed > 0 ? matching : other
+                let left = needed > 0 ? needed : count - result.count
+                guard rows.count - start >= left else { return false }
+                for j in start...(rows.count - left) {
+                    let i = rows[j], candidate = options[i]
+                    let cost = inside?.contains(i) == false ? 1 : 0
+                    if cost > outside { continue }
+                    if english {
+                        guard (candidate.initial == target.initial) == same,
+                              same || !result.contains(where: { options[$0].initial == candidate.initial }) else { continue }
+                    }
+                    if close {
+                        let n = english ? candidate.englishLength : candidate.chineseLength
+                        if abs(n - length) > OptionIndex.lengthTolerance || result.contains(where: {
+                            abs(n - (english ? options[$0].englishLength : options[$0].chineseLength)) > OptionIndex.lengthTolerance
+                        }) { continue }
+                    }
+                    guard index.compatible(i, row), result.allSatisfy({ index.compatible(i, $0) }) else { continue }
+                    result.append(i)
+                    if search(max(0, needed - 1), outside - cost, same, close, needed == 1 ? 0 : j + 1) { return true }
+                    result.removeLast()
+                }
+                return false
+            }
+            for needed in stride(from: min(matching.count, count), through: 0, by: -1) {
+                for outside in 0...(exam == nil ? 0 : 1) where needed <= matchingInside + outside {
+                    for close in [true, false] {
+                        if search(needed, outside, true, close) { return result }
+                        if english && initials.count >= count && search(needed, outside, false, close) { return result }
+                    }
+                }
+            }
+            return nil
         }
     }
 
@@ -486,13 +631,46 @@ struct Exercise: Codable, Equatable {
             return Array(result)
         }
 
+        init(_ base: OptionIndex, ids: Set<String>) {
+            words = base.words
+            options = base.options
+            positions = base.positions
+            neighbors = base.neighbors
+            forms = base.forms
+            senses = base.senses
+            let rows = ids.compactMap { base.positions[$0] }.sorted()
+            byPart = Self.pools(rows, words: base.words, options: base.options)
+        }
+
+        private static func pools(_ indices: some Sequence<Int>, words: [StudyWord], options: [Option]) -> [String: Pool] {
+            var pools = [String: Pool]()
+            for (part, rows) in Dictionary(grouping: indices, by: { words[$0].partOfSpeech }) {
+                // English displays one label per spelling. Chinese displays the actual sense.
+                var seen = Set<Int>()
+                let heads = rows.filter { seen.insert(options[$0].spellingSenses?.first ?? $0).inserted }
+                func english(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].englishLength } }
+                func chinese(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].chineseLength } }
+                let formats = Dictionary(grouping: rows) { options[$0].hasSemicolon }
+                let separate = formats.count > 1 && formats.values.allSatisfy { $0.count > 1 }
+                let initials = Dictionary(grouping: heads) { options[$0].initial }
+                let grouped = initials.mapValues { members in
+                    var bands = english(members)
+                    for i in bands.indices { bands[i].groupSpellings(options) }
+                    return bands
+                }
+                pools[part] = Pool(rows: rows, english: grouped,
+                    chinese: separate ? formats.mapValues(chinese) : [:],
+                    allEnglish: english(heads), allChinese: chinese(rows))
+            }
+            return pools
+        }
+
         init(_ words: [StudyWord]) {
             self.words = words
             var keys: [(forms: [String], senses: [String])] = []
             keys.reserveCapacity(words.count)
             var options: [Option] = []
             options.reserveCapacity(words.count)
-            var byPart: [String: Pool] = [:]
             var forms = Dictionary<String, [Int]>(minimumCapacity: words.count)
             var senses = Dictionary<String, [Int]>(minimumCapacity: words.count)
             var positions = Dictionary<String, Int>(minimumCapacity: words.count)
@@ -514,29 +692,16 @@ struct Exercise: Codable, Equatable {
             if positions.count != words.count {
                 for i in words.indices { options[i].id = positions[words[i].id]! }
             }
-            for (part, rows) in Dictionary(grouping: words.indices, by: { words[$0].partOfSpeech }) {
-                // English displays one label per spelling. Chinese displays the actual sense.
-                let senses = Dictionary(grouping: rows) { keys[$0].forms.first }
-                let heads = rows.filter { i in
-                    let family = senses[keys[i].forms.first]!
-                    if family.count > 1 { options[i].spellingSenses = family }
-                    return family.first == i
+            for rows in Dictionary(grouping: words.indices, by: { words[$0].partOfSpeech }).values {
+                for family in Dictionary(grouping: rows, by: { keys[$0].forms.first }).values where family.count > 1 {
+                    for i in family { options[i].spellingSenses = family }
                 }
-                func english(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].englishLength } }
-                func chinese(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].chineseLength } }
-                let formats = Dictionary(grouping: rows) { options[$0].hasSemicolon }
-                // A lone semicolon must also occur as a distractor, or it gives away the answer.
-                let separate = formats.count > 1 && formats.values.allSatisfy { $0.count > 1 }
-                let initials = Dictionary(grouping: heads) { options[$0].initial }
-                let grouped = initials.mapValues { members in
-                    var bands = english(members)
-                    for i in bands.indices { bands[i].groupSpellings(options) }
-                    return bands
-                }
-                byPart[part] = Pool(rows: rows,
-                    english: grouped,
-                    chinese: separate ? formats.mapValues(chinese) : [:],
-                    allEnglish: english(heads), allChinese: chinese(rows))
+            }
+            for family in Dictionary(grouping: words.indices, by: { keys[$0].forms.first }).values where family.count > 1 {
+                for i in family { options[i].sameWord = family }
+            }
+            for family in Dictionary(grouping: words.indices, by: { words[$0].meaning.lowercased() }).values where family.count > 1 {
+                for i in family { options[i].sameMeaning = family }
             }
             // Store rows contiguously and use the row number to deduplicate neighbors.
             var seen = Array(repeating: -1, count: words.count)
@@ -565,7 +730,7 @@ struct Exercise: Codable, Equatable {
                 }
             }
             self.options = options
-            self.byPart = byPart
+            self.byPart = Self.pools(words.indices, words: words, options: options)
             self.positions = positions
             self.forms = forms
             self.senses = senses
@@ -624,6 +789,7 @@ struct Exercise: Codable, Equatable {
         var related = 0..<0
         var excluded: Set<String>?
         var spellingSenses: [Int]?
+        var sameWord, sameMeaning: [Int]?
         let valid: Bool
         let initial: Character?
         let hasSemicolon: Bool

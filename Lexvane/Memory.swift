@@ -191,7 +191,7 @@ struct MemoryModel: Codable, Sendable {
     }
 
     private var records: [MemoryKey: Record] = [:]
-    private var exposures: [String: Date] = [:]
+    private(set) var exposures: [String: Date] = [:]
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
