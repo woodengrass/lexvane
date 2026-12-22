@@ -49,14 +49,11 @@ struct Exercise: Codable, Equatable {
         let direction = direction ?? initialMix(step: step).direction
         let card = Exercise(entry: entry, mode: .card, direction: direction, options: [])
         guard mode != .card, let options = select(entry: entry, words: words, step: step, seed: seed,
-            choiceCount: choiceCount, direction: direction, cache: cache, { _, _, indices, offset in
-                let position = Int(((offset >> 32) &+ seed) % UInt64(choiceCount))
-                var options = [StudyWord]()
+            choiceCount: choiceCount, direction: direction, cache: cache, { _, _, indices, random in
+                var options = [entry]
                 options.reserveCapacity(choiceCount)
-                for slot in 0..<choiceCount {
-                    if slot == position { options.append(entry) }
-                    else { options.append(words[indices[slot < position ? slot : slot - 1]]) }
-                }
+                for i in indices { options.append(words[i]) }
+                options.shuffle(using: &random)
                 return options
             }) else { return card }
         let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
@@ -77,14 +74,27 @@ struct Exercise: Codable, Equatable {
         }
     }
 
+    // SplitMix64 keeps sampling and the final shuffle reproducible across launches.
+    private struct Generator: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+    }
+
     private static func select<Result>(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64,
                                        choiceCount: Int, direction: Direction, cache: OptionCache?,
-                                       _ result: (OptionIndex, Option, UnsafeBufferPointer<Int>, UInt64) -> Result)
+                                       _ result: (OptionIndex, Option, UnsafeBufferPointer<Int>, inout Generator) -> Result)
         -> Result? {
         guard choiceCount >= 2, words.count >= choiceCount - 1 else { return nil }
 
         let index = cache?.index(for: words) ?? OptionIndex(words)
-        guard let pool = index.byPart[entry.partOfSpeech], pool.all.count >= choiceCount - 1 else { return nil }
+        guard let pool = index.byPart[entry.partOfSpeech], pool.count >= choiceCount - 1 else { return nil }
         let target: Option
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
@@ -98,18 +108,19 @@ struct Exercise: Codable, Equatable {
         }
         guard target.valid else { return nil }
 
-        // Swift's hashValue changes between launches. Use a stable offset into the catalog.
+        // Swift's hashValue changes between launches.
         var id = entry.id
         let hash = id.withUTF8 { buffer in
             var hash: UInt64 = 14695981039346656037
             for byte in buffer { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
             return hash
         }
-        let offset = hash &+ (UInt64(step) &* 0x9E3779B97F4A7C15) &+ seed
-        let start = Int(offset % UInt64(pool.all.count))
+        var random = Generator(state: hash &+ seed)
+        random.state = random.next() ^ UInt64(step)
+        let english = direction == .chineseToEnglish
+        let length = english ? target.englishLength : target.chineseLength
         return withUnsafeTemporaryAllocation(of: Int.self, capacity: choiceCount - 1) { selected in
             var count = 0
-            var needsMatch = direction == .englishToChinese
             func eligible(_ i: Int) -> Bool {
                 let option = index.options[i]
                 guard option.valid, option.id != position,
@@ -127,39 +138,62 @@ struct Exercise: Codable, Equatable {
                 }
                 return true
             }
-            var cursor = start
-            for _ in pool.all.indices {
-                let i = pool.all[cursor]
-                cursor += 1
-                if cursor == pool.all.count { cursor = 0 }
-                guard eligible(i) else { continue }
-                if count == choiceCount - 2 {
-                    // Keep the original last distractor if no compatible format match exists.
-                    var last = i
-                    let matches = target.hasSemicolon ? pool.withSemicolon : pool.withoutSemicolon
-                    if needsMatch, index.options[i].hasSemicolon != target.hasSemicolon, !matches.isEmpty {
-                        var matchCursor = Int(offset % UInt64(matches.count))
-                        for _ in matches.indices {
-                            let j = matches[matchCursor]
-                            if eligible(j) {
-                                last = j
-                                break
-                            }
-                            matchCursor += 1
-                            if matchCursor == matches.count { matchCursor = 0 }
-                        }
+            let otherInitials = pool.english.count - (pool.english[target.initial] == nil ? 0 : 1)
+            func sample(_ rows: [Int], distinctInitials: Bool = false, limit: Int? = nil) -> Bool {
+                // Lazy Fisher-Yates: touch only the slots drawn, even for common lengths.
+                var swaps = [Int: Int]()
+                for last in rows.indices.reversed() {
+                    let slot = Int.random(in: 0...last, using: &random)
+                    let i = rows[swaps[slot] ?? slot]
+                    swaps[slot] = swaps[last] ?? last
+                    let option = index.options[i]
+                    if let limit, abs(option.englishLength - length) > limit { continue }
+                    if distinctInitials && (option.initial == target.initial ||
+                        selected.prefix(count).contains(where: { index.options[$0].initial == option.initial })) {
+                        continue
                     }
-                    selected.initializeElement(at: count, to: last)
-                    if last != i {
-                        selected.swapAt(count, Int((offset >> 16) % UInt64(count + 1)))
+                    let candidate: Int
+                    if english, let senses = option.spellingSenses {
+                        let start = Int.random(in: senses.indices, using: &random)
+                        guard let match = senses[start...].first(where: eligible) ?? senses[..<start].first(where: eligible)
+                        else { continue }
+                        candidate = match
+                    } else {
+                        guard eligible(i) else { continue }
+                        candidate = i
                     }
-                    return result(index, target, UnsafeBufferPointer(selected), offset)
+                    selected[count] = candidate
+                    count += 1
+                    if count == selected.count || (distinctInitials && count == otherInitials) { return true }
                 }
-                if index.options[i].hasSemicolon == target.hasSemicolon { needsMatch = false }
-                selected.initializeElement(at: count, to: i)
-                count += 1
+                return false
             }
-            return nil
+            func fill(_ bands: [OptionIndex.Band], distinctInitials: Bool = false, limit: Int? = nil) {
+                if let band = bands.first(where: { $0.range.contains(length) }) {
+                    if let peers = band.bySenseCount[target.spellingSenses?.count ?? 1], sample(peers) { return }
+                    if sample(band.rows, distinctInitials: distinctInitials) { return }
+                }
+                let others = bands.filter { !$0.range.contains(length) && $0.distance(to: length) <= (limit ?? .max) }
+                // At equal distance, favor a band that can supply the remaining slots together.
+                for band in others.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
+                    if sample(band.rows, distinctInitials: distinctInitials, limit: limit) { return }
+                }
+            }
+            if let matches = english ? pool.english[target.initial] : pool.chinese[target.hasSemicolon] {
+                fill(matches, limit: english ? 2 : nil)
+            }
+            if count < selected.count {
+                // If the same-initial group is too small, use different initials throughout
+                // so even a lone matching pair doesn't identify the answer pair.
+                let mixed = english ? pool.allEnglish : pool.allChinese
+                if english && (otherInitials >= selected.count || (count == 0 && otherInitials > 1)) {
+                    count = 0
+                    fill(mixed, distinctInitials: true)
+                }
+                if count < selected.count { fill(mixed) }
+            }
+            guard count == selected.count else { return nil }
+            return result(index, target, UnsafeBufferPointer(selected), &random)
         }
     }
 
@@ -182,16 +216,77 @@ struct Exercise: Codable, Equatable {
     }
 
     fileprivate final class OptionIndex: Sendable {
-        struct Pool {
-            var all: [Int] = []
-            var withSemicolon: [Int] = []
-            var withoutSemicolon: [Int] = []
+        struct Band {
+            // Four choices plus one alternative for the next presentation.
+            private static let minimum = 5
 
-            mutating func append(_ i: Int, hasSemicolon: Bool) {
-                all.append(i)
-                if hasSemicolon { withSemicolon.append(i) }
-                else { withoutSemicolon.append(i) }
+            var range: ClosedRange<Int>
+            var rows: [Int]
+            var bySenseCount: [Int: [Int]] = [:]
+
+            func distance(to length: Int) -> Int {
+                max(range.lowerBound - length, length - range.upperBound)
             }
+
+            func priority(for length: Int) -> (Int, Int) {
+                (distance(to: length), -rows.count)
+            }
+
+            // Merge sparse neighboring lengths for every member of the band. Picking
+            // the nearest three to each answer separately favors the middle length.
+            static func group(_ rows: [Int], length: (Int) -> Int) -> [Band] {
+                let grouped = Dictionary(grouping: rows, by: length)
+                var bands: [Band] = []
+                for n in grouped.keys.sorted() {
+                    let members = grouped[n]!
+                    if let last = bands.last, last.range.upperBound + 1 == n, n - last.range.lowerBound <= 2,
+                       last.rows.count < minimum || members.count < minimum {
+                        bands[bands.count - 1].range = last.range.lowerBound...n
+                        bands[bands.count - 1].rows.append(contentsOf: members)
+                    } else {
+                        bands.append(Band(range: n...n, rows: members))
+                    }
+                }
+                return bands
+            }
+
+            // In a large pool, keep words with similar numbers of senses together.
+            // Use shared groups here too, so a rare count isn't a tell on mixed questions.
+            mutating func groupSpellings(_ options: [Option]) {
+                func count(_ i: Int) -> Int { options[i].spellingSenses?.count ?? 1 }
+                func weighted(_ heads: [Int]) -> [Int] {
+                    // Give multi-sense spellings a second chance without letting a long
+                    // article dominate. All senses remain available for compatibility checks.
+                    heads + heads.filter { count($0) > 1 }
+                }
+                let heads = rows
+                rows = weighted(heads)
+                guard heads.count >= 2 * Self.minimum else { return }
+                let families = Dictionary(grouping: heads, by: count)
+                var groups: [[Int]] = []
+                var pending: [Int] = []
+                for n in families.keys.sorted() {
+                    pending.append(contentsOf: families[n]!)
+                    if pending.count >= Self.minimum {
+                        groups.append(pending)
+                        pending = []
+                    }
+                }
+                guard groups.count > 1 else { return }
+                groups[groups.count - 1].append(contentsOf: pending)
+                for group in groups {
+                    let members = weighted(group)
+                    for i in group { bySenseCount[count(i)] = members }
+                }
+            }
+        }
+
+        struct Pool {
+            let count: Int
+            let english: [Character?: [Band]]
+            let chinese: [Bool: [Band]]
+            let allEnglish: [Band]
+            let allChinese: [Band]
         }
 
         let words: [StudyWord]
@@ -227,7 +322,6 @@ struct Exercise: Codable, Equatable {
                 option.id = i
                 keys.append((key.forms, key.senses))
                 options.append(option)
-                byPart[word.partOfSpeech, default: Pool()].append(i, hasSemicolon: option.hasSemicolon)
                 positions[word.id] = i
                 for form in key.forms { append(i, to: &forms[form, default: []]) }
                 for sense in key.senses { append(i, to: &senses[sense, default: []]) }
@@ -236,6 +330,30 @@ struct Exercise: Codable, Equatable {
             // spellings of the same ID are canonically equivalent.
             if positions.count != words.count {
                 for i in words.indices { options[i].id = positions[words[i].id]! }
+            }
+            for (part, rows) in Dictionary(grouping: words.indices, by: { words[$0].partOfSpeech }) {
+                // English displays one label per spelling. Chinese displays the actual sense.
+                let senses = Dictionary(grouping: rows) { keys[$0].forms.first }
+                let heads = rows.filter { i in
+                    let family = senses[keys[i].forms.first]!
+                    if family.count > 1 { options[i].spellingSenses = family }
+                    return family.first == i
+                }
+                func english(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].englishLength } }
+                func chinese(_ members: [Int]) -> [Band] { Band.group(members) { options[$0].chineseLength } }
+                let formats = Dictionary(grouping: rows) { options[$0].hasSemicolon }
+                // A lone semicolon must also occur as a distractor, or it gives away the answer.
+                let separate = formats.count > 1 && formats.values.allSatisfy { $0.count > 1 }
+                let initials = Dictionary(grouping: heads) { options[$0].initial }
+                let grouped = initials.mapValues { members in
+                    var bands = english(members)
+                    for i in bands.indices { bands[i].groupSpellings(options) }
+                    return bands
+                }
+                byPart[part] = Pool(count: rows.count,
+                    english: grouped,
+                    chinese: separate ? formats.mapValues(chinese) : [:],
+                    allEnglish: english(heads), allChinese: chinese(rows))
             }
             // Store rows contiguously and use the row number to deduplicate neighbors.
             var seen = Array(repeating: -1, count: words.count)
@@ -288,7 +406,8 @@ struct Exercise: Codable, Equatable {
                 }
                 return text.lowercased()
             }
-            var forms = [normalized(word.word)]
+            let spelling = normalized(word.word)
+            var forms = [spelling]
             for alias in word.aliases { forms.append(normalized(alias)) }
             forms.removeAll(where: \.isEmpty)
             self.forms = forms
@@ -311,7 +430,8 @@ struct Exercise: Codable, Equatable {
                 if !hasSemicolon { hasSemicolon = character == "；" || character == ";" }
             }
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
-                            valid: !forms.isEmpty && !senses.isEmpty, hasSemicolon: hasSemicolon,
+                            valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
+                            hasSemicolon: hasSemicolon,
                             englishLength: word.word.count, chineseLength: chineseLength)
         }
     }
@@ -320,7 +440,9 @@ struct Exercise: Codable, Equatable {
         var id = -1
         var related = 0..<0
         var excluded: Set<String>?
+        var spellingSenses: [Int]?
         let valid: Bool
+        let initial: Character?
         let hasSemicolon: Bool
         let englishLength: Int
         let chineseLength: Int
