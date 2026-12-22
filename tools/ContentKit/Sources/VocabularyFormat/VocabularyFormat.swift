@@ -7,6 +7,7 @@ import Foundation
 struct VocabularyIndex {
     struct Row {
         let id, entryID, word, partOfSpeech, meaning: String
+        let isFoundational: Bool
         let aliases, excludedSenseIDs, replaces: [String]
         let primaryPart: String?
         let primaryExample, primaryTranslation: String
@@ -18,6 +19,7 @@ struct VocabularyIndex {
                 fields.string(text)
             }
             fields.list(aliases)
+            fields.number(isFoundational ? 1 : 0)
             switch firstUsage {
             case nil: fields.number(0)
             case .example: fields.number(1)
@@ -48,6 +50,9 @@ struct VocabularyIndex {
             primaryExample = try fields.string()
             primaryTranslation = try fields.string()
             aliases = try fields.reuse(&previous.aliases, decode: { try $0.list() })
+            let foundational = try fields.number()
+            guard foundational <= 1 else { throw VocabularyPack.Invalid.integrity }
+            isFoundational = foundational == 1
             switch try fields.number() {
             case 0: firstUsage = nil
             case 1: firstUsage = .example
@@ -78,6 +83,7 @@ struct VocabularyIndex {
             replaces = word.replaces ?? []
             primaryPart = word.usage?.examples.first?.pos.map(label)
             meaning = word.meaning
+            isFoundational = word.priority == .foundational
             aliases = word.aliases
             excludedSenseIDs = word.excludedSenseIDs
             primaryExample = word.primaryExample
@@ -193,7 +199,7 @@ struct VocabularyIndex {
 
     func encoded(source: Data) throws -> Data {
         var fields = Writer()
-        fields.number(2)
+        fields.number(3)
         fields.data.append(contentsOf: SHA256.hash(data: source))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -213,7 +219,7 @@ struct VocabularyIndex {
         guard Self.digest(index) == digest else { throw VocabularyPack.Invalid.integrity }
         return try index.withUnsafeBytes { bytes in
             var fields = Reader(bytes: bytes.bindMemory(to: UInt8.self))
-            guard try fields.number() == 2, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
+            guard try fields.number() == 3, bytes.count >= 36 else { throw VocabularyPack.Invalid.integrity }
             if let source, !bytes[4..<36].elementsEqual(SHA256.hash(data: source)) { throw VocabularyPack.Invalid.integrity }
             fields.offset = 36
             let n = try fields.number()
@@ -531,7 +537,7 @@ public struct VocabularyPack: Sendable {
                   Self.identity(word.entryID, kind: "word") || Self.identity(word.entryID, kind: "phrase"),
                   forms.allSatisfy(english), keys.count == forms.count, chinese(word.meaning),
                   parts.count == word.parts.count, parts.isSubset(of: allowed), merged || parts.count == 1,
-                  word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
+                  merged || word.priority.rank >= rank, present(word.priorityReason), digest(word.reviewSHA256),
                   current || word.sourceIDs.contains("S01"), word.sourceIDs.contains(where: { $0 != "S01" && !citations.contains($0) }),
                   Set(word.sourceIDs).count == word.sourceIDs.count, sourceIDs.isSuperset(of: word.sourceIDs),
                   word.nounForm == word.word || entries[word.entryID, default: word.word] == word.word

@@ -31,7 +31,7 @@ struct BundledVocabulary {
                               partOfSpeech: word.partOfSpeech, meaning: word.meaning,
                               example: word.primaryExample, translation: word.primaryTranslation,
                               firstUsage: usage, excludedOptionIDs: word.excludedSenseIDs)
-        return DictionarySense(study, entryID: word.entryID,
+        return DictionarySense(study, entryID: word.entryID, isFoundational: word.isFoundational,
                                additionalExamples: word.examples.map(pair),
                                collocations: word.collocations.isEmpty ? nil : word.collocations.map(pair),
                                primaryPart: word.primaryPart, replaces: word.replaces)

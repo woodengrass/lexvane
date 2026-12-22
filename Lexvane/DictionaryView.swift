@@ -98,7 +98,7 @@ struct DictionaryView: View {
                             WordLabel(entry: word, alias: alias).heading
                             ForEach(group.parts) { part in
                                 let meanings = part.senses.map(\.study.meaning).joined(separator: "、")
-                                Text("\(part.id) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
+                                Text("\(part.label) · \(meanings)").font(.subheadline).foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
                             let count = group.senses.filter { session.enrolled.contains($0.id) }.count
@@ -157,7 +157,7 @@ private struct EntryView: View {
                 wordHeading
                 ForEach(entry.parts) { part in
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(part.id)
+                        Text(part.label)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(supportingText)
                             .accessibilityAddTraits(.isHeader)

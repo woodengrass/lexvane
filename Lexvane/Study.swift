@@ -121,16 +121,18 @@ struct DictionarySense: Identifiable {
     }
     let entryID: String
     let study: StudyWord
+    let isFoundational: Bool
     var id: String { study.id }
     let examples: [Pair]
     let collocations: [Pair]
     let replaces: [String]
 
-    init(_ study: StudyWord, entryID: String? = nil, additionalExamples: [Pair] = [], collocations: [Pair]? = nil,
-         primaryPart: String? = nil, replaces: [String] = []) {
+    init(_ study: StudyWord, entryID: String? = nil, isFoundational: Bool = true,
+         additionalExamples: [Pair] = [], collocations: [Pair]? = nil, primaryPart: String? = nil, replaces: [String] = []) {
         self.study = study
         self.replaces = replaces
         self.entryID = entryID ?? Catalog.key(study.word)
+        self.isFoundational = isFoundational
         if study.example.isEmpty {
             examples = additionalExamples
         } else {
@@ -150,7 +152,8 @@ struct DictionarySense: Identifiable {
 
 struct DictionaryEntry: Identifiable {
     struct Part: Identifiable {
-        let id: String
+        var id: String { senses[0].id }
+        let label: String
         let senses: [DictionarySense]
     }
     let id: String
@@ -160,16 +163,15 @@ struct DictionaryEntry: Identifiable {
     init(id: String, senses: [DictionarySense]) {
         self.id = id
         self.senses = senses
-        if let first = senses.first, senses.dropFirst().allSatisfy({ $0.study.partOfSpeech == first.study.partOfSpeech }) {
-            parts = [Part(id: first.study.partOfSpeech, senses: senses)]
-            return
+        var groups: [Part] = []
+        var remaining = senses[...]
+        while let first = remaining.first {
+            let label = first.study.partOfSpeech
+            let group = remaining.prefix { $0.study.partOfSpeech == label }
+            groups.append(Part(label: label, senses: Array(group)))
+            remaining = remaining.dropFirst(group.count)
         }
-        var seen = Set<String>()
-        parts = senses.compactMap { sense in
-            let label = sense.study.partOfSpeech
-            guard seen.insert(label).inserted else { return nil }
-            return Part(id: label, senses: senses.filter { $0.study.partOfSpeech == label })
-        }
+        parts = groups
     }
 }
 
