@@ -113,6 +113,23 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(rebuilt.words.map(\.id), source.map(\.id))
         XCTAssertEqual(rebuilt.words.first { $0.priority == .foundational }?.id, source[0].id)
         XCTAssertEqual(rebuilt.index["glims"], source.map(\.id))
+
+        let dictionary = root.appendingPathComponent("vocabulary/dictionary.jsonl")
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: dictionary)) as? [String: Any])
+        var article = try XCTUnwrap(row["article"] as? [String: Any])
+        var senses = try XCTUnwrap(article["senses"] as? [[String: Any]])
+        senses.swapAt(0, 2)
+        article["senses"] = senses
+        row["article"] = article
+        try (JSONSerialization.data(withJSONObject: row) + Data([0x0a])).write(to: dictionary)
+
+        let reordered = try pack()
+        XCTAssertEqual(reordered.words.map(\.id), source.reversed().map(\.id))
+        XCTAssertEqual(reordered.words.first { $0.priority == .foundational }?.id, source[2].id)
+        XCTAssertEqual(reordered.index["glims"], source.reversed().map(\.id))
+        try prepare("next", revision: true)
+        let packet = try JobLedger.read(VocabularyBatch.Packet.self, at: job("next").appendingPathComponent("input.json"))
+        XCTAssertEqual(packet.entries.first?.currentArticle?.senses.compactMap(\.senseId), source.reversed().map(\.id))
     }
 
     func testExplicitAdverbImportKeepsPrivateCoverageAndSourceProvenanceSeparate() throws {

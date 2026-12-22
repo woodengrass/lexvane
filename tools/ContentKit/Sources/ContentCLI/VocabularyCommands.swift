@@ -224,6 +224,17 @@ enum VocabularyBuilder {
         }
         var words: [VocabularyPack.Word] = []
         var headwords = Set<String>()
+        let dictionary = root.appendingPathComponent("vocabulary/dictionary.jsonl")
+        var articles = [String: VocabularyBatch.Article]()
+        if FileManager.default.fileExists(atPath: dictionary.path) {
+            let decoder = JSONDecoder()
+            for line in try CKJSONL.readLines(at: dictionary) {
+                let article = try decoder.decode(VocabularyBatch.DictionaryEntry.self, from: Data(line.utf8)).article
+                guard articles.updateValue(article, forKey: article.lemma) == nil else {
+                    throw ContractFailure("duplicate_published_article:\(article.lemma)")
+                }
+            }
+        }
         for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
             let e = entry.payload
             let key = SearchIndex.normalizeKey(e.lemma)
@@ -235,7 +246,10 @@ enum VocabularyBuilder {
             })
             guard nounForms.isSubset(of: aliases) else { throw ContractFailure("unknown_noun_form:\(key)") }
             let baseForms = aliases.filter { !nounForms.contains($0) }
-            for id in e.senseIds {
+            let orderedIDs = try articles[e.lemma].map {
+                try VocabularyBatch.Published.orderedSenses($0, entry: entry, senses: senses).map(\.recordId)
+            } ?? e.senseIds
+            for id in orderedIDs {
                 guard let sense = senses.removeValue(forKey: id), sense.payload.entryId == entry.recordId,
                       sense.payload.provenanceRefs.count == 1, let ref = sense.payload.provenanceRefs.first,
                       let lesson = lessons.removeValue(forKey: ref),
@@ -267,8 +281,8 @@ enum VocabularyBuilder {
         }
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
         try reviews.validateAudit(words: words)
-        // Stable sorting by article alone preserves the editor's senseIds
-        // order, including the first core sense and interleaved tiers.
+        // Stable sorting by article alone preserves the editorial order,
+        // including the first core sense and interleaved tiers.
         words.sort { entries[$0.entryID]!.payload.lemma < entries[$1.entryID]!.payload.lemma }
         var index: [String: [String]] = [:]
         // Pack postings follow sense order, even when several entries share a form.
