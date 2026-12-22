@@ -43,14 +43,19 @@ private struct Summary: Encodable {
 private enum SurfaceClue: String {
     case initial = "唯一首字母"
     case alphabeticalOutlier = "A–Z 排序異項"
+    case alphabeticalFirst = "字典序最前"
+    case alphabeticalLast = "字典序最後"
+    case alphabeticalEnds = "字典序兩端"
     case shortest = "最短選項"
     case longest = "最長選項"
     case semicolonOutlier = "分號有無的少數選項"
+    case listCommaOutlier = "頓號有無的少數選項"
 
     static func applicable(to direction: Exercise.Direction) -> [Self] {
         switch direction {
-        case .englishToChinese: [.shortest, .longest, .semicolonOutlier]
-        case .chineseToEnglish: [.initial, .alphabeticalOutlier, .shortest, .longest]
+        case .englishToChinese: [.shortest, .longest, .semicolonOutlier, .listCommaOutlier]
+        case .chineseToEnglish:
+            [.initial, .alphabeticalOutlier, .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds, .shortest, .longest]
         }
     }
 
@@ -76,12 +81,18 @@ private enum SurfaceClue: String {
                 remaining.remove(at: omitted)
                 return isSorted(remaining)
             }
+        case .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds:
+            let words = labels.map { $0.lowercased() }
+            let first = self == .alphabeticalLast ? nil : words.min()
+            let last = self == .alphabeticalFirst ? nil : words.max()
+            return indices.filter { words[$0] == first || words[$0] == last }
         case .shortest, .longest:
             let lengths = labels.map(\.count)
             let extreme = self == .shortest ? lengths.min() : lengths.max()
             return indices.filter { lengths[$0] == extreme }
-        case .semicolonOutlier:
-            let marked = indices.filter { labels[$0].contains("；") || labels[$0].contains(";") }
+        case .semicolonOutlier, .listCommaOutlier:
+            let marks: [Character] = self == .semicolonOutlier ? ["；", ";"] : ["、"]
+            let marked = indices.filter { index in marks.contains(where: labels[index].contains) }
             let unmarked = indices.filter { !marked.contains($0) }
             if marked.count == unmarked.count { return [] }
             return marked.count < unmarked.count ? marked : unmarked
