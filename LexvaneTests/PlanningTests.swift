@@ -264,14 +264,17 @@ final class PlanningTests: XCTestCase {
         let entry = option("desk", "書桌")
         let others = ["cake", "camp", "card", "cart", "case", "coat", "apple", "bone", "fish"]
         let catalog = [entry] + others.map { option($0, "義\($0)") }
-        let cache = Exercise.OptionCache()
-        for step in 0..<12 {
-            let question = Exercise.make(entry: entry, words: catalog, step: step, mode: .choice,
-                                         direction: .chineseToEnglish)
-            XCTAssertEqual(Set(question.options.map { $0.word.first }).count, 4, "\(question.options.map(\.word))")
-            XCTAssertEqual(Exercise.choiceLength(entry: entry, words: catalog, step: step, choiceCount: 4,
-                                                 direction: .chineseToEnglish, cache: cache),
-                           question.options.reduce(0) { $0 + $1.word.count })
+        for (pool, distinct) in [(catalog, 4), (Array(catalog.dropLast(2)), 3)] {
+            let cache = Exercise.OptionCache()
+            for step in 0..<12 {
+                let question = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                             direction: .chineseToEnglish)
+                let labels = question.options.map(\.word)
+                XCTAssertEqual(Set(labels.map(\.first)).count, distinct, "\(labels)")
+                XCTAssertEqual(Exercise.choiceLength(entry: entry, words: pool, step: step, choiceCount: 4,
+                                                     direction: .chineseToEnglish, cache: cache),
+                               labels.reduce(0) { $0 + $1.count })
+            }
         }
     }
 
