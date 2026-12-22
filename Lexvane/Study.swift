@@ -516,6 +516,8 @@ struct ReviewEvidence: Codable {
     var spacedAtPresentation: Bool?
     var load: Double?
     var independentDelayProbe: Bool?
+    // Older answers revealed the correction without moving the next question.
+    var spacesCorrection: Bool?
 }
 
 // Consecutive new words usually share a reason and their original enrollment order.
@@ -1151,7 +1153,7 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
-        let state = CheckpointState(revision: 5, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
+        let state = CheckpointState(revision: 6, zone: calendar.timeZone.identifier, catalogVersion: catalog.version,
                    catalogFingerprint: checkpointCatalogFingerprint, catalogIDs: nil, retryGap: policy.retryGapWords,
                    enrollment: enrollmentIDs, queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
@@ -1199,7 +1201,7 @@ enum StudyEvent: Codable {
                 { try JSONDecoder().decode(MemoryModel.self, from: memoryData) },
                 { try JSONDecoder().decode(DurationModel.self, from: durationData) }
                ),
-               saved.revision == 5, saved.catalogFingerprint == checkpointCatalogFingerprint {
+               saved.revision == 6, saved.catalogFingerprint == checkpointCatalogFingerprint {
                 checkpoint = Checkpoint(core: saved, memory: memory, durations: durations)
             } else if Self.checkpointDigest(event: event, segments: [core]) == digest,
                       let legacy = try? JSONDecoder().decode(LegacyCheckpoint.self, from: core),
@@ -2054,7 +2056,8 @@ enum StudyEvent: Codable {
                                       eligible: eligible, reviewGap: gap, daysLeft: presentation.daysLeft,
                                       budget: presentation.budget ?? Double(dailyMinutes) * 60,
                                       spacedAtPresentation: presentation.spacedAtPresentation, load: presentation.load,
-                                      independentDelayProbe: independent ? true : nil)
+                                      independentDelayProbe: independent ? true : nil,
+                                      spacesCorrection: option.id != question.entry.id ? true : nil)
         try record(.recognized(id, optionID: option.id, choice: question.label(for: option), date, evidence: evidence))
     }
 
@@ -2644,6 +2647,8 @@ enum StudyEvent: Codable {
             remember(.answer(answers.count - 1))
             if !answer.correct {
                 rememberExposure(option.id, at: date, practice: true)
+            }
+            if !answer.correct, evidence?.spacesCorrection == true {
                 if usesSeparateExtraQueue(presentation) {
                     plan.deferCorrection(option.id, in: &extraRound!.remaining, next: 0, key: \.self, fixed: { _ in false })
                 } else {
