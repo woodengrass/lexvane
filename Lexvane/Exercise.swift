@@ -98,7 +98,8 @@ struct Exercise: Codable, Equatable {
         let target: Option
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
-        if let i = position, words[i] == entry {
+        let catalogRow = position.flatMap { words[$0] == entry ? $0 : nil }
+        if let i = catalogRow {
             target = index.options[i]
             related = index.neighbors[target.related]
         } else {
@@ -120,22 +121,41 @@ struct Exercise: Codable, Equatable {
         let english = direction == .chineseToEnglish
         let length = english ? target.englishLength : target.chineseLength
         return withUnsafeTemporaryAllocation(of: Int.self, capacity: choiceCount - 1) { selected in
+            if english, let row = catalogRow,
+               let group = index.mixedGroup(row, choiceCount: choiceCount, step: step, seed: seed, hash: hash) {
+                var slot = 0
+                for i in group where i != row {
+                    selected[slot] = i
+                    slot += 1
+                }
+                return result(index, target, UnsafeBufferPointer(selected), &random)
+            }
             var count = 0
+            var matchLength = true
             func eligible(_ i: Int) -> Bool {
-                let option = index.options[i]
-                guard option.valid, option.id != position,
-                      target.excluded?.contains(words[i].id) != true,
-                      option.excluded?.contains(entry.id) != true else { return false }
-                let neighbors = index.neighbors[option.related]
-                // A shared neighbor means the candidate overlaps another sense of
-                // the prompt. Distractors only need the direct overlap check.
-                for neighbor in neighbors where related.contains(neighbor) { return false }
+                if english, let row = catalogRow {
+                    guard index.compatible(i, row) else { return false }
+                } else {
+                    let option = index.options[i]
+                    guard option.valid, option.id != position,
+                          target.excluded?.contains(words[i].id) != true,
+                          option.excluded?.contains(entry.id) != true else { return false }
+                    for neighbor in index.neighbors[option.related] where related.contains(neighbor) { return false }
+                    if english {
+                        for other in related where words[other].word.caseInsensitiveCompare(entry.word) == .orderedSame {
+                            if index.spellingsOverlap(i, other) { return false }
+                        }
+                    }
+                }
                 for slot in 0..<count {
                     let other = selected[slot]
-                    let previous = index.options[other]
-                    if previous.id == option.id ||
-                        (english ? index.spellingsOverlap(i, other) : neighbors.contains(other)) ||
-                        previous.excluded?.contains(words[i].id) == true { return false }
+                    if english {
+                        if !index.compatible(i, other, close: matchLength) { return false }
+                    } else {
+                        let previous = index.options[other], option = index.options[i]
+                        if previous.id == option.id || index.neighbors[option.related].contains(other) ||
+                            previous.excluded?.contains(words[i].id) == true { return false }
+                    }
                 }
                 return true
             }
@@ -180,12 +200,16 @@ struct Exercise: Codable, Equatable {
                     if sample(band.rows, distinctInitials: distinctInitials, limit: limit) { return }
                 }
             }
-            if english, let peers = pool.mixedPeers(for: target, choiceCount: choiceCount) {
-                _ = sample(OptionIndex.weighted(peers, options: index.options), distinctInitials: true)
-            } else if let matches = english ? pool.english[target.initial] : pool.chinese[target.hasSemicolon] {
+            if let matches = english ? pool.english[target.initial] : pool.chinese[target.hasSemicolon] {
                 fill(matches, limit: english ? OptionIndex.lengthTolerance : nil)
             }
+            if count < selected.count, english, let row = catalogRow,
+               let same = index.sameInitial(row, pool: pool, choiceCount: choiceCount) {
+                for slot in selected.indices { selected[slot] = same[slot + 1] }
+                count = selected.count
+            }
             if count < selected.count {
+                matchLength = false
                 // If the same-initial group is too small, use different initials throughout
                 // so even a lone matching pair doesn't identify the answer pair.
                 let mixed = english ? pool.allEnglish : pool.allChinese
@@ -288,30 +312,12 @@ struct Exercise: Codable, Equatable {
         }
 
         struct Pool {
-            struct Initial {
-                let letter: Character?
-                let rows: [Int]
-                let nearby: Int
-            }
-
-            let count: Int
+            let rows: [Int]
+            var count: Int { rows.count }
             let english: [Character?: [Band]]
             let chinese: [Bool: [Band]]
             let allEnglish: [Band]
             let allChinese: [Band]
-            let byLength: [Int: [Initial]]
-
-            // Everyone in a mixed group must also use it as the answer. Otherwise
-            // uncommon initials only appear as answers among common distractors.
-            func mixedPeers(for target: Option, choiceCount: Int) -> [Int]? {
-                guard let groups = byLength[target.englishLength], groups.count >= choiceCount,
-                      groups[0].nearby < choiceCount else { return nil }
-                var sparse = Array(groups.prefix { $0.nearby < choiceCount })
-                if sparse.count < choiceCount { sparse = groups.filter { $0.rows.count < choiceCount } }
-                if sparse.count < choiceCount { sparse = groups.filter { $0.rows.count <= choiceCount } }
-                guard sparse.count >= choiceCount, sparse.contains(where: { $0.letter == target.initial }) else { return nil }
-                return sparse.flatMap(\.rows)
-            }
         }
 
         let words: [StudyWord]
@@ -321,14 +327,135 @@ struct Exercise: Codable, Equatable {
         let neighbors: [Int]
         private let forms, senses: [String: [Int]]
 
-        // English labels don't reveal which sense was sampled. Two distractors
-        // that share a gloss in any of their senses still look synonymous.
+        // English labels don't reveal which sense was sampled.
         func spellingsOverlap(_ i: Int, _ j: Int) -> Bool {
             func overlaps(_ sense: Int) -> Bool {
                 let row = neighbors[options[sense].related]
                 return options[j].spellingSenses?.contains(where: row.contains) ?? row.contains(j)
             }
             return options[i].spellingSenses?.contains(where: overlaps) ?? overlaps(i)
+        }
+
+        func compatible(_ i: Int, _ j: Int, close: Bool = false) -> Bool {
+            let a = options[i], b = options[j]
+            guard a.valid, b.valid, a.id != b.id,
+                  !close || abs(a.englishLength - b.englishLength) <= Self.lengthTolerance,
+                  a.excluded?.contains(words[j].id) != true, b.excluded?.contains(words[i].id) != true,
+                  !spellingsOverlap(i, j) else { return false }
+            // A shared neighbor can be another sense of either word.
+            let other = neighbors[b.related]
+            return !neighbors[a.related].contains(where: other.contains)
+        }
+
+        func sameInitial(_ row: Int, pool: Pool, choiceCount: Int) -> [Int]? {
+            let target = options[row]
+            guard let bands = pool.english[target.initial] else { return nil }
+            for high in target.englishLength...(target.englishLength + Self.lengthTolerance) {
+                let range = (high - Self.lengthTolerance)...high
+                var group = [row]
+                for band in bands where range.overlaps(band.range) {
+                    for i in band.rows where range.contains(options[i].englishLength) {
+                        if group.allSatisfy({ compatible(i, $0) }) {
+                            group.append(i)
+                            if group.count == choiceCount { return group }
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+
+        private typealias Groups = [Int: [Int]]
+        private let plans = Mutex<[Int: [Groups]]>([:])
+
+        func mixedGroup(_ row: Int, choiceCount: Int, step: Int, seed: UInt64, hash: UInt64) -> [Int]? {
+            plans.withLock { cached in
+                if cached[choiceCount] == nil { cached[choiceCount] = makeGroups(choiceCount) }
+                let variants = cached[choiceCount]!
+                // An odd stride visits all eight rotations without making every word
+                // present the harder-to-fill groups on the same steps.
+                let turn = UInt64(step) &* (hash | 1) &+ seed
+                return variants[Int(turn % UInt64(variants.count))][row]
+            }
+        }
+
+        // Reserve a turn as the answer for every member of a mixed set. A word
+        // already booked at this step can take its turn in another rotation.
+        private func makeGroups(_ choiceCount: Int) -> [Groups] {
+            var variants = Array(repeating: Groups(), count: 8)
+            for pool in byPart.values where pool.english.count >= choiceCount && pool.count >= 2 * choiceCount {
+                let required = pool.rows.filter { sameInitial($0, pool: pool, choiceCount: choiceCount) == nil }
+                guard !required.isEmpty else { continue }
+                let requiredSet = Set(required)
+                let demand = Dictionary(grouping: required) { options[$0].initial }.mapValues(\.count)
+                func priority(_ i: Int) -> Int { requiredSet.contains(i) ? demand[options[i].initial]! : 0 }
+                let byLength = Dictionary(grouping: pool.rows) { options[$0].englishLength }
+                let supply = byLength.keys.reduce(into: [Int: Int]()) { counts, n in
+                    let range = (n - Self.lengthTolerance)...(n + Self.lengthTolerance)
+                    counts[n] = range.reduce(0) { $0 + (byLength[$1]?.count ?? 0) }
+                }
+                let sizes = byLength.mapValues { rows in
+                    Dictionary(grouping: rows) { options[$0].initial }.mapValues { members in
+                        Set(members.map { options[$0].spellingSenses?.first ?? $0 }).count
+                    }
+                }
+                var uses = [Int: Int]()
+                for variant in variants.indices {
+                    var random = Generator(state: UInt64(variant))
+                    let candidates = byLength.keys.sorted().reduce(into: [Int: [Int]]()) { result, length in
+                        result[length] = byLength[length]!.shuffled(using: &random).sorted {
+                            priority($0) > priority($1)
+                        }
+                    }
+                    // A group can accommodate just one word per initial. Serve
+                    // the busiest initials first, then the lengths with fewer peers.
+                    let anchors = required.shuffled(using: &random).sorted {
+                        let l = supply[options[$0].englishLength]!, r = supply[options[$1].englishLength]!
+                        return priority($0) == priority($1) ? l < r : priority($0) > priority($1)
+                    }
+                    for row in anchors where variants[variant][row] == nil {
+                        let length = options[row].englishLength
+                        let lengths = byLength.keys.sorted { (abs($0 - length), $0) < (abs($1 - length), $1) }
+                        var group = [row]
+                        func fill(_ rows: [Int], current: Bool, close: Bool = true) -> Bool {
+                            for i in rows {
+                                if current && variants[variant][i] != nil { continue }
+                                if uses[i] == variants.count { continue }
+                                guard group.allSatisfy({
+                                    options[i].initial != options[$0].initial && compatible(i, $0, close: close)
+                                }) else { continue }
+                                group.append(i)
+                                if group.count == choiceCount { return true }
+                            }
+                            return false
+                        }
+                        let near = lengths.prefix { abs($0 - length) <= Self.lengthTolerance }
+                        for n in near {
+                            let rows = candidates[n]!.filter { (uses[$0] ?? 0) < variants.count }
+                            let small = rows.filter { sizes[n]![options[$0].initial]! <= 2 * choiceCount }
+                            if fill(small, current: true) { break }
+                            if n == length, small.count < rows.count, fill(small, current: false) { break }
+                            if fill(rows, current: true) { break }
+                        }
+                        if group.count < choiceCount {
+                            for n in near { if fill(candidates[n]!, current: false) { break } }
+                        }
+                        if group.count < choiceCount {
+                            for n in lengths {
+                                if fill(candidates[n]!, current: false, close: false) { break }
+                            }
+                        }
+                        if group.count == choiceCount {
+                            for i in group {
+                                let slot = variants[variant][i] == nil ? variant : variants.firstIndex { $0[i] == nil }!
+                                variants[slot][i] = group
+                                uses[i, default: 0] += 1
+                            }
+                        }
+                    }
+                }
+            }
+            return variants
         }
 
         func related(to key: Keys) -> [Int] {
@@ -385,26 +512,10 @@ struct Exercise: Codable, Equatable {
                     for i in bands.indices { bands[i].groupSpellings(options) }
                     return bands
                 }
-                let lengths = initials.mapValues { Dictionary(grouping: $0) { options[$0].englishLength } }
-                let allEnglish = english(heads)
-                var byLength: [Int: [Pool.Initial]] = [:]
-                for band in allEnglish {
-                    let groups = Dictionary(grouping: band.rows) { options[$0].initial }
-                    let mixed = groups.map { letter, rows in
-                        let sizes = lengths[letter]!
-                        let nearby = band.range.compactMap { length -> Int? in
-                            guard sizes[length] != nil else { return nil }
-                            let range = (length - Self.lengthTolerance)...(length + Self.lengthTolerance)
-                            return range.reduce(0) { $0 + (sizes[$1]?.count ?? 0) }
-                        }
-                        return Pool.Initial(letter: letter, rows: rows, nearby: nearby.min()!)
-                    }.sorted { ($0.nearby, $0.rows[0]) < ($1.nearby, $1.rows[0]) }
-                    for length in band.range { byLength[length] = mixed }
-                }
-                byPart[part] = Pool(count: rows.count,
+                byPart[part] = Pool(rows: rows,
                     english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
-                    allEnglish: allEnglish, allChinese: chinese(rows), byLength: byLength)
+                    allEnglish: english(heads), allChinese: chinese(rows))
             }
             // Store rows contiguously and use the row number to deduplicate neighbors.
             var seen = Array(repeating: -1, count: words.count)

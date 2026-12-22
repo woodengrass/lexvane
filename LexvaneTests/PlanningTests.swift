@@ -301,13 +301,19 @@ final class PlanningTests: XCTestCase {
         let pool = [entry, option("yellow", "黃色的"), option("young", "年輕的、年幼的"),
                     option("young", "剛起步的"), option("youthful", "年輕的、充滿青春活力的"),
                     option("yielding", "柔軟的")] + others
-        let cache = Exercise.OptionCache()
-        for step in 0..<16 {
-            let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
-                                  direction: .chineseToEnglish, cache: cache)
-            let labels = q.options.map(\.word)
-            XCTAssertEqual(labels.count, 4)
-            XCTAssertFalse(labels.contains("young") && labels.contains("youthful"), "\(labels)")
+        // Keep a second pair inside a single length so length matching alone cannot pass.
+        let short = [option("cute", "可愛的"), option("cold", "寒冷的"), option("core", "核心的"),
+                     option("cool", "涼爽的"), option("cool", "冷靜的"),
+                     option("calm", "冷靜的"), option("calm", "風平浪靜的")]
+        for (words, first, second) in [(pool, "young", "youthful"), (short, "cool", "calm")] {
+            let cache = Exercise.OptionCache()
+            for step in 0..<16 {
+                let q = Exercise.make(entry: words[0], words: words, step: step, mode: .choice,
+                                      direction: .chineseToEnglish, cache: cache)
+                let labels = q.options.map(\.word)
+                XCTAssertEqual(labels.count, 4)
+                XCTAssertFalse(labels.contains(first) && labels.contains(second), "\(labels)")
+            }
         }
     }
 
@@ -325,7 +331,7 @@ final class PlanningTests: XCTestCase {
 
     func testConflictingInitialGroupSharesMixedQuestionsWithItsDistractors() {
         let sparse = [option("yearly", "每年的"), option("yellow", "黃色的"),
-                      option("young", "年輕的"), option("youthful", "年輕的、充滿青春活力的")]
+                      option("young", "年輕的"), option("younger", "年輕的、年紀較小的")]
         let others = ["br", "gr", "lo", "ma", "no", "po", "re", "su"].flatMap { prefix in
             (1...5).map { option("\(prefix)ght\($0)", "\(prefix)義\($0)") }
         }
