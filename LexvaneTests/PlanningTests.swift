@@ -296,10 +296,11 @@ final class PlanningTests: XCTestCase {
     func testEnglishDistractorsCannotHideOverlappingSenses() {
         let entry = option("yearly", "每年的")
         let others = ["bright", "gentle", "lovely"].flatMap { prefix in
-            (1...4).map { option("\(prefix)\($0)", "\(prefix)義\($0)") }
+            (1...5).map { option("\(prefix)\($0)", "\(prefix)義\($0)") }
         }
         let pool = [entry, option("yellow", "黃色的"), option("young", "年輕的、年幼的"),
-                    option("young", "剛起步的"), option("youthful", "年輕的、充滿青春活力的")] + others
+                    option("young", "剛起步的"), option("youthful", "年輕的、充滿青春活力的"),
+                    option("yielding", "柔軟的")] + others
         let cache = Exercise.OptionCache()
         for step in 0..<16 {
             let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
@@ -308,6 +309,42 @@ final class PlanningTests: XCTestCase {
             XCTAssertEqual(labels.count, 4)
             XCTAssertFalse(labels.contains("young") && labels.contains("youthful"), "\(labels)")
         }
+    }
+
+    func testEnglishAnswerCannotHideAnOverlapWithADistractor() {
+        let entry = option("cool", "涼爽的")
+        let pool = [entry, option("cool", "冷靜的"), option("calm", "冷靜的"), option("calm", "風平浪靜的"),
+                    option("cold", "寒冷的"), option("cute", "可愛的"), option("clean", "乾淨的")]
+        let cache = Exercise.OptionCache()
+        for step in 0..<16 {
+            let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                  direction: .chineseToEnglish, cache: cache)
+            XCTAssertEqual(Set(q.options.map(\.word)), ["cool", "cold", "cute", "clean"])
+        }
+    }
+
+    func testConflictingInitialGroupSharesMixedQuestionsWithItsDistractors() {
+        let sparse = [option("yearly", "每年的"), option("yellow", "黃色的"),
+                      option("young", "年輕的"), option("youthful", "年輕的、充滿青春活力的")]
+        let others = ["br", "gr", "lo", "ma", "no", "po", "re", "su"].flatMap { prefix in
+            (1...5).map { option("\(prefix)ght\($0)", "\(prefix)義\($0)") }
+        }
+        let pool = sparse + others
+        let cache = Exercise.OptionCache()
+        var mixed = 0, correct = 0
+        for step in 0..<8 {
+            for entry in pool {
+                let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                      direction: .chineseToEnglish, cache: cache)
+                let initials = q.options.map { $0.word.first }
+                if initials.contains("y") && Set(initials).count == 4 {
+                    mixed += 1
+                    if entry.word.first == "y" { correct += 1 }
+                }
+            }
+        }
+        XCTAssertEqual(correct, 8 * sparse.count)
+        XCTAssertEqual(mixed, 4 * correct)
     }
 
     func testBothDirectionsMixTheWholeSetIndependentlyOfCatalogOrder() {
