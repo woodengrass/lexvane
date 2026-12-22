@@ -10,7 +10,7 @@ import index_vocabulary as index
 
 
 class PhraseEvidenceTests(unittest.TestCase):
-    def extract(self, words, rows, synsets=None):
+    def extract(self, words, rows, synsets=None, additional=None):
         with TemporaryDirectory() as workspace, chdir(workspace):
             originals = Path("content/sources/originals")
             originals.mkdir(parents=True)
@@ -39,8 +39,28 @@ class PhraseEvidenceTests(unittest.TestCase):
                 for word in words:
                     print(json.dumps({"record_type": "original_item", "item": {
                         "term": word, "pos": "fixture-pos", "level": "1", "original_id": word}}), file=stream)
-            index.main()
+            if additional is None:
+                index.main()
+            else:
+                index.main(additional)
             return json.loads((coverage / "lexical.json").read_text())
+
+    def test_editorial_noun_uses_only_selected_pos_evidence_and_forms(self):
+        data = self.extract(["light"], [
+            {"word": "light", "pos": "noun", "senses": [{"glosses": ["Illumination."]}]},
+            {"word": "kindness", "pos": "noun",
+             "forms": [{"form": "kindnesses", "tags": ["plural"]}],
+             "senses": [{"glosses": ["A kind act."]},
+                        {"glosses": ["An old meaning."], "tags": ["obsolete"]}]},
+            {"word": "kindness", "pos": "verb", "forms": [{"form": "kindnessed", "tags": ["past"]}],
+             "senses": [{"glosses": ["An unrelated verb."]}]},
+        ], [("kindness", "1-n", "a kind act")], {"kindness": "noun"})
+        self.assertEqual({"light"}, set(data["entries"]))
+        entry = data["additional"]["kindness"]
+        self.assertEqual("noun", entry["pos"])
+        self.assertEqual(["kindness: kindnesses (plural)"], entry["forms"])
+        self.assertEqual({"S28:2.1": "kindness · noun: A kind act.", "S16:1-n": "kindness · n: a kind act"},
+                         entry["evidence"])
 
     def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
         data = self.extract(["debate(debating)", "announce(ment)/notice"], [

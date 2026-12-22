@@ -64,11 +64,12 @@ extension VocabularyBatch {
             let source = packet.entries[i], decisions = review.entries[i].senses
             var article = draft.entries[i]
             let word = article.lemma
-            let fromWordlist = packet.additionalAdverbs != true
+            let fromWordlist = !packet.isEditorial
             if !fromWordlist {
-                guard article.senses.allSatisfy({ $0.parts == [.adverb] }),
+                let pos = packet.additionalAdverbs == true ? .adverb : PartOfSpeech(rawValue: source.pos)
+                guard let pos, article.senses.allSatisfy({ $0.parts == [pos] }),
                       article.senses.contains(where: { $0.priority == .foundational }) else {
-                    throw ContractFailure("missing_adverb:\(word)")
+                    throw ContractFailure("invalid_editorial_pos:\(word)")
                 }
             }
             guard !article.senses.isEmpty, decisions.count == article.senses.count,
