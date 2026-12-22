@@ -138,7 +138,7 @@ private func check(_ path: String) throws {
     let catalog = pack.catalog
     let paused = Set(catalog.corrections.flatMap(\.withdrawnQuestions))
     let cache = Exercise.OptionCache()
-    let partCounts = Dictionary(grouping: catalog.words, by: \.partOfSpeech).mapValues(\.count)
+    let partCounts = Dictionary(grouping: catalog.words, by: \.choicePart).mapValues(\.count)
     var searchable = 0
     var withExclusions = 0
     var totals = [String: Totals]()
@@ -186,7 +186,7 @@ private func check(_ path: String) throws {
             var reason: String?
             if question.mode == .card {
                 let cause: String
-                if partCounts[word.partOfSpeech, default: 0] < count {
+                if partCounts[word.choicePart, default: 0] < count {
                     cause = "同詞性義項不足"
                 } else if !paused.isEmpty, paused.contains(make(paused: []).questionID) {
                     cause = "本方向組合已撤題"
@@ -283,12 +283,11 @@ private struct FamiliarScore {
         var meanings = Set<String>()
         if familiarRows.count != 4 || (!scope.isEmpty && examRows.count < 3)
             || (question.direction == .chineseToEnglish && ![1, 4].contains(initials.count))
-            || question.options.contains(where: { $0.partOfSpeech != question.entry.partOfSpeech }) {
+            || question.options.contains(where: { $0.choicePart != question.entry.choicePart }) {
             violations += 1
         }
         for option in question.options {
-            let parts = option.meaning.split(whereSeparator: { ";；、，,／/\n".contains($0) })
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+            let parts = option.choiceMeanings
             if !meanings.isDisjoint(with: parts) { violations += 1 }
             meanings.formUnion(parts)
         }
