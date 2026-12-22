@@ -654,7 +654,6 @@ enum StudyEvent: Codable {
     case opened(String, Date, displaying: [String], enrolled: Bool)
     case exposed([String], Date)
     case added([String], day: StudyDay, target: Int?, batch: AdditionBatchID)
-    case undidAddition([String])
     case removedAdditions([String])
     case shown(Presentation)
     case resumedAnswer(UUID, Date)
@@ -675,7 +674,7 @@ enum StudyEvent: Codable {
     case slice(TimeSlice)
     case exam(StudyExam)
     case removeExam(UUID)
-    case unenrolled([String], Date)
+    case unenrolled([String], Date, clearsPlans: Bool? = nil)
     case extraRound(StudyDay, remaining: [String], elapsed: TimeInterval)
     case insight(InsightEvent)
 }
@@ -1059,7 +1058,18 @@ enum StudyEvent: Codable {
                     event = try decoded.includingOrder(lastOrder)
                 }
                 try validate?(self, event, factsOnly)
-                if factsOnly { readFact(event) } else { apply(event) }
+                if factsOnly {
+                    readFact(event)
+                    switch event {
+                    case .planned(let day, _, let count?, _, _, _, _, _), .added(_, let day, let count?, _),
+                         .budget(_, let day?, let count?), .todayBudget(_, let day, let count?):
+                        // A stored count already reflects the practice available in that edition.
+                        recordOffer(count, on: plan.localStart(day), available: count > 0)
+                    default: break
+                    }
+                } else {
+                    apply(event)
+                }
             }
         }
     }
@@ -1086,7 +1096,6 @@ enum StudyEvent: Codable {
         let additions: [SavedBatch]
         let additionSequence: Int
         let examEnrollmentIDs: Set<String>
-        let undoableIDs: Set<String>
         let excludedAnswers: Set<UUID>
         let seenCorrections: Set<Int>
         let pendingCorrections: Set<String>
@@ -1178,7 +1187,7 @@ enum StudyEvent: Codable {
                    queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
-                   examEnrollmentIDs: examEnrollmentIDs, undoableIDs: lastAdditionIDs,
+                   examEnrollmentIDs: examEnrollmentIDs,
                    excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
                    retries: retries, priority: priority, nextPriority: nextPriority,
@@ -1230,7 +1239,6 @@ enum StudyEvent: Codable {
             }
             additionSequence = saved.additionSequence
             examEnrollmentIDs = saved.examEnrollmentIDs
-            lastAdditionIDs = saved.undoableIDs
             excludedAnswers = saved.excludedAnswers
             seenCorrections = saved.seenCorrections
             pendingCorrections = saved.pendingCorrections
@@ -1862,9 +1870,6 @@ enum StudyEvent: Codable {
 
     // Resolve only the surviving memberships. Removing A before A+B merged must leave B.
     private func resolveEnrollment() {
-        var undoable = Set(lastAdditionIDs.map(catalog.currentID))
-        for id in additions.keys where !lastAdditionIDs.contains(id) { undoable.remove(catalog.currentID(id)) }
-        lastAdditionIDs = undoable
         additions = Dictionary(additions.map { (catalog.currentID($0.key), $0.value) },
                                uniquingKeysWith: { $0.sequence < $1.sequence ? $0 : $1 })
         enroll(additions.sorted { $0.value.sequence < $1.value.sequence }.map(\.key))
@@ -1896,19 +1901,7 @@ enum StudyEvent: Codable {
         }
         respacePendingRetries()
         activeExams = nil
-        if enrolledWords.isEmpty {
-            target = nil
-            insights.undoPlans()
-        }
-    }
-
-    private var lastAdditionIDs = Set<String>()
-    var undoableIDs: Set<String> { lastAdditionIDs.intersection(enrolled) }
-
-    func undoAddition() throws {
-        let ids = sourceIDs(undoableIDs)
-        guard !ids.isEmpty else { return }
-        try record(.undidAddition(ids))
+        if enrolledWords.isEmpty { target = nil }
     }
 
     func enroll(_ ids: [String]) {
@@ -2078,7 +2071,7 @@ enum StudyEvent: Codable {
 
     private func invalidatesComparison(_ event: StudyEvent) -> Bool {
         switch event {
-        case .added, .undidAddition, .removedAdditions, .exam, .removeExam: return true
+        case .added, .removedAdditions, .exam, .removeExam: return true
         case .budget(let minutes, _, _): return todayMinutes == nil && minutes != normalMinutes
         case .todayBudget(let minutes, _, _): return (minutes ?? normalMinutes) != dailyMinutes
         default: return false
@@ -2115,16 +2108,20 @@ enum StudyEvent: Codable {
             }
             events.append(event)
             let leaving: Set<String>
+            var addsScope = false
             switch event {
             case .exam(let exam):
                 leaving = retiredScope(replacing: exam.id, with: exam.items)
+                addsScope = exam.items.compactMap(\.wordID).contains { entries[$0] != nil }
             case .removeExam(let id):
                 leaving = retiredScope(replacing: id, with: [])
-            case .removedAdditions(let ids), .undidAddition(let ids):
+            case .removedAdditions(let ids):
                 leaving = enrolled.intersection(ids).subtracting(examEnrollmentIDs)
             default: leaving = []
             }
-            if !leaving.isEmpty { events.append(.unenrolled(leaving.sorted(), end)) }
+            if !leaving.isEmpty {
+                events.append(.unenrolled(leaving.sorted(), end, clearsPlans: !addsScope && enrolled.isSubset(of: leaving)))
+            }
         }
         if let revision { events.append(revision.event) }
         guard !events.isEmpty else { return }
@@ -2438,8 +2435,12 @@ enum StudyEvent: Codable {
     private func setTarget(_ count: Int?, on day: Date) {
         if let count { target = (day, count) }
         guard let target, target.day == day else { return }
+        recordOffer(target.count, on: day, available: !enrolledWords.isEmpty)
+    }
+
+    private func recordOffer(_ count: Int, on day: Date, available: Bool) {
         let minutes = override?.day == day ? override?.minutes ?? normalMinutes : normalMinutes
-        insights.planned(on: day, minutes: minutes, target: target.count, available: !enrolledWords.isEmpty)
+        insights.planned(on: day, minutes: minutes, target: count, available: available)
     }
 
     // Before the latest edition only observations and settings survive. One presentation
@@ -2462,22 +2463,20 @@ enum StudyEvent: Codable {
             remember(.cancelComparison(day))
         case .extraRound: break
         case .exam(let exam):
-            lastAdditionIDs.subtract(exam.items.compactMap(\.wordID))
             applyExam(exam)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
         case .removeExam(let id):
             applyExamRemoval(id)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
         case .added(let ids, _, _, let group):
-            lastAdditionIDs = Set(ids.filter { !examEnrollmentIDs.contains($0) && additions[$0] == nil })
             for id in ids where additions[id] == nil {
                 additionSequence += 1
                 additions[id] = AdditionMembership(batch: group, sequence: additionSequence)
             }
-        case .undidAddition(let ids), .removedAdditions(let ids):
-            lastAdditionIDs.subtract(ids)
+        case .removedAdditions(let ids):
             for id in ids { additions.removeValue(forKey: id) }
-        case .unenrolled(let ids, let date):
+        case .unenrolled(let ids, let date, let clearsPlans):
+            if clearsPlans ?? (additions.isEmpty && examEnrollmentIDs.isEmpty) { insights.undoPlans() }
             if let shown = presentation, ids.contains(shown.exercise.entry.id) {
                 if feedback != nil { finishActivity(shown, at: date, day: plan.day(containing: date)) }
                 clearPresentation()
@@ -2516,7 +2515,6 @@ enum StudyEvent: Codable {
             for id in ids { rememberExposure(id, at: date) }
         case .shown(let shown):
             let id = catalog.currentID(shown.exercise.entry.id)
-            lastAdditionIDs.remove(shown.exercise.entry.id)
             step += 1
             firstPresentation = lastRegularStep[id] == nil
             if !shown.retry { lastRegularStep[id] = step }
@@ -2582,7 +2580,7 @@ enum StudyEvent: Codable {
     // Only actions from this edition can move the live cursor.
     private func apply(_ event: StudyEvent) {
         switch event {
-        case .added, .undidAddition, .removedAdditions, .exam, .removeExam, .opened, .exposed:
+        case .added, .removedAdditions, .exam, .removeExam, .opened, .exposed:
             optionCandidates = nil
         case .shown(var shown):
             if let nextID = shown.nextPresentationID { nextPresentationID = nextID }
@@ -2622,7 +2620,7 @@ enum StudyEvent: Codable {
             enroll(ids)
             setTarget(count, on: plan.localStart(day))
         case .removedAdditions: needsPlan = true
-        case .unenrolled(let ids, _): unenroll(Set(ids))
+        case .unenrolled(let ids, _, _): unenroll(Set(ids))
         case .planned(let saved, let order, let count, let reasons, let load, _, let keep, let open):
             let day = plan.localStart(saved)
             if reasons?.values.contains(where: { $0.contains("查詢") }) == true { hasLookupHistory = true }

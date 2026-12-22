@@ -42,7 +42,7 @@ final class BackupTests: XCTestCase {
         let retained = words.dropFirst(3).map { DictionarySense($0) }
         let merged = Catalog(senses: [DictionarySense(help("both", "動詞・名詞"), replaces: [words[0].id, words[1].id])]
                              + retained, version: "after")
-        let split = Catalog(senses: [DictionarySense(help("verb", "動詞"), replaces: [words[0].id]),
+        let split = Catalog(senses: [DictionarySense(help("verb", "動詞"), replaces: [words[0].id, "both"]),
                                      DictionarySense(help("noun", "名詞"), replaces: [words[1].id])]
                             + retained, version: "after") // Same version label, different content.
         var covered = Set<String>()
@@ -50,10 +50,28 @@ final class BackupTests: XCTestCase {
             let source = store("trial\(trial)", catalog: original)
             var clock = DailyPlan(calendar: .current).day(containing: Date()).addingTimeInterval(3600)
             let url = try source.open().file.fileURL
-            let s = try StudySession(catalog: original, url: url, policy: source.policy, now: { clock })
+            if trial == 0 { clock.addTimeInterval(-14 * 86400) }
+            var s = try StudySession(catalog: original, url: url, policy: source.policy, now: { clock })
             var facts: [Fact] = []
             try s.setDailyMinutes(12 + draw(10))
             try s.add(words)
+            if trial == 0 {
+                for _ in 0..<14 {
+                    try s.startActivity()
+                    clock.addTimeInterval(60)
+                    try s.stopActivity()
+                    clock.addTimeInterval(86400 - 60)
+                }
+                try s.prepareToday()
+                XCTAssertEqual(s.recentUsage.seconds, 60)
+                XCTAssertTrue(s.recentUsage.remind)
+                let updated = try StudySession(catalog: original, url: url, policy: source.policy,
+                                               build: "after-usage", now: { clock })
+                try updated.prepareToday()
+                XCTAssertEqual(updated.recentUsage.seconds, s.recentUsage.seconds)
+                XCTAssertEqual(updated.recentUsage.remind, s.recentUsage.remind)
+                s = updated
+            }
             let exam = StudyExam(id: UUID(), name: "複習", deadline: clock.addingTimeInterval(7 * 86400),
                                  timeZoneID: "Asia/Taipei", items: [words[1], words[2], words[4]].map { .init(term: $0.word, wordID: $0.id) })
             try s.saveExam(exam)
@@ -109,17 +127,20 @@ final class BackupTests: XCTestCase {
             else if s.presentation != nil { covered.insert("open") }
             let count = s.todayCompleted + (s.feedback == nil ? 0 : 1)
             let editions = trial.isMultiple(of: 2) ? [original, merged, split] : [merged, split]
+            var expectedAdditions = s.additionIDs
+            var expectedExams = s.exams
             for catalog in editions {
                 let build = trial.isMultiple(of: 2) ? "next" : source.build
                 let updated = try StudySession(catalog: catalog, url: url, policy: source.policy, build: build, now: { clock })
                 try updated.prepareNext()
                 let label = "trial \(trial) \(catalog.words.first!.id)"
                 let available = Set(catalog.words.map(\.id))
-                let members = Set(s.enrolled.map(catalog.currentID)).intersection(available)
-                XCTAssertEqual(updated.additionIDs, Set(s.additionIDs.map(catalog.currentID)), label)
-                XCTAssertEqual(updated.exams.map(\.id), s.exams.map(\.id), label)
+                let examIDs = expectedExams.flatMap(\.items).compactMap(\.wordID)
+                let members = Set((Array(expectedAdditions) + examIDs).map(catalog.currentID)).intersection(available)
+                XCTAssertEqual(updated.additionIDs, Set(expectedAdditions.map(catalog.currentID)), label)
+                XCTAssertEqual(updated.exams.map(\.id), expectedExams.map(\.id), label)
                 XCTAssertEqual(updated.exams.flatMap(\.items).compactMap(\.wordID),
-                               s.exams.flatMap(\.items).compactMap(\.wordID).map(catalog.currentID), label)
+                               examIDs.map(catalog.currentID), label)
                 XCTAssertEqual(updated.normalMinutes, s.normalMinutes)
                 XCTAssertEqual(updated.todayMinutes, s.todayMinutes)
                 XCTAssertEqual(updated.todayCompleted, count, label)
@@ -159,6 +180,23 @@ final class BackupTests: XCTestCase {
                         XCTAssertEqual(got.lastReview, want.lastReview, "\(label) \(id)")
                         XCTAssertEqual(got.delayedSuccesses, want.delayedSuccesses, "\(label) \(id)")
                     }
+                }
+                if catalog.words.first?.id == "both" {
+                    let combined = try XCTUnwrap(catalog.words.first)
+                    let renamed = StudyExam(id: exam.id, name: "合義後複習", deadline: exam.deadline,
+                                            timeZoneID: exam.timeZoneID, items: [.init(term: combined.word, wordID: combined.id)])
+                    try updated.saveExam(renamed)
+                    try updated.removeAdditions([combined.id])
+                    try updated.addFromDictionary(combined)
+                    expectedAdditions.subtract([words[0].id, words[1].id])
+                    expectedAdditions.insert("verb")
+                    expectedExams = [StudyExam(id: renamed.id, name: renamed.name, deadline: renamed.deadline,
+                                               timeZoneID: renamed.timeZoneID, items: [.init(term: combined.word, wordID: "verb")])]
+                } else if catalog.words.first?.id == "verb" {
+                    let exam = try XCTUnwrap(updated.exams.first)
+                    XCTAssertEqual(exam.name, "合義後複習", label)
+                    XCTAssertEqual(updated.examEnrollmentIDs, ["verb"], label)
+                    XCTAssertTrue(exam.progress(memory: updated.memory, at: clock, availableIDs: available).missing.isEmpty, label)
                 }
             }
         }
@@ -294,7 +332,7 @@ final class BackupTests: XCTestCase {
                                       DictionarySense(third)], version: "middle")
         let final = help("final", "動詞・名詞"), restoredAdjective = words[4], restoredPerson = words[5]
         let latest = Catalog(senses: [DictionarySense(final, replaces: [merged.id, verb.id, noun.id, third.id]),
-                                      DictionarySense(restoredAdjective, replaces: [adjective.id]),
+                                      DictionarySense(restoredAdjective, replaces: [adjective.id, combined.id]),
                                       DictionarySense(restoredPerson, replaces: [person.id])], version: "latest")
         let source = store("source", catalog: old)
         let session = try source.open()
@@ -321,7 +359,8 @@ final class BackupTests: XCTestCase {
                                   date: now, delaySeconds: 0, day: resumed.plan.savedDay(containing: now))
         try resumed.record(.shown(prompt))
         try resumed.answer(combined.id, for: prompt.id)
-        XCTAssertNotNil(resumed.memory.status(combined.id, direction: choice.direction, at: now).lastReview)
+        let reviewedAt = try XCTUnwrap(resumed.feedback?.date)
+        XCTAssertEqual(resumed.memory.status(combined.id, direction: choice.direction, at: now).lastReview, reviewedAt)
         let backup = try StudyBackup(data: intermediate.export())
         XCTAssertTrue(try records(backup).starts(with: records(before)))
         let updated = store("source", catalog: latest)
@@ -332,9 +371,9 @@ final class BackupTests: XCTestCase {
             XCTAssertEqual(s.todayCompleted, 1)
             XCTAssertEqual(s.answers.map(\.presentationID), [prompt.id])
             XCTAssertNil(s.memory.status(restoredPerson.id, direction: choice.direction, at: now).lastReview)
-            XCTAssertNil(s.memory.status(restoredAdjective.id, direction: choice.direction, at: now).lastReview)
+            XCTAssertEqual(s.memory.status(restoredAdjective.id, direction: choice.direction, at: now).lastReview, reviewedAt)
             XCTAssertEqual(s.memory.lastExposure(restoredPerson.id), session.memory.lastExposure(person.id))
-            XCTAssertNil(s.memory.lastExposure(restoredAdjective.id))
+            XCTAssertEqual(s.memory.lastExposure(restoredAdjective.id), reviewedAt)
             XCTAssertEqual(Set(s.queue.map(\.id)), [final.id, restoredAdjective.id, restoredPerson.id])
         }
     }
@@ -353,7 +392,7 @@ final class BackupTests: XCTestCase {
         let now = Date()
         try study.add([verb])
         try study.add([noun])
-        try study.undoAddition()
+        try study.removeAdditions([noun.id])
         try study.add([noun] + other)
         try study.saveExam(StudyExam(id: UUID(), name: "Test", deadline: now.addingTimeInterval(86400), timeZoneID: "UTC",
                                      items: [verb, noun].map { ExamItem(term: $0.word, wordID: $0.id) }))
@@ -587,12 +626,12 @@ final class BackupTests: XCTestCase {
         }
     }
 
-    func testUndoAcrossCatalogRemovalPreservesOrderAndDoesNotAuthorizeLaterPlans() throws {
+    func testRemovalAcrossCatalogUpdatePreservesOrderAndDoesNotAuthorizeLaterPlans() throws {
         let old = try store("source").open()
         let removed = words[0]
         try old.add([removed])
         try old.prepareToday()
-        try old.undoAddition()
+        try old.removeAdditions([removed.id])
         let revised = Catalog(words: Array(words.dropFirst()), version: "revised")
         let updated = store("source", catalog: revised)
         let reopened = try updated.open()
@@ -604,8 +643,7 @@ final class BackupTests: XCTestCase {
         let result = try target.open()
         XCTAssertEqual(try StudyBackup(data: target.export()).events, backup.events)
         XCTAssertEqual(result.queue, [words[2], words[1]])
-        XCTAssertEqual(result.undoableIDs, [words[2].id, words[1].id])
-        try result.undoAddition()
+        try result.removeAdditions([words[2].id, words[1].id])
         XCTAssertTrue(try target.open().enrolled.isEmpty)
         var invalid = backup
         invalid.events.append(try JSONEncoder().encode(StudyEvent.planned(day: result.plan.savedDay(containing: Date()), order: [removed.id])))

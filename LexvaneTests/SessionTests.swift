@@ -266,7 +266,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(replay.current?.id, study.current?.id)
     }
 
-    private func undoInterveningWords(count: Int) throws -> StudySession {
+    private func removeInterveningWords(count: Int) throws -> StudySession {
         let study = try session()
         let order = Array(words.prefix(count))
         try study.add(Array(order.prefix(2) + order.dropFirst(4)))
@@ -276,40 +276,25 @@ final class SessionTests: XCTestCase {
         try study.reveal(true, for: card.id)
         try study.rate(false, for: card.id)
         let choice = try show(study)
-        try study.undoAddition()
+        try study.removeAdditions(order[2...3].map(\.id))
         XCTAssertEqual(study.presentation?.id, choice.id)
         return study
     }
 
-    func testUndoRestoresThreeDistinctWordsBeforeRetry() throws {
-        let study = try undoInterveningWords(count: 7)
+    func testRemovalRestoresThreeDistinctWordsBeforeRetry() throws {
+        let study = try removeInterveningWords(count: 7)
         for run in [study, try session()] {
             XCTAssertEqual(run.queue.map(\.word), ["abandon", "borrow", "donate", "expand", "abandon", "hesitate"])
             XCTAssertEqual(run.presentation?.id, study.presentation?.id)
         }
     }
 
-    func testUndoDefersRetryWhenThreeWordsNoLongerFit() throws {
-        let study = try undoInterveningWords(count: 5)
+    func testRemovalDefersRetryWhenThreeWordsNoLongerFit() throws {
+        let study = try removeInterveningWords(count: 5)
         for run in [study, try session()] {
             XCTAssertEqual(run.queue.map(\.word), ["abandon", "borrow", "donate"])
             XCTAssertEqual(run.forecastQueue(at: now).nextPriority[words[0].id], .englishToChinese)
         }
-    }
-
-    func testUndoOnlyOffersAdditionsInTheCurrentCatalog() throws {
-        let unavailable = words[0]
-        let available = words[1]
-        let study = try session()
-        try study.add([unavailable])
-        let otherCatalog = Catalog(words: [available], version: "updated")
-        let switched = try session(catalog: otherCatalog)
-        XCTAssertTrue(switched.enrolled.isEmpty)
-        XCTAssertTrue(switched.undoableIDs.isEmpty)
-        try switched.undoAddition()
-        let original = try session()
-        XCTAssertEqual(original.enrolled, [unavailable.id])
-        XCTAssertEqual(original.undoableIDs, [unavailable.id])
     }
 
     func testUpdateKeepsAdjustedBudgetAndDiscardsRetry() throws {
@@ -354,13 +339,32 @@ final class SessionTests: XCTestCase {
         }
     }
 
-    func testUndoAllDoesNotCountEmptyDaysTowardUsageReminder() throws {
-        let study = try session()
+    func testExamReplacementKeepsRecentUsageAndFinalRemovalClearsItAcrossUpdates() throws {
+        var study = try session()
+        var exam = StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
+                             items: [.init(term: words[0].word, wordID: words[0].id)])
+        try study.saveExam(exam)
+        for _ in 0..<14 {
+            try study.startActivity()
+            now.addTimeInterval(60)
+            try study.stopActivity()
+            now.addTimeInterval(86400 - 60)
+        }
+        XCTAssertEqual(study.recentUsage.seconds, 60)
+        XCTAssertTrue(study.recentUsage.remind)
+        exam.items = [.init(term: words[1].word, wordID: words[1].id)]
+        try study.saveExam(exam)
+        XCTAssertEqual(study.recentUsage.seconds, 60)
+        XCTAssertTrue(study.recentUsage.remind)
+        let revised = updatedCatalog()
+        study = try session(catalog: revised)
+        XCTAssertEqual(study.recentUsage.seconds, 60)
+        XCTAssertTrue(study.recentUsage.remind)
         try study.add(words)
-        try study.undoAddition()
-        now.addTimeInterval(14 * 86400)
+        try study.removeExam(exam.id)
+        try study.removeAdditions(words.map(\.id))
         try study.add(words)
-        for run in [study, try session()] {
+        for run in [study, try session(catalog: revised), try session()] {
             XCTAssertNil(run.recentUsage.seconds)
             XCTAssertFalse(run.recentUsage.remind)
         }

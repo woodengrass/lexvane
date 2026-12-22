@@ -35,43 +35,6 @@ final class StudyTests: XCTestCase {
                        [took, tool])
     }
 
-    func testDictionaryUndoPersistsAndProtectsPracticeAndExam() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let words = Array(StudyWord.previewWords.prefix(5))
-        let catalog = Catalog(words: words, version: "test")
-        let session = try StudySession(catalog: catalog, url: url)
-        try session.add([words[0]])
-        try session.undoAddition()
-        let reopened = try StudySession(catalog: catalog, url: url)
-        XCTAssertEqual(reopened.todayTarget, 0)
-        XCTAssertNil(reopened.current)
-        try reopened.add([words[0]])
-        try reopened.add(words)
-        try reopened.record(.planned(day: reopened.plan.savedDay(containing: reopened.now()),
-                                     order: words.reversed().map(\.id), target: 10))
-        let first = try XCTUnwrap(reopened.current)
-        try reopened.present(first)
-        let id = try XCTUnwrap(reopened.presentation?.id)
-        try reopened.reveal(true, for: id)
-        try reopened.rate(true, for: id)
-        try reopened.prepareNext()
-        let second = try XCTUnwrap(reopened.current)
-        try reopened.present(second)
-        let active = try XCTUnwrap(reopened.presentation?.id)
-        let exam = try XCTUnwrap(words.last { ![words[0], first, second].contains($0) })
-        try reopened.saveExam(StudyExam(id: UUID(), name: "Quiz", deadline: .distantFuture, timeZoneID: "UTC",
-                                        items: [ExamItem(term: exam.word, wordID: exam.id)]))
-        try reopened.undoAddition()
-        let restored = try StudySession(catalog: catalog, url: url)
-        let kept = Set([words[0], first, second, exam])
-        XCTAssertEqual(Set(restored.enrolledWords), kept)
-        XCTAssertEqual(Set(restored.queue), kept)
-        XCTAssertEqual(restored.presentation?.id, active)
-        XCTAssertEqual(restored.queue[restored.index], second)
-        XCTAssertTrue(restored.undoableIDs.isEmpty)
-    }
-
     func testAliasPrefixAndExactBatch() {
         let catalog = Catalog(words: [entry], version: "test")
         XCTAssertEqual(catalog.search(" TOo "), [entry])
