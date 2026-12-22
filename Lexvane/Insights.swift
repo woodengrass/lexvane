@@ -36,6 +36,24 @@ struct StudyInsights: Codable, Sendable {
     private(set) var reminded: Date?
     private var deferred: Date?
 
+    mutating func resolveSenses(_ resolve: (String) -> String) {
+        var combined = [String: Lookup]()
+        for id in lookups.keys.sorted() {
+            let key = resolve(id)
+            var lookup = lookups[id]!
+            if let other = combined[key] {
+                lookup.days = Array(Set(other.days + lookup.days).sorted().suffix(3))
+                lookup.dismissed = [other.dismissed, lookup.dismissed].compactMap { $0 }.max()
+                if other.latest > lookup.latest {
+                    lookup.latest = other.latest
+                    lookup.enrolled = other.enrolled
+                }
+            }
+            combined[key] = lookup
+        }
+        lookups = combined
+    }
+
     mutating func rebaseDays(_ local: (Date) -> Date) {
         plans = Dictionary(plans.map { (local($0.key), $0.value) }, uniquingKeysWith: { _, latest in latest })
         budgetChange = budgetChange.map(local)

@@ -107,6 +107,7 @@ private struct BackupReplay {
     private let legacySameCatalog: Bool
     private var historical = Set<String>()
     private var unverified = Set<String>()
+    private var needsSuccessor = Set<String>()
     private var shown = Set<UUID>()
 
     init(catalog: Catalog, backup: StudyBackup?) {
@@ -119,8 +120,11 @@ private struct BackupReplay {
         legacySameCatalog = backup?.unavailableAtExport == nil && backup?.catalogVersion == catalog.version
     }
 
-    func finish() throws {
-        guard unverified.isEmpty else { throw BackupFailure.incompatible }
+    func finish(_ session: StudySession) throws {
+        // An earlier edition's transition may be the only link from a
+        // predecessor to a second-generation successor.
+        guard unverified.isEmpty, needsSuccessor.allSatisfy({ available.contains(session.studyID($0)) })
+        else { throw BackupFailure.incompatible }
     }
 
     mutating func validate(_ session: StudySession, _ event: StudyEvent) throws {
@@ -134,12 +138,15 @@ private struct BackupReplay {
         // in event order without putting them back in the current study queue.
         for id in event.enrollmentIDs where !available.contains(session.catalog.currentID(id)) {
             if historical.insert(id).inserted && !knownUnavailable.contains(id) {
-                guard legacySameCatalog else { throw BackupFailure.incompatible }
-                // For legacy files require an earlier version's question or a valid undo.
-                unverified.insert(id)
+                if legacySameCatalog {
+                    // For legacy files require an earlier version's question or a valid undo.
+                    unverified.insert(id)
+                } else {
+                    needsSuccessor.insert(id)
+                }
             }
         }
-        func enrolled(_ id: String) -> Bool { session.enrolled.contains(session.catalog.currentID(id)) || historical.contains(id) }
+        func enrolled(_ id: String) -> Bool { session.enrolled.contains(session.studyID(id)) || historical.contains(id) }
         let current = session.presentation
         switch event {
         case .added(_, _, let count, _, _):
@@ -162,7 +169,7 @@ private struct BackupReplay {
         case .todayBudget(let minutes, _, let count):
             if let minutes { try require((1...1440).contains(minutes)) }
             try checkTarget(count)
-        case .planned(_, let order, let count, _, _, _, _, let runs):
+        case .planned(_, let order, let count, _, _, _, _, let runs, _):
             try checkTarget(count)
             if let order { try require(order.allSatisfy(enrolled)) }
             for run in runs ?? [] {
@@ -238,7 +245,7 @@ struct StudyStore: Sendable {
         var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
             let rows = """
-                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.id = 1 AND p.event = e.id
+                SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
                 WHERE e.expires IS NULL OR e.expires > unixepoch() ORDER BY e.id
                 """
             try withStatement(db, sql: rows) { statement in
@@ -293,7 +300,7 @@ struct StudyStore: Sendable {
             let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
                                            populate: { try backup?.populate($0) },
                                            validateReplay: { try replay.validate($0, $1) })
-            try replay.finish()
+            try replay.finish(session)
             return session
         } catch {
             try discardStaging()
