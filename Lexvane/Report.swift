@@ -206,6 +206,7 @@ struct ReportButton: View {
     let target: ReportTarget
     let version: String
     var title = "回報錯誤"
+    var iconOnly = false
     @State private var showing = false
 
     var body: some View {
@@ -215,6 +216,9 @@ struct ReportButton: View {
             Group {
                 if case .entry = target {
                     ReportFlag(title: title) { showing = true }
+                } else if iconOnly {
+                    ReportFlag(title: title) { showing = true }
+                        .buttonStyle(.borderless)
                 } else {
                     Button(title, systemImage: "flag") { showing = true }
                 }

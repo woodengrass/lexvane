@@ -409,22 +409,45 @@ private struct EntryView: View {
     }
 }
 
+struct UnlistedExamTerm: View {
+    let term: String
+    let reportVersion: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(term).font(.headline)
+                Text("未收錄").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            if let reportVersion {
+                ReportButton(target: .missing(term), version: reportVersion, title: "回報缺詞：\(term)", iconOnly: true)
+            }
+        }
+    }
+}
+
 struct ImportSenseRow: View {
     let row: Catalog.ImportRow
     var existing: Set<String> = []
     var unavailable = false
+    var missingReportVersion: String? = nil
     let select: (Set<String>) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.term)
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
             if unavailable {
-                Text("未收錄").font(.subheadline).foregroundStyle(.secondary)
-            } else if row.selected.isEmpty {
-                Text("未選取").font(.subheadline).foregroundStyle(.secondary)
+                UnlistedExamTerm(term: row.term, reportVersion: missingReportVersion)
+            } else {
+                Text(row.term)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+                if row.selected.isEmpty {
+                    Text("未選取").font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             ForEach(row.core) { sense($0) }
             if !row.other.isEmpty {

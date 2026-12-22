@@ -3,6 +3,13 @@ import Foundation
 struct ExamItem: Codable, Hashable {
     let term: String
     let wordID: String?
+    var connectedByUpdate: Bool? = nil
+}
+
+struct ExamTermConnection: Codable {
+    let term: String
+    // Nil when the selected sense already has a row in the exam.
+    let wordID: String?
 }
 
 struct StudyExam: Codable, Identifiable, Hashable {
@@ -28,6 +35,23 @@ struct StudyExam: Codable, Identifiable, Hashable {
     }
 
     func isActive(at date: Date) -> Bool { date < deadline }
+
+    func connections(in catalog: Catalog) -> [ExamTermConnection] {
+        var enrolled = Set(items.compactMap { $0.wordID.map(catalog.currentID) })
+        return items.compactMap { item in
+            guard item.wordID == nil,
+                  let word = catalog.importRow(item.term, selecting: nil).selectedWords.first else { return nil }
+            return ExamTermConnection(term: item.term, wordID: enrolled.insert(word.id).inserted ? word.id : nil)
+        }
+    }
+
+    mutating func applyConnections(_ connections: [ExamTermConnection]) {
+        let byTerm = Dictionary(connections.map { ($0.term, $0) }, uniquingKeysWith: { first, _ in first })
+        items = items.compactMap { item in
+            guard item.wordID == nil, let connection = byTerm[item.term] else { return item }
+            return connection.wordID.map { ExamItem(term: item.term, wordID: $0, connectedByUpdate: true) }
+        }
+    }
 
     func progress(memory: MemoryModel, at date: Date, availableIDs: Set<String>? = nil) -> ExamProgress {
         var result = ExamProgress(total: items.count)
@@ -112,7 +136,7 @@ struct ExamScope {
             guard seen.insert(key).inserted else { return nil }
             let kept = saved[key]
             let words = kept?.compactMap { $0.wordID.flatMap { entries[$0] } } ?? []
-            // Re-entering an unlisted spelling can resolve it. Opening an old exam never does.
+            // Editing keeps saved selections unless the learner re-enters or selects a missing term.
             let keepSelection = kept != nil && (!words.isEmpty || !inputKeys.contains(key))
             let selected = selections[key] ?? (keepSelection ? Set(words.map(\.id)) : nil)
             return catalog.importRow(term, selecting: selected, including: words)
