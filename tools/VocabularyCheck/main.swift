@@ -40,6 +40,84 @@ private struct Summary: Encodable {
     let directions: [String: Totals]
 }
 
+private enum SurfaceClue: String {
+    case initial = "唯一首字母"
+    case alphabeticalOutlier = "A–Z 排序異項"
+    case alphabeticalFirst = "字典序最前"
+    case alphabeticalLast = "字典序最後"
+    case alphabeticalEnds = "字典序兩端"
+    case shortest = "最短選項"
+    case longest = "最長選項"
+    case semicolonOutlier = "分號有無的少數選項"
+    case listCommaOutlier = "頓號有無的少數選項"
+
+    static func applicable(to direction: Exercise.Direction) -> [Self] {
+        switch direction {
+        case .englishToChinese: [.shortest, .longest, .semicolonOutlier, .listCommaOutlier]
+        case .chineseToEnglish:
+            [.initial, .alphabeticalOutlier, .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds, .shortest, .longest]
+        }
+    }
+
+    func guesses(from labels: [String]) -> [Int] {
+        let indices = labels.indices
+        switch self {
+        case .initial:
+            let initials = labels.map { $0.lowercased().first(where: \.isLetter) }
+            let groups = Dictionary(grouping: indices, by: { initials[$0] })
+            return indices.filter { index in
+                guard let initial = initials[index] else { return false }
+                return groups[initial]?.count == 1
+            }
+        case .alphabeticalOutlier:
+            let words = labels.map { $0.lowercased() }
+            func isSorted(_ words: [String]) -> Bool {
+                zip(words, words.dropFirst()).allSatisfy { $0 <= $1 }
+            }
+            guard !isSorted(words) else { return [] }
+            // Without the outlier, the other options stay in displayed A–Z order.
+            return indices.filter { omitted in
+                var remaining = words
+                remaining.remove(at: omitted)
+                return isSorted(remaining)
+            }
+        case .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds:
+            let words = labels.map { $0.lowercased() }
+            let first = self == .alphabeticalLast ? nil : words.min()
+            let last = self == .alphabeticalFirst ? nil : words.max()
+            return indices.filter { words[$0] == first || words[$0] == last }
+        case .shortest, .longest:
+            let lengths = labels.map(\.count)
+            let extreme = self == .shortest ? lengths.min() : lengths.max()
+            return indices.filter { lengths[$0] == extreme }
+        case .semicolonOutlier, .listCommaOutlier:
+            let marks: [Character] = self == .semicolonOutlier ? ["；", ";"] : ["、"]
+            let marked = indices.filter { index in marks.contains(where: labels[index].contains) }
+            let unmarked = indices.filter { !marked.contains($0) }
+            if marked.count == unmarked.count { return [] }
+            return marked.count < unmarked.count ? marked : unmarked
+        }
+    }
+}
+
+private struct ClueScore {
+    var expectedCorrect = 0.0
+    var narrowed = 0
+
+    mutating func record(_ guesses: [Int], answer: Int, optionCount: Int) {
+        if guesses.isEmpty {
+            expectedCorrect += 1.0 / Double(optionCount)
+        } else {
+            if guesses.count < optionCount { narrowed += 1 }
+            if guesses.contains(answer) { expectedCorrect += 1.0 / Double(guesses.count) }
+        }
+    }
+}
+
+private struct SurfaceClueFailure: Error, CustomStringConvertible {
+    let description = "選擇題表面線索洩題：請依上列超標方向與線索檢查干擾項抽樣或選項排列，修正後重跑 make check-vocabulary。"
+}
+
 private func check(_ path: String) throws {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -64,6 +142,8 @@ private func check(_ path: String) throws {
     var searchable = 0
     var withExclusions = 0
     var totals = [String: Totals]()
+    var clueScores = [Exercise.Direction: [SurfaceClue: ClueScore]]()
+    let directions: [Exercise.Direction] = [.englishToChinese, .chineseToEnglish]
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     func emit(_ row: some Encodable) throws {
@@ -87,7 +167,7 @@ private func check(_ path: String) throws {
         searchable += 1
         let excluded = word.excludedOptionIDs ?? []
         if !excluded.isEmpty { withExclusions += 1 }
-        for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+        for direction in directions {
             func make(paused: Set<Exercise.QuestionID>) -> Exercise {
                 Exercise.make(entry: word, words: catalog.words, step: 0, choiceCount: count,
                               paused: paused, mode: .choice, direction: direction, cache: cache)
@@ -117,11 +197,16 @@ private func check(_ path: String) throws {
                 totals[direction.rawValue, default: Totals()].cards[cause, default: 0] += 1
             } else {
                 let options = Set(ids)
-                guard options.count == count, ids.count == count, options.contains(word.id),
+                guard options.count == count, ids.count == count, let answer = ids.firstIndex(of: word.id),
                       !paused.contains(question.questionID),
                       question.options.allSatisfy({ options.isDisjoint(with: $0.excludedOptionIDs ?? []) })
                 else { throw VocabularyPack.Invalid.exclusion(word.id) }
                 totals[direction.rawValue, default: Totals()].choices += 1
+                let labels = direction == .englishToChinese ? chineseLabels : question.options.map(question.label(for:))
+                for clue in SurfaceClue.applicable(to: direction) {
+                    clueScores[direction, default: [:]][clue, default: ClueScore()]
+                        .record(clue.guesses(from: labels), answer: answer, optionCount: count)
+                }
             }
             try emit(Result(id: word.id, word: word.word, partOfSpeech: word.partOfSpeech, meaning: word.meaning,
                             searchable: visible, missingAliases: missing, direction: direction, mode: question.mode,
@@ -129,8 +214,37 @@ private func check(_ path: String) throws {
         }
     }
     try emit(Summary(version: catalog.version, policyVersion: policy.policyVersion, choiceCount: count,
-                     entries: Set(catalog.dictionary.values.map(\.id)).count, senses: catalog.words.count, searchable: searchable,
-                     sensesWithExclusions: withExclusions, withdrawnQuestions: paused.count, directions: totals))
+                      entries: Set(catalog.dictionary.values.map(\.id)).count, senses: catalog.words.count, searchable: searchable,
+                      sensesWithExclusions: withExclusions, withdrawnQuestions: paused.count, directions: totals))
+    try reportClues(directions: directions, totals: totals, scores: clueScores, choiceCount: count)
+}
+
+private func reportClues(directions: [Exercise.Direction], totals: [String: Totals],
+                         scores: [Exercise.Direction: [SurfaceClue: ClueScore]], choiceCount: Int) throws {
+    let minimumQuestions = 200
+    let chance = 1.0 / Double(choiceCount)
+    let limit = chance + 0.10
+    func percent(_ rate: Double) -> String { String(format: "%.2f%%", rate * 100) }
+    func report(_ line: String) throws {
+        try FileHandle.standardError.write(contentsOf: Data((line + "\n").utf8))
+    }
+    try report("QA42 選擇題表面線索：隨機基準 \(percent(chance))，每方向至少 \(minimumQuestions) 題且超過 \(percent(limit)) 才報錯。無線索均猜，平手在候選項中均猜。")
+    var failed = false
+    for direction in directions {
+        let questions = totals[direction.rawValue]?.choices ?? 0
+        let sampleNote = questions < minimumQuestions ? "（樣本不足，不判定）" : ""
+        var results = [String]()
+        for clue in SurfaceClue.applicable(to: direction) {
+            guard let score = scores[direction]?[clue] else { continue }
+            let rate = score.expectedCorrect / Double(questions)
+            let exceeds = questions >= minimumQuestions && rate > limit
+            failed = failed || exceeds
+            let flag = exceeds ? "，超標" : ""
+            results.append("\(clue.rawValue) \(percent(rate))（縮小範圍 \(score.narrowed) 題\(flag)）")
+        }
+        try report("\(direction.rawValue) \(questions) 題\(sampleNote)：\(results.isEmpty ? "無選擇題" : results.joined(separator: "、"))")
+    }
+    if failed { throw SurfaceClueFailure() }
 }
 
 private struct LookupFailure: Error, CustomStringConvertible {

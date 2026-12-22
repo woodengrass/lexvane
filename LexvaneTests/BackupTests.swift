@@ -441,7 +441,8 @@ final class BackupTests: XCTestCase {
         try session.rate(false, for: card.id)
         try session.present(XCTUnwrap(session.current))
         let question = try XCTUnwrap(session.presentation)
-        let wrong = try XCTUnwrap(question.exercise.options.first { $0.id != question.exercise.entry.id })
+        // Withdrawing an enrolled word without a correction is rejected, so use a distractor outside the plan.
+        let wrong = try XCTUnwrap(question.exercise.options.first { !session.enrolled.contains($0.id) })
         try session.answer(wrong.id, for: question.id)
         let lookup = try XCTUnwrap(words.last)
         try session.open(lookup, at: date)

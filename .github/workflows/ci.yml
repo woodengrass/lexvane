@@ -35,7 +35,8 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          changes=$(git diff --name-only "$BEFORE" HEAD -- services/reports/)
+          # A fix to the deploy job must also deliver changes that job failed to deploy.
+          changes=$(git diff --name-only "$BEFORE" HEAD -- services/reports/ .github/workflows/ci.yml)
           if [[ -n "$changes" ]]; then echo "reports=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v7.2.0
         with:
@@ -121,7 +122,8 @@ jobs:
   deploy:
     name: Deploy reports Worker
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.reports == 'true'
+    # Without a status function, the skipped UI job upstream would skip this job too.
+    if: ${{ !cancelled() && needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.reports == 'true' }}
     permissions:
       contents: read
       pull-requests: read

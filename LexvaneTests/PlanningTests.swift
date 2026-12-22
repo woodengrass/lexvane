@@ -241,6 +241,177 @@ final class PlanningTests: XCTestCase {
         XCTAssertEqual(ranked.prefix(6).filter { !recent.contains($0.id) }.count, 1)
     }
 
+    private func option(_ word: String, _ meaning: String) -> StudyWord {
+        StudyWord(id: "\(word):\(meaning)", word: word, aliases: [], partOfSpeech: "名詞",
+                  meaning: meaning, example: "", translation: "")
+    }
+
+    func testEnglishOptionsShareInitialAndLengthWhenPossible() {
+        let entry = option("Delta", "三角洲")
+        let peers = ["dance", "debut", "delay", "depth", "diary", "doubt", "draft", "dream"]
+        let others = ["cable", "camel", "cargo", "chair", "cloud", "day", "development"]
+        let catalog = (others + peers).map { option($0, "義\($0)") } + [entry]
+        let cache = Exercise.OptionCache()
+        for step in 0..<12 {
+            let question = Exercise.make(entry: entry, words: catalog, step: step, mode: .choice,
+                                         direction: .chineseToEnglish, cache: cache)
+            let labels = question.options.map(\.word)
+            XCTAssertEqual(Set(labels).intersection(peers).count, 3, "\(labels)")
+        }
+    }
+
+    func testScarceInitialDoesNotSingleOutTheAnswer() {
+        let entry = option("desk", "書桌")
+        let others = ["cake", "camp", "card", "cart", "case", "coat", "apple", "bone", "fish"]
+        let catalog = [entry] + others.map { option($0, "義\($0)") }
+        for (pool, distinct) in [(catalog, 4), (Array(catalog.dropLast(2)), 3)] {
+            let cache = Exercise.OptionCache()
+            for step in 0..<12 {
+                let question = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                             direction: .chineseToEnglish)
+                let labels = question.options.map(\.word)
+                XCTAssertEqual(Set(labels.map(\.first)).count, distinct, "\(labels)")
+                XCTAssertEqual(Exercise.choiceLength(entry: entry, words: pool, step: step, choiceCount: 4,
+                                                     direction: .chineseToEnglish, cache: cache),
+                               labels.reduce(0) { $0 + $1.count })
+            }
+        }
+    }
+
+    func testSparseInitialsAppearAsDistractorsInEachOthersQuestions() {
+        let sparse = ["queer", "quick", "quiet", "ivory", "jolly", "young"]
+        let nearby = ["inside", "immune", "insect", "junior", "joyous", "joyful", "yearly", "yellow", "yogurt"]
+        let dense = ["a", "b", "c", "d"].flatMap { initial in (10..<25).map { "\(initial)rd\($0)" } }
+        let pool = (sparse + nearby + dense).map { option($0, "義\($0)") }
+        let cache = Exercise.OptionCache()
+        for entry in pool.prefix(sparse.count) {
+            let q = Exercise.make(entry: entry, words: pool, step: 0, mode: .choice,
+                                  direction: .chineseToEnglish, cache: cache)
+            let labels = q.options.map(\.word)
+            XCTAssertEqual(Set(labels.compactMap(\.first)), ["q", "i", "j", "y"], "\(entry.word): \(labels)")
+            XCTAssertEqual(Set(labels.map(\.count)), [5])
+        }
+    }
+
+    func testMixedQuestionsCanChangeOptionsAfterPausingAGroup() {
+        let sparse = ["nice", "sure", "true", "very"].map { option($0, "義\($0)") }
+        let dense = ["a", "b", "c", "d"].flatMap { initial in
+            (10..<20).map { option("\(initial)x\($0)", "義\(initial)\($0)") }
+        }
+        let pool = sparse + dense
+        let cache = Exercise.OptionCache()
+        for entry in sparse {
+            func question(_ step: Int, paused: Set<Exercise.QuestionID> = []) -> Exercise {
+                Exercise.make(entry: entry, words: pool, step: step, paused: paused, mode: .choice,
+                              direction: .chineseToEnglish, cache: cache)
+            }
+            let first = question(0)
+            XCTAssertEqual(first.mode, .choice, entry.word)
+            let remaining = (0..<8).map { question($0, paused: [first.questionID]) }
+            XCTAssertTrue(remaining.contains {
+                $0.mode == .choice && Set($0.options.map(\.word)) != Set(first.options.map(\.word))
+            }, "\(entry.word): \(remaining.map(\.mode))")
+        }
+    }
+
+    func testEnglishDistractorsCannotHideOverlappingSenses() {
+        let entry = option("yearly", "每年的")
+        let others = ["bright", "gentle", "lovely"].flatMap { prefix in
+            (1...5).map { option("\(prefix)\($0)", "\(prefix)義\($0)") }
+        }
+        let pool = [entry, option("yellow", "黃色的"), option("young", "年輕的、年幼的"),
+                    option("young", "剛起步的"), option("youthful", "年輕的、充滿青春活力的"),
+                    option("yielding", "柔軟的")] + others
+        // Keep a second pair inside a single length so length matching alone cannot pass.
+        let short = [option("cute", "可愛的"), option("cold", "寒冷的"), option("core", "核心的"),
+                     option("cool", "涼爽的"), option("cool", "冷靜的"),
+                     option("calm", "冷靜的"), option("calm", "風平浪靜的")]
+        for (words, first, second) in [(pool, "young", "youthful"), (short, "cool", "calm")] {
+            let cache = Exercise.OptionCache()
+            for step in 0..<16 {
+                let q = Exercise.make(entry: words[0], words: words, step: step, mode: .choice,
+                                      direction: .chineseToEnglish, cache: cache)
+                let labels = q.options.map(\.word)
+                XCTAssertEqual(labels.count, 4)
+                XCTAssertFalse(labels.contains(first) && labels.contains(second), "\(labels)")
+            }
+        }
+    }
+
+    func testEnglishAnswerCannotHideAnOverlapWithADistractor() {
+        let entry = option("cool", "涼爽的")
+        let pool = [entry, option("cool", "冷靜的"), option("calm", "冷靜的"), option("calm", "風平浪靜的"),
+                    option("cold", "寒冷的"), option("cute", "可愛的"), option("clean", "乾淨的")]
+        let cache = Exercise.OptionCache()
+        for step in 0..<16 {
+            let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                  direction: .chineseToEnglish, cache: cache)
+            XCTAssertEqual(Set(q.options.map(\.word)), ["cool", "cold", "cute", "clean"])
+        }
+    }
+
+    func testConflictingInitialGroupSharesMixedQuestionsWithItsDistractors() {
+        let sparse = [option("yearly", "每年的"), option("yellow", "黃色的"),
+                      option("young", "年輕的"), option("younger", "年輕的、年紀較小的")]
+        let others = ["br", "gr", "lo", "ma", "no", "po", "re", "su"].flatMap { prefix in
+            (1...5).map { option("\(prefix)ght\($0)", "\(prefix)義\($0)") }
+        }
+        let pool = sparse + others
+        let cache = Exercise.OptionCache()
+        var mixed = 0, correct = 0
+        for step in 0..<8 {
+            for entry in pool {
+                let q = Exercise.make(entry: entry, words: pool, step: step, mode: .choice,
+                                      direction: .chineseToEnglish, cache: cache)
+                let initials = q.options.map { $0.word.first }
+                if initials.contains("y") && Set(initials).count == 4 {
+                    mixed += 1
+                    if entry.word.first == "y" { correct += 1 }
+                }
+            }
+        }
+        XCTAssertEqual(correct, 8 * sparse.count)
+        XCTAssertEqual(mixed, 4 * correct)
+    }
+
+    func testBothDirectionsMixTheWholeSetIndependentlyOfCatalogOrder() {
+        let catalog = (10..<50).map { option("term\($0)", "釋義\($0)") }
+        let entry = catalog[0]
+        let cache = Exercise.OptionCache()
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            var groups = Set<Exercise.QuestionID>()
+            var orders = Set<[Int]>()
+            var separated = 0
+            for step in 0..<64 {
+                let q = Exercise.make(entry: entry, words: catalog, step: step, mode: .delayed,
+                                      direction: direction, cache: cache)
+                let wrong = q.options.filter { $0 != entry }.map { catalog.firstIndex(of: $0)! }
+                let sorted = wrong.sorted()
+                orders.insert(wrong.map { sorted.firstIndex(of: $0)! })
+                if zip(sorted, sorted.dropFirst()).allSatisfy({ $1 - $0 > 1 }) { separated += 1 }
+                groups.insert(q.questionID)
+            }
+            XCTAssertEqual(orders.count, 6, "\(direction)")
+            XCTAssertGreaterThan(separated, 32, "\(direction)")
+            XCTAssertGreaterThan(groups.count, 40, "\(direction)")
+            XCTAssertEqual(Exercise.make(entry: entry, words: catalog, step: 7, seed: 19, mode: .choice,
+                                         direction: direction, cache: cache),
+                           Exercise.make(entry: entry, words: catalog, step: 7, seed: 19, mode: .choice,
+                                         direction: direction))
+        }
+    }
+
+    func testEnglishOptionsSampleSpellingsAcrossSenses() {
+        let catalog = (10..<22).map { option("term\($0)", "釋義\($0)") }
+            + (1...24).map { option("target", "常見義\($0)") }
+        let cache = Exercise.OptionCache()
+        let appearances = (0..<128).filter { step in
+            Exercise.make(entry: catalog[0], words: catalog, step: step, mode: .choice,
+                          direction: .chineseToEnglish, cache: cache).options.contains { $0.word == "target" }
+        }
+        XCTAssertLessThan(appearances.count, 64)
+    }
+
     func testChineseOptionsShareTheAnswerFormatWhenPossible() {
         let catalog = Catalog.preview.words
         for step in [32, 120, 17] {
@@ -251,6 +422,12 @@ final class PlanningTests: XCTestCase {
                 $0.id != entry.id && $0.meaning.contains("；") == entry.meaning.contains("；")
             }, "\(entry.word): \(question.options.map(\.meaning))")
         }
+        let entry = option("desk", "書桌；桌子")
+        let peers = ["剪刀；剪子", "現金;現款", "小艇；小船", "相片；照片", "燈具；電燈"]
+        let others = ["窗簾", "鉛筆", "牆上的時鐘", "停在路邊的車輛；汽車"]
+        let pool = [entry] + (others + peers).enumerated().map { option("term\($0)", $1) }
+        let question = Exercise.make(entry: entry, words: pool, step: 0, mode: .choice, direction: .englishToChinese)
+        XCTAssertEqual(Set(question.options.map(\.meaning)).intersection(peers).count, 3)
     }
 
     func testOneSidedExclusionAppliesToEitherAnswerAndItsOtherSenses() {
