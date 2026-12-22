@@ -41,6 +41,7 @@ extension VocabularyBatch {
                     guard let sense = senses[key], sense.payload.entryId == id,
                           definition.senseId == nil || definition.senseId == key,
                            sense.payload.parts == definition.parts, sense.payload.nounForm == definition.nounForm,
+                           sense.payload.nounAliases == definition.nounAliases,
                            sense.payload.coreMeaningZhHant == definition.meaning else {
                         throw ContractFailure("published_sense_mismatch:\(key)")
                     }

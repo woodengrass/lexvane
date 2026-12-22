@@ -207,6 +207,21 @@ enum VocabularyBuilder {
         }
         var reviews = try Reviews(root: root, releaseHash: CKHash.sha256Hex(of: releaseData),
                                   simulation: rights.simulation, createAudit: createAudit)
+        // Distinct Chinese glosses can still be translations of the same
+        // synset or dictionary sense. Never use one as a foil for the other.
+        var citedBy = [String: [String]]()
+        for (id, sense) in senses {
+            guard let ref = sense.payload.provenanceRefs.first else { continue }
+            for citation in lessons[ref]?.value.evidence ?? [] {
+                citedBy[citation, default: []].append(id)
+            }
+        }
+        var shared = [String: Set<String>]()
+        for ids in citedBy.values where ids.count > 1 {
+            for id in ids {
+                shared[id, default: []].formUnion(ids.filter { senses[id]?.payload.entryId != senses[$0]?.payload.entryId })
+            }
+        }
         var words: [VocabularyPack.Word] = []
         var headwords = Set<String>()
         for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
@@ -233,7 +248,10 @@ enum VocabularyBuilder {
                 let reviewHash = try reviews.accept(entry: entry, sense: sense, lesson: value, hash: lesson.hash,
                                                     ancestry: ancestry)
                 let noun = s.parts == [.noun] ? s.nounForm : nil
-                let forms = (noun == nil ? baseForms : []) + (noun == nil ? [s.nounForm].compactMap { $0 } : []) + (s.nounAliases ?? [])
+                var forms = noun == nil ? baseForms : []
+                if noun == nil, let form = s.nounForm { forms.append(form) }
+                forms += s.nounAliases ?? []
+                let exclusions = value.excludedSenseIDs + (shared[id] ?? []).subtracting(value.excludedSenseIDs)
                 let usage = try value.usage.labeled { raw in
                     guard let part = PartOfSpeech(rawValue: raw) else { throw ContractFailure("unknown_usage_pos:\(id)") }
                     return part.label
@@ -242,7 +260,7 @@ enum VocabularyBuilder {
                     aliases: forms, partOfSpeech: s.parts.map(\.label).joined(separator: "・"),
                     meaning: s.coreMeaningZhHant, usage: usage,
                     priority: priority, priorityReason: s.priorityReason,
-                    excludedSenseIDs: value.excludedSenseIDs.sorted(), sourceIDs: value.sourceVersions.keys.filter { $0 != "S01" }.sorted(),
+                    excludedSenseIDs: exclusions.sorted(), sourceIDs: value.sourceVersions.keys.filter { $0 != "S01" }.sorted(),
                     reviewSHA256: reviewHash, replaces: ledger.mergedFrom[id], nounForm: s.nounForm))
             }
             guard refs == Set(e.provenanceRefs) else { throw ContractFailure("entry_provenance_mismatch:\(entry.recordId)") }
