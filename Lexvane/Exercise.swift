@@ -346,9 +346,9 @@ struct Exercise: Codable, Equatable {
                     let i = rows[j], candidate = options[i]
                     let cost = inside?.contains(i) == false ? 1 : 0
                     if cost > outside { continue }
-                    // Matching rows are selected first. With just one
-                    // match left and none selected yet, it must be inside.
-                    if cost == 1 && needed == 1 && result.isEmpty { continue }
+                    // An out-of-exam option is easy to eliminate. Only use one
+                    // when every remaining distractor matches the answer's practice state.
+                    if cost == 1 && needed > 0 && needed + result.count < count { continue }
                     if english {
                         guard (candidate.initial == target.initial) == same,
                               same || !result.contains(where: { options[$0].initial == candidate.initial }) else { continue }
@@ -368,7 +368,8 @@ struct Exercise: Codable, Equatable {
                 return false
             }
             for needed in stride(from: min(matching.count, count), through: 1, by: -1) {
-                for outside in 0...(exam == nil ? 0 : 1) where needed <= matchingInside + outside {
+                let canSupplement = exam != nil && count > 1 && needed >= count - 1 && matchingInside >= count - 1
+                for outside in 0...(canSupplement ? 1 : 0) where needed <= matchingInside + outside {
                     for close in [true, false] {
                         if search(needed, outside, true, close) { return result }
                         if english && initials.count >= count && search(needed, outside, false, close) { return result }

@@ -224,9 +224,7 @@ enum VocabularyBuilder {
         }
         var words: [VocabularyPack.Word] = []
         var headwords = Set<String>()
-        // Import seals the editor's array order in senseIds. Batch selection
-        // uses the first foundational sense, even when other tiers interleave.
-        for entry in entries.values.sorted(by: { $0.payload.lemma < $1.payload.lemma }) {
+        for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
             let e = entry.payload
             let key = SearchIndex.normalizeKey(e.lemma)
             guard headwords.insert(key).inserted else { throw ContractFailure("duplicate_headword:\(key)") }
@@ -269,6 +267,9 @@ enum VocabularyBuilder {
         }
         guard senses.isEmpty, lessons.isEmpty, reviews.remaining.isEmpty else { throw ContractFailure("orphan_vocabulary_record") }
         try reviews.validateAudit(words: words)
+        // Stable sorting by article alone preserves the editor's senseIds
+        // order, including the first core sense and interleaved tiers.
+        words.sort { entries[$0.entryID]!.payload.lemma < entries[$1.entryID]!.payload.lemma }
         var index: [String: [String]] = [:]
         // Pack postings follow sense order, even when several entries share a form.
         for word in words {
