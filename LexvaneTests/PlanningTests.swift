@@ -246,6 +246,37 @@ final class PlanningTests: XCTestCase {
                   meaning: meaning, example: "", translation: "")
     }
 
+    func testChoicesKeepTheGlossAfterAQualifierAndUseTheHeadwordsPart() {
+        let act = option("act", "（戲劇的）一幕")
+        let other = [option("book", "書"), option("cat", "貓"), option("desk", "書桌")]
+        let merged = StudyWord(id: "a", word: "adjust", aliases: ["adjustment"], partOfSpeech: "動詞・名詞（adjustment）",
+                               meaning: "調整", example: "", translation: "")
+        let verbs = ["book", "cut", "dance"].map {
+            StudyWord(id: $0, word: $0, aliases: [], partOfSpeech: "動詞", meaning: "義\($0)", example: "", translation: "")
+        }
+        for (target, peers) in [(act, other), (merged, verbs)] {
+            let catalog = Catalog(words: [target] + peers, version: "parts")
+            let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(catalog.words.map(\.id)), exams: [],
+                                                 memory: MemoryModel(), at: now)
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: target, words: catalog.words, step: 0, mode: .choice, direction: direction,
+                                             scope: candidates.snapshot(memory: MemoryModel(), at: now))
+                XCTAssertEqual(Set(question.options.map(\.id)), Set(catalog.words.map(\.id)))
+            }
+        }
+    }
+
+    func testEquivalentChineseOptionsConflictInBothDirections() {
+        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線")] {
+            let target = option("a", left)
+            let group = [target, option("b", right), option("c", "明亮"), option("d", "紅色")]
+            for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
+                let question = Exercise.make(entry: target, words: group, step: 0, mode: .choice, direction: direction)
+                XCTAssertEqual(question.mode, .card, "\(left) / \(right)")
+            }
+        }
+    }
+
     func testEnglishOptionsShareInitialAndLengthWhenPossible() {
         let entry = option("Delta", "三角洲")
         let peers = ["dance", "debut", "delay", "depth", "diary", "doubt", "draft", "dream"]
