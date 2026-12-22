@@ -20,6 +20,46 @@ final class BackupTests: XCTestCase {
         StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
     }
 
+    func testRemovingCompletedPredecessorsBeforeReplanningKeepsThePendingTail() throws {
+        let first = help("verb", "動詞"), second = help("noun", "名詞")
+        let walk = StudyWord(id: "walk", word: "walk", aliases: [], partOfSpeech: "動詞",
+                             meaning: "步行", example: "", translation: "")
+        let stroll = StudyWord(id: "stroll", word: "walk", aliases: [], partOfSpeech: "名詞",
+                               meaning: "散步", example: "", translation: "")
+        let original = [first, walk, second, stroll] + words.prefix(2)
+        let old = Catalog(words: original, version: "before")
+        let new = Catalog(senses: [DictionarySense(help("both", "動詞・名詞"), replaces: [first.id, second.id]),
+                                   DictionarySense(words[2], replaces: [walk.id, stroll.id])]
+                          + words.prefix(2).map { DictionarySense($0) }, version: "after")
+        for count in 1...2 {
+            let source = store("old\(count)", catalog: old)
+            let study = try source.open()
+            try study.add(original)
+            try study.prepareNext()
+            func show(_ word: StudyWord) throws -> UUID {
+                let card = Exercise(entry: word, mode: .card, direction: .englishToChinese, options: [])
+                let shown = Presentation(id: UUID(), exercise: card, version: old.version, date: Date(), delaySeconds: 0)
+                try study.record(.shown(shown))
+                try study.reveal(true, for: shown.id)
+                return shown.id
+            }
+            for word in original.prefix(4) { try study.rate(true, for: show(word)) }
+            let apple = try show(words[0])
+            try study.removeAdditions(original.prefix(count).map(\.id))
+            try study.prepareNext()
+            try study.rate(true, for: apple)
+            if count == 2 { _ = try show(words[1]) }
+            let backup = try StudyBackup(data: source.export())
+            let updated = store("old\(count)", catalog: new)
+            let copy = store("copy\(count)", catalog: new)
+            for session in [try updated.open(history: .recent), try updated.open(), try copy.prepare(backup)] {
+                XCTAssertEqual(session.todayCompleted, 5)
+                XCTAssertEqual(session.current, words[1])
+                XCTAssertEqual(Array(session.queue.dropFirst(session.index)), [words[1]])
+            }
+        }
+    }
+
     func testRemovalDuringFeedbackClosesOnlyTheOriginalSenseBeforeTheNextAnswer() throws {
         let verb = help("verb", "動詞"), noun = help("noun", "名詞"), merged = help("merged", "動詞・名詞")
         let other = Array(words.prefix(4))
@@ -156,6 +196,10 @@ final class BackupTests: XCTestCase {
                 XCTAssertEqual(session.memory.status(merged.id, direction: direction, at: now).lastReview, date)
             }
             XCTAssertEqual(session.presentation?.id, open.id)
+            XCTAssertEqual(session.presentation?.exercise, card)
+            XCTAssertEqual(session.presentation?.version, old.version)
+            XCTAssertEqual(session.answers.last?.exercise.entry, verb)
+            XCTAssertEqual(session.answers.last?.version, old.version)
             XCTAssertEqual(session.current, merged)
             XCTAssertTrue(session.revealed)
             XCTAssertEqual(session.queue.dropFirst(session.index).filter { $0 == merged }.count, 1)
