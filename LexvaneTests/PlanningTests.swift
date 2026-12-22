@@ -293,6 +293,27 @@ final class PlanningTests: XCTestCase {
         }
     }
 
+    func testMixedQuestionsCanChangeOptionsAfterPausingAGroup() {
+        let sparse = ["nice", "sure", "true", "very"].map { option($0, "義\($0)") }
+        let dense = ["a", "b", "c", "d"].flatMap { initial in
+            (10..<20).map { option("\(initial)x\($0)", "義\(initial)\($0)") }
+        }
+        let pool = sparse + dense
+        let cache = Exercise.OptionCache()
+        for entry in sparse {
+            func question(_ step: Int, paused: Set<Exercise.QuestionID> = []) -> Exercise {
+                Exercise.make(entry: entry, words: pool, step: step, paused: paused, mode: .choice,
+                              direction: .chineseToEnglish, cache: cache)
+            }
+            let first = question(0)
+            XCTAssertEqual(first.mode, .choice, entry.word)
+            let remaining = (0..<8).map { question($0, paused: [first.questionID]) }
+            XCTAssertTrue(remaining.contains {
+                $0.mode == .choice && Set($0.options.map(\.word)) != Set(first.options.map(\.word))
+            }, "\(entry.word): \(remaining.map(\.mode))")
+        }
+    }
+
     func testEnglishDistractorsCannotHideOverlappingSenses() {
         let entry = option("yearly", "每年的")
         let others = ["bright", "gentle", "lovely"].flatMap { prefix in
