@@ -475,7 +475,7 @@ struct Catalog {
             core.insert(first, at: 0)
         }
         let other = matches.filter { otherSenseIDs.contains($0.id) }
-        let fallback = core.first.map { Set([$0.id]) } ?? []
+        let fallback = (core.first ?? other.first).map { Set([$0.id]) } ?? []
         return ImportRow(term: term, core: core, other: other,
                          selected: (selection ?? fallback).intersection(seen).subtracting(existing))
     }

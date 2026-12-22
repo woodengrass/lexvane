@@ -23,7 +23,8 @@
   "restrictedForms": {
     "I": {"mine": ["我的、我的那個（單獨使用）"]},
     "bear": {"born": ["生下、產下（子女或幼獸）"]},
-    "lie": {"lay": ["躺、平躺", "位於、坐落在"]}
+    "lie": {"lay": ["躺、平躺", "位於、坐落在"]},
+    "move": {"movement": ["動作、移動"], "movements": ["動作、移動"]}
   },
   "defaults": {
     "am": {"word": "be"},

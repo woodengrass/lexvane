@@ -119,7 +119,7 @@ final class StudyTests: XCTestCase {
         let catalog = Catalog(senses: [.init(other, isFoundational: false), .init(first), .init(second),
                                       .init(entry, isFoundational: false)], version: "test")
         let initial = catalog.preview("charge\ntake", enrolled: [])
-        XCTAssertEqual(initial.newWords, [first])
+        XCTAssertEqual(initial.newWords, [first, entry])
         XCTAssertEqual(initial.rows.first?.core, [first, second])
         XCTAssertEqual(initial.rows.first?.other, [other])
         XCTAssertTrue(initial.missing.isEmpty)
