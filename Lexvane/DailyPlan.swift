@@ -3,22 +3,7 @@ import Foundation
 // A boundary is an instant for measuring activity, but its local date identifies the plan.
 struct StudyDay: Codable, Equatable {
     let start: Date
-    let offset: Int?
-
-    init(start: Date, offset: Int?) {
-        self.start = start
-        self.offset = offset
-    }
-
-    init(from decoder: Decoder) throws {
-        if let values = try? decoder.container(keyedBy: CodingKeys.self) {
-            start = try values.decode(Date.self, forKey: .start)
-            offset = try values.decodeIfPresent(Int.self, forKey: .offset)
-        } else {
-            start = try decoder.singleValueContainer().decode(Date.self)
-            offset = nil
-        }
-    }
+    let offset: Int
 }
 
 struct DailyPlan {
@@ -51,12 +36,7 @@ struct DailyPlan {
     func localStart(_ saved: StudyDay) -> Date {
         let offset = calendar.timeZone.secondsFromGMT(for: saved.start)
         if saved.offset == offset { return saved.start }
-        // Old events did not record a zone. Pick the closest local four o'clock.
-        if saved.offset == nil {
-            let localSeconds = saved.start.timeIntervalSince1970 + Double(offset - dayStartHour * 3600)
-            if localSeconds.truncatingRemainder(dividingBy: 86400) == 0 { return saved.start }
-        }
-        let shift = Double(saved.offset ?? offset) - Double(offset)
+        let shift = Double(saved.offset) - Double(offset)
         return day(containing: saved.start.addingTimeInterval(shift + 12 * 3600))
     }
 

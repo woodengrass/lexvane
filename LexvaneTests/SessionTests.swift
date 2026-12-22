@@ -87,7 +87,7 @@ final class SessionTests: XCTestCase {
         let soon = try present(group[1], in: resumed)
         try resumed.answer(group[1].id, for: soon)
         for state in [resumed, try session()] {
-            XCTAssertEqual(state.feedback?.evidence?.reviewGap, .tooSoon)
+            XCTAssertEqual(state.feedback?.evidence.reviewGap, .tooSoon)
             XCTAssertNil(state.memory.status(group[1].id, direction: .englishToChinese, at: now).lastReview)
         }
     }
@@ -587,7 +587,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(adjusted.load, expected.load)
         XCTAssertEqual(adjusted.reason, expected.reason)
         try replay.answer(adjusted.exercise.entry.id, for: adjusted.id)
-        XCTAssertEqual(try session().feedback?.evidence?.load, expected.load)
+        XCTAssertEqual(try session().feedback?.evidence.load, expected.load)
     }
 
     func testTodayBudgetReordersOnlyPendingWordsKeepingChoiceAndRetryGap() throws {
@@ -826,7 +826,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(resumed.memory.status(verb.id, direction: choice.exercise.direction, at: now).lastExposure, now)
         try resumed.answer(verb.id, for: choice.id)
         XCTAssertEqual(resumed.feedback?.correct, true)
-        XCTAssertEqual(resumed.feedback?.evidence?.eligible, false)
+        XCTAssertEqual(resumed.feedback?.evidence.eligible, false)
         XCTAssertNil(resumed.memory.status(verb.id, direction: choice.exercise.direction, at: now).lastReview)
 
         for _ in 0..<2 {
@@ -1051,7 +1051,7 @@ final class SessionTests: XCTestCase {
             let id = try presentDelayQuestion(study, word, mode: .choice)
             now.addTimeInterval(2)
             try study.answer(words[2].id, for: id)
-            XCTAssertEqual(study.feedback?.evidence?.independentDelayProbe, true)
+            XCTAssertEqual(study.feedback?.evidence.independentDelayProbe, true)
             if index == 1 {
                 try study.stopActivity()
                 now.addTimeInterval(30)
@@ -1328,7 +1328,7 @@ final class SessionTests: XCTestCase {
         try study.add([words[4], words[5]])
         try study.answer(question.exercise.entry.id, for: question.id)
         let replay = try session()
-        XCTAssertEqual(replay.answers.first?.evidence?.scopeCount, 6)
+        XCTAssertEqual(replay.answers.first?.evidence.scopeCount, 6)
     }
 
     func testSavedPhasesTrainOnceIncludingLastSliceAndExcludeBackground() throws {
@@ -1455,7 +1455,7 @@ final class SessionTests: XCTestCase {
         try resumed.reveal(true, for: current.id)
         try resumed.answer(word.id, for: current.id)
         for state in [resumed, try session(catalog: .preview)] {
-            XCTAssertEqual(state.feedback?.evidence?.eligible, true)
+            XCTAssertEqual(state.feedback?.evidence.eligible, true)
             XCTAssertEqual(state.memory.status(word.id, direction: current.exercise.direction, at: now).lastDelayedCorrect, true)
         }
         let regenerated = Exercise.make(entry: word, words: resumed.catalog.words, step: 1, paused: resumed.paused)

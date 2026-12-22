@@ -14,7 +14,7 @@ struct TimeSlice: Codable, Equatable, Sendable {
 
 extension TimeSlice {
     init(id: UUID, day: Date, phase: StudyPhase, seconds: Double, uncertain: Bool) {
-        self.init(id: id, day: StudyDay(start: day, offset: nil), phase: phase, seconds: seconds, uncertain: uncertain)
+        self.init(id: id, day: StudyDay(start: day, offset: 0), phase: phase, seconds: seconds, uncertain: uncertain)
     }
 }
 

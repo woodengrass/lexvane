@@ -146,7 +146,7 @@ private struct BackupReplay {
         case .recognized(let id, let option, _, _, let evidence):
             try require(current?.id == id && session.revealed && session.feedback == nil
                         && current?.exercise.options.contains { $0.id == option } == true)
-            if let evidence, !(1...2).contains(evidence.version) { throw BackupFailure.incompatible }
+            guard evidence.version == 2 else { throw BackupFailure.incompatible }
         case .rated(let id, _, _, _, _):
             try require(current?.id == id && session.revealed && current?.exercise.mode == .card)
         case .suspended(let id, _):

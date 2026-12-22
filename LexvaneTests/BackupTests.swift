@@ -219,7 +219,7 @@ final class BackupTests: XCTestCase {
             let shown = Presentation(id: UUID(), exercise: question, version: old.version, date: date, delaySeconds: 0, day: day)
             try study.record(.shown(shown))
             let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: 5, eligible: true,
-                                          daysLeft: nil, budget: 600)
+                                          reviewGap: nil, daysLeft: nil, budget: 600)
             try study.record(.recognized(shown.id, optionID: word.id, choice: question.label(for: word), date, evidence: evidence))
             if i == 2 { try study.pause(shown.id) } else { dates[direction] = date }
             try study.record(.advanced(shown.id, date, day: day))
@@ -405,7 +405,7 @@ final class BackupTests: XCTestCase {
             // Put suspension and the new open question in a later SQLite replay batch.
             try reopened.file.withDatabase { db in
                 for _ in 0..<1024 {
-                    try StudySession.insert(.activity(day: StudyDay(start: .distantPast, offset: nil), seconds: 1), into: db)
+                    try StudySession.insert(.activity(day: StudyDay(start: .distantPast, offset: 0), seconds: 1), into: db)
                 }
             }
             try reopened.present(next)
@@ -529,7 +529,7 @@ final class BackupTests: XCTestCase {
         try study.open(word, at: past.addingTimeInterval(-90000))
         let first = try show(at: past)
         let evidence = ReviewEvidence(version: 2, day: study.plan.savedDay(containing: past), presentedAt: past,
-                                      scopeCount: 4, eligible: true, lastExposure: past.addingTimeInterval(-90000),
+                                      scopeCount: 4, eligible: true, reviewGap: .days(1),
                                       daysLeft: nil, budget: 660, spacedAtPresentation: true)
         try study.record(.recognized(first, optionID: word.id, choice: "原始答案", past, evidence: evidence))
         try study.next(first)
@@ -562,7 +562,7 @@ final class BackupTests: XCTestCase {
             XCTAssertEqual(session.answers.map(\.choice), ["原始答案"])
             XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: now).due, due)
             try session.answer(word.id, for: current)
-            XCTAssertEqual(session.feedback?.evidence?.eligible, false)
+            XCTAssertEqual(session.feedback?.evidence.eligible, false)
             XCTAssertEqual(session.memory.status(word.id, direction: .englishToChinese, at: now).delayedSuccesses, 1)
             try session.open(word)
             XCTAssertEqual(session.recent, [word])
@@ -612,7 +612,7 @@ final class BackupTests: XCTestCase {
                 XCTAssertEqual(session.presentation?.reviewGap, gap)
                 try checkForecast(session)
                 try session.answer(word.id, for: choice.id)
-                XCTAssertEqual(session.feedback?.evidence?.reviewGap, gap)
+                XCTAssertEqual(session.feedback?.evidence.reviewGap, gap)
                 XCTAssertEqual(exam.progress(memory: session.memory, at: now).chinese.checked, expected)
             }
         }
@@ -731,7 +731,7 @@ final class BackupTests: XCTestCase {
         let header = try XCTUnwrap(backup.events.first)
         backup.events = [header, try JSONEncoder().encode(StudyEvent.budget(minutes: Int.max))]
         try reject(backup.encoded(), .replay)
-        backup.events = [header, try JSONEncoder().encode(StudyEvent.advanced(UUID(), Date()))]
+        backup.events = [header, try JSONEncoder().encode(StudyEvent.advanced(UUID(), Date(), day: active.plan.savedDay(containing: .now)))]
         try reject(backup.encoded(), .replay)
         backup.events = [header, try JSONEncoder().encode(StudyEvent.added(["unmapped"],
             day: active.plan.savedDay(containing: .now), target: nil, batch: .dictionary(.now)))]
