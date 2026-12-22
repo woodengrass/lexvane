@@ -287,7 +287,7 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
     for size in [20, 50, 200, 1000] where size <= heads.count {
         for concentrated in [false, true] {
             for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
-                let ranges = size >= 200 ? [0, 10, 30, 100] : [0]
+                let ranges = [0, 10, 30, 100, 300].filter { $0 <= size }
                 for practiced in ranges {
                     var score = FamiliarScore()
                     for seed in 0..<(concentrated ? 1 : 8) {
@@ -318,7 +318,7 @@ private func checkFamiliarity(_ catalog: Catalog, paused: Set<Exercise.QuestionI
                     }
                     let n = Double(max(1, score.choices))
                     func pct(_ value: Double) -> String { String(format: "%.2f%%", 100 * value / n) }
-                    let exceeds = score.violations > 0 || score.only > 0 || score.choices == 0
+                    let exceeds = score.violations > 0 || score.only > 0 || score.isolated > 0 || score.reversed > 0 || score.choices == 0
                         || score.familiar.expectedCorrect > n * 0.25
                         || (score.choices >= 200 && score.exam.expectedCorrect > n * 0.28)
                     failed = failed || exceeds

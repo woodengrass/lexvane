@@ -50,6 +50,34 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(next.exercise.options.contains(scope[3]))
     }
 
+    func testOnlyExposedOrOnlyFreshAnswerBecomesACardUntilPeersAreExposed() throws {
+        let study = try session()
+        let group = [words[0], words[1], words[2], words[4]]
+        try study.add(group)
+        let planner = study.practicePlanner(at: now)
+        func check(_ word: StudyWord, expected: Exercise.Mode) {
+            for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+                let scope = planner.candidates?.snapshot(memory: study.memory, at: now)
+                let q = Exercise.make(entry: word, words: study.catalog.words, step: 1, mode: .choice,
+                                      direction: direction, cache: study.catalog.optionCache, scope: scope)
+                XCTAssertEqual(q.mode, expected)
+                let length = Exercise.choiceLength(entry: word, words: study.catalog.words, step: 1, choiceCount: 4,
+                                                   direction: direction, cache: study.catalog.optionCache, scope: scope)
+                XCTAssertEqual(length, expected == .card ? nil : q.options.map(q.label(for:)).joined().count)
+            }
+        }
+        let card = try show(study)
+        try study.reveal(true, for: card.id)
+        try study.rate(true, for: card.id)
+        check(group[0], expected: .card)
+        try study.open(group[1])
+        check(group[0], expected: .choice)
+        try study.open(group[2])
+        check(group[3], expected: .card)
+        try study.open(group[3])
+        check(group[3], expected: .choice)
+    }
+
     func testOneExposedPeerOutranksMatchingInitialsAndFreshAnswersGetFreshPeers() throws {
         let study = try session(catalog: .preview)
         let target = words[9]
