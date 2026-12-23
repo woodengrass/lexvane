@@ -192,9 +192,8 @@ struct MemoryModel: Codable, Sendable {
 
     private var records: [MemoryKey: Record] = [:]
     private(set) var exposures: [String: Date] = [:]
-    // Derived from reveals and submissions. Older disposable checkpoints
-    // lack this field and replay the event log to distinguish lookups.
-    private(set) var practiced = Set<String>()
+    // Reveals and submissions count as practice; dictionary lookups only update recency.
+    private(set) var practiceCounts = [String: Int]()
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
@@ -257,7 +256,7 @@ struct MemoryModel: Codable, Sendable {
     }
 
     mutating func practice(_ id: String, at: Date) {
-        practiced.insert(id)
+        practiceCounts[id, default: 0] += 1
         expose(id, at: at)
     }
 

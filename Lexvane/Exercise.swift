@@ -130,19 +130,26 @@ struct Exercise: Codable, Equatable {
         let mode = mode ?? initialMix(step: step).mode
         let direction = direction ?? initialMix(step: step).direction
         let card = Exercise(entry: entry, mode: .card, direction: direction, options: [])
-        guard mode != .card, let options = select(entry: entry, words: words, step: step, seed: seed,
-            choiceCount: choiceCount, direction: direction, cache: cache, scope: scope, { _, _, indices, random in
+        guard mode != .card else { return card }
+        return select(entry: entry, words: words, step: step, seed: seed,
+            choiceCount: choiceCount, direction: direction, cache: cache, scope: scope) { index, target, indices, random in
+            func question(_ rows: some Sequence<Int>) -> Exercise {
                 var options = [entry]
                 options.reserveCapacity(choiceCount)
-                for i in indices { options.append(words[i]) }
+                for i in rows { options.append(words[i]) }
                 options.shuffle(using: &random)
-                return options
-            }) else { return card }
-        let question = Exercise(entry: entry, mode: mode, direction: direction, options: options)
-        return !paused.isEmpty && paused.contains(question.questionID) ? card : question
+                return Exercise(entry: entry, mode: mode, direction: direction, options: options)
+            }
+            if let rows = scope?.personalized(indices, target: target.id, direction: direction, index: index, random: random) {
+                let improved = question(rows)
+                if paused.isEmpty || !paused.contains(improved.questionID) { return improved }
+            }
+            let original = question(indices)
+            return !paused.isEmpty && paused.contains(original.questionID) ? card : original
+        } ?? card
     }
 
-    // Scheduling needs the exact same distractors but only their combined length.
+    // Personalization preserves each label's length, so scheduling can stop at the rotation.
     static func choiceLength(entry: StudyWord, words: [StudyWord], step: Int, choiceCount: Int,
                              direction: Direction, cache: OptionCache, scope: Scope? = nil) -> Int? {
         select(entry: entry, words: words, step: step, seed: 0,
@@ -211,7 +218,7 @@ struct Exercise: Codable, Equatable {
                 if let scope, let row = catalogRow {
                     let practice = scope.practiceState(row, english: english)
                     let complete = count == selected.count && selected.allSatisfy {
-                        scope.candidates.available($0, at: scope.date, exposures: scope.exposures)
+                        scope.candidates.available($0, at: scope.date, exposures: scope.memory.exposures)
                     }
                     if !complete || selected.contains(where: { scope.practiceState($0, english: english) != practice }) {
                         guard let group = scope.match(row, pool: pool, exam: exam, english: english, practice: practice,
@@ -350,7 +357,7 @@ struct Exercise: Codable, Equatable {
         }
 
         func snapshot(memory: borrowing MemoryModel, at date: Date) -> Scope {
-            Scope(candidates: self, date: date, exposures: memory.exposures, practiced: memory.practiced)
+            Scope(candidates: self, date: date, memory: copy memory)
         }
 
         fileprivate func available(_ row: Int, at date: Date, exposures: [String: Date]) -> Bool {
@@ -363,21 +370,74 @@ struct Exercise: Codable, Equatable {
     struct Scope: Sendable {
         fileprivate let candidates: Candidates
         fileprivate let date: Date
-        fileprivate let exposures: [String: Date]
-        fileprivate let practiced: Set<String>
+        fileprivate let memory: MemoryModel
 
         // A different sense may display the same word or gloss. A matching
         // peer must agree both on the actual sense and on the visible label.
         fileprivate enum PracticeState { case practiced, otherSense, fresh }
 
         fileprivate func practiceState(_ row: Int, english: Bool) -> PracticeState {
-            guard !practiced.isEmpty else { return .fresh }
+            guard !memory.practiceCounts.isEmpty else { return .fresh }
             let index = candidates.familiar
-            func seen(_ i: Int) -> Bool { practiced.contains(index.words[i].id) }
+            func seen(_ i: Int) -> Bool { memory.practiceCounts[index.words[i].id] != nil }
             if seen(row) { return .practiced }
             let option = index.options[row]
             let peers = english ? option.sameWord : option.sameMeaning
             return peers?.contains(where: seen) == true ? .otherSense : .fresh
+        }
+
+        // Picking the three nearest neighbors makes a middle score a good guess.
+        // Use shared bands and move their boundaries between presentations.
+        fileprivate func personalized(_ original: UnsafeBufferPointer<Int>, target: Int, direction: Direction,
+                                      index: OptionIndex, random: Generator) -> [Int]? {
+            // Preserve the original shuffle, including the answer's position.
+            var draw = Generator(state: ~random.state)
+            let offset = Double.random(in: 0..<2, using: &draw)
+            func bands(_ row: Int) -> (recall: Int?, age: Int, amount: Int)? {
+                let id = index.words[row].id
+                guard let count = memory.practiceCounts[id] else { return nil }
+                let status = memory.status(id, direction: direction, at: date)
+                let days = date.timeIntervalSince(status.lastExposure ?? date) / 86400
+                // Recall bands span one sixth; count and age bands span a
+                // factor of four. Include today so a recent exposure has age 1.
+                return (status.probability.map { Int($0 * 6 + offset) },
+                        Int(log2(1 + max(0, days)) / 2 + offset), Int(log2(Double(count)) / 2 + offset))
+            }
+            guard let answer = bands(target) else { return nil }
+            func distance(_ row: Int) -> (Int, Int)? {
+                guard let peer = bands(row) else { return nil }
+                let history = abs(answer.age - peer.age) + abs(answer.amount - peer.amount)
+                switch (answer.recall, peer.recall) {
+                case (nil, nil): return (0, history)
+                case let (a?, b?):
+                    // Widen to pairs of bands when the fine band runs short.
+                    let recall = a == b ? 0 : 1 + abs(a / 2 - b / 2)
+                    return (recall, history == 0 ? 0 : 1)
+                case (nil, _), (_, nil): return (.max, history)
+                }
+            }
+            // Keep the rotation's visible features and practice peers. The
+            // exam index can only replace an option with another exam member.
+            let pool = index.byPool[index.words[target].choicePool]!
+            let english = direction == .chineseToEnglish
+            var rows = Array(original)
+            for slot in rows.indices {
+                guard var best = distance(rows[slot]), best != (0, 0) else { continue }
+                let shape = index.options[rows[slot]].shape(english: english)
+                guard let peers = pool.peers[shape] else { continue }
+                for i in peers.shuffled(using: &draw) {
+                    guard i != target, !rows.contains(i),
+                          candidates.available(i, at: date, exposures: memory.exposures),
+                          let score = distance(i), score < best,
+                          index.compatible(i, target, english: english),
+                          rows.indices.allSatisfy({ $0 == slot || index.compatible(i, rows[$0], english: english, distractors: true) })
+                    else { continue }
+                    rows[slot] = i
+                    best = score
+                    if best == (0, 0) { break }
+                }
+            }
+            return rows.elementsEqual(original) ? nil : rows
         }
 
         // Search only when the usual rotation cannot supply a matching set.
@@ -397,7 +457,7 @@ struct Exercise: Codable, Equatable {
             let bands = english ? all.englishSenses : all.allChinese
             for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
                 for i in band.rows.shuffled(using: &random) {
-                    guard i != row, candidates.available(i, at: date, exposures: exposures) else { continue }
+                    guard i != row, candidates.available(i, at: date, exposures: memory.exposures) else { continue }
                     if practiceState(i, english: english) == practice {
                         matching.append(i)
                         if inside?.contains(i) != false { matchingInside += 1 }
@@ -555,6 +615,7 @@ struct Exercise: Codable, Equatable {
         struct Pool {
             let rows: [Int]
             var count: Int { rows.count }
+            let peers: [Option.Shape: [Int]]
             let english: [Character?: [Band]]
             let chinese: [Bool: [Band]]
             let allEnglish: [Band]
@@ -757,7 +818,12 @@ struct Exercise: Codable, Equatable {
                     return bands
                 }
                 let spellings = english(heads)
-                pools[key] = Pool(rows: rows, english: grouped,
+                var peers = [Option.Shape: [Int]]()
+                for i in rows {
+                    peers[options[i].shape(english: true), default: []].append(i)
+                    peers[options[i].shape(english: false), default: []].append(i)
+                }
+                pools[key] = Pool(rows: rows, peers: peers, english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
                     allEnglish: spellings, englishSenses: rows.count == heads.count ? spellings : english(rows),
                     allChinese: chinese(rows))
@@ -878,7 +944,9 @@ struct Exercise: Codable, Equatable {
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
                             valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
                             hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer, spelling: .init(word.word),
-                            englishLength: word.word.count, chineseLength: chineseLength)
+                            englishLength: word.word.count, chineseLength: chineseLength,
+                            englishPunctuation: word.word.filter(\.isPunctuation),
+                            chinesePunctuation: word.meaning.filter(\.isPunctuation))
         }
     }
 
@@ -895,6 +963,18 @@ struct Exercise: Codable, Equatable {
         let spelling: ChoiceSpelling
         let englishLength: Int
         let chineseLength: Int
+        let englishPunctuation: String
+        let chinesePunctuation: String
+
+        enum Shape: Hashable {
+            case english(Int, Character?, Int, String)
+            case chinese(Int, String)
+        }
+
+        func shape(english: Bool) -> Shape {
+            english ? .english(englishLength, initial, spellingSenses?.count ?? 1, englishPunctuation)
+                    : .chinese(chineseLength, chinesePunctuation)
+        }
 
         mutating func exclude(_ ids: [String]) {
             if excluded == nil { excluded = Set(ids) }
