@@ -296,6 +296,48 @@ final class PlanningTests: XCTestCase {
         }
     }
 
+    func testComparableMixedInitialsOutrankWellKnownSameInitialOptions() {
+        let spellings = ["bark", "dove", "fire", "gold", "kite", "lamp", "nest", "rain",
+                         "ball", "bird", "boat", "book", "belt", "boot", "bull", "bear"]
+        let pool = spellings.enumerated().map { option($1, "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "initials")
+        var memory = MemoryModel()
+        for (i, word) in pool.enumerated() {
+            let date = now.addingTimeInterval(-14 * 86400)
+            memory.review(word.id, direction: .chineseToEnglish, correct: i >= 8,
+                          at: date, day: date, eligible: true, choices: 4)
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        for step in 0..<8 {
+            let q = Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                                  direction: .chineseToEnglish, scope: scope)
+            XCTAssertEqual(Set(q.options.map { $0.word.first }).count, 4, "\(q.options.map(\.word))")
+        }
+    }
+
+    func testComparableOptionsCanRotateBeyondFourExactLengthLabels() {
+        let pool = (0..<16).map { i in
+            let suffix = i < 4 ? "" : "er"
+            return option("term\(10 + i)\(suffix)", "釋義\(10 + i)\(suffix)")
+        }
+        let catalog = Catalog(words: pool, version: "lengths")
+        var memory = MemoryModel()
+        for word in pool {
+            let date = now.addingTimeInterval(-7 * 86400)
+            memory.review(word.id, direction: .englishToChinese, correct: false, at: date, day: date, eligible: true)
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        let groups = (0..<8).map { step in
+            Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                          direction: .englishToChinese, scope: scope).questionID
+        }
+        XCTAssertGreaterThan(Set(groups).count, 1)
+    }
+
     func testChoicesKeepTheGlossAfterAQualifierAndUseTheHeadwordsPart() {
         let act = option("act", "（戲劇的）一幕")
         let other = [option("book", "書"), option("cat", "貓"), option("desk", "書桌")]
