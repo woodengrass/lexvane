@@ -81,6 +81,28 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(scored, [.englishToChinese, .chineseToEnglish])
     }
 
+    func testNextSpacedReviewChecksTheDirectionWithNoScore() throws {
+        let pool = Array(words.prefix(6))
+        let target = pool[0]
+        let study = try session(catalog: Catalog(words: pool, version: "first reverse review"))
+        for word in pool {
+            let reviewed = now.addingTimeInterval(-28 * 86400)
+            study.memory.review(word.id, direction: .englishToChinese, correct: true, at: reviewed, day: reviewed,
+                                eligible: true, choices: 4)
+            study.memory.practice(word.id, at: now.addingTimeInterval(-2 * 86400))
+        }
+        try study.add([target])
+        let oldScore = try XCTUnwrap(study.memory.status(target.id, direction: .englishToChinese, at: now).probability)
+        XCTAssertLessThan(oldScore, 0.8)
+        let question = try show(study)
+        XCTAssertEqual(question.exercise.direction, .chineseToEnglish)
+        XCTAssertNotEqual(question.exercise.mode, .card)
+        now.addTimeInterval(5)
+        try study.reveal(true, for: question.id)
+        try study.answer(target.id, for: question.id)
+        XCTAssertNotNil(study.memory.status(target.id, direction: .chineseToEnglish, at: now).lastReview)
+    }
+
     func testLookedUpSenseDoesNotReplacePracticedSenseWithTheSameSpelling() {
         let practiced = words[1]
         let lookup = StudyWord(id: "other", word: practiced.word, aliases: [], partOfSpeech: practiced.partOfSpeech,
