@@ -393,7 +393,7 @@ struct Exercise: Codable, Equatable {
         }
 
         private struct Experience {
-            static let establishedPractice = 4
+            static let establishedPractice = 2
             let count: Double
             let age: Double
             let established: Bool
@@ -420,7 +420,9 @@ struct Exercise: Codable, Equatable {
         private func experience(_ row: Int) -> Experience {
             let id = candidates.familiar.words[row].id
             let practices = memory.practiceCounts[id] ?? 0
-            let count = Double(min(2 * Experience.establishedPractice, max(1, practices)))
+            // Two rehearsals can lead to a first review even if all the
+            // available peers have years of extra practice.
+            let count = Double(min(4 * Experience.establishedPractice - 1, max(1, practices)))
             let age = memory.exposures[id].map { 1 + max(0, date.timeIntervalSince($0) / 86400) } ?? .infinity
             return Experience(count: count, age: age,
                               established: practices >= Experience.establishedPractice || memory.hasEstimatedRecall(id, at: date))
@@ -551,55 +553,95 @@ struct Exercise: Codable, Equatable {
                 }
             }
             guard matchingInside > 0 else { return nil }
-            if count == 3 {
-                let peers = experiences.values
+            func canPair(_ peers: some Collection<Experience>) -> Bool {
                 // If even the entire pool cannot pair the answer's extreme,
                 // combinations of three rows cannot fix it.
                 guard answer.established || peers.contains(where: { !$0.established }),
                       peers.contains(where: { $0.count < 4 * answer.count }),
-                      peers.contains(where: { answer.count < 4 * $0.count })
-                else { return nil }
+                      peers.contains(where: { answer.count < 4 * $0.count }) else { return false }
+                return !answer.age.isFinite || peers.contains(where: { !$0.age.isFinite })
+                    || (peers.contains(where: { $0.age < 4 * answer.age }) && peers.contains(where: { answer.age < 4 * $0.age }))
             }
+            if count == 3 && !canPair(experiences.values) { return nil }
             initials.remove(target.initial)
             var result = [Int]()
-            func search(_ needed: Int, _ outside: Int, _ same: Bool, _ close: Bool, _ start: Int = 0) -> Bool {
-                if result.count == count {
-                    return count != 3 || Experience.balanced(answer, experiences[result[0]]!,
-                                                              experiences[result[1]]!, experiences[result[2]]!)
+            func attempt(_ required: Int, _ supplement: Int, _ same: Bool, _ close: Bool) -> Bool {
+                func eligible(_ i: Int) -> Bool {
+                    if supplement == 0 && inside?.contains(i) == false { return false }
+                    let candidate = options[i]
+                    if english && (candidate.initial == target.initial) != same { return false }
+                    let n = english ? candidate.englishLength : candidate.chineseLength
+                    return !close || abs(n - length) <= OptionIndex.lengthTolerance
                 }
-                let rows = needed > 0 ? matching : other
-                let left = needed > 0 ? needed : count - result.count
-                guard rows.count - start >= left else { return false }
-                for j in start...(rows.count - left) {
-                    let i = rows[j], candidate = options[i]
-                    let cost = inside?.contains(i) == false ? 1 : 0
-                    if cost > outside { continue }
-                    // An out-of-exam option is easy to eliminate. Only use one
-                    // when every remaining distractor matches the answer's practice state.
-                    if cost == 1 && needed > 0 && needed + result.count < count { continue }
-                    if english {
-                        guard (candidate.initial == target.initial) == same,
-                              same || !result.contains(where: { options[$0].initial == candidate.initial }) else { continue }
-                    }
-                    if close {
-                        let n = english ? candidate.englishLength : candidate.chineseLength
-                        if abs(n - length) > OptionIndex.lengthTolerance || result.contains(where: {
-                            abs(n - (english ? options[$0].englishLength : options[$0].chineseLength)) > OptionIndex.lengthTolerance
-                        }) { continue }
-                    }
-                    guard result.allSatisfy({ index.compatible(i, $0, english: english, distractors: true) }) else { continue }
-                    result.append(i)
-                    if search(max(0, needed - 1), outside - cost, same, close, needed == 1 ? 0 : j + 1) { return true }
-                    result.removeLast()
+                let matches = matching.filter(eligible)
+                let rest = required < count ? other.filter(eligible) : []
+                guard matches.count >= required, rest.count >= count - required else { return false }
+                if count == 3 && !canPair((matches + rest).lazy.map { experiences[$0]! }) { return false }
+
+                func relativeAge(_ age: Double) -> Bool {
+                    age < 4 * answer.age && answer.age < 4 * age
                 }
-                return false
+                let unestablishedMatching = matches.indices.filter { experiences[matches[$0]]?.established == false }
+                let unestablishedOther = rest.indices.filter { experiences[rest[$0]]?.established == false }
+                let ageMatching = matches.indices.filter {
+                    experiences[matches[$0]].map { !$0.age.isFinite || relativeAge($0.age) } == true
+                }
+                let ageOther = rest.indices.filter {
+                    experiences[rest[$0]].map { !$0.age.isFinite || relativeAge($0.age) } == true
+                }
+                func search(_ needed: Int, _ outside: Int, _ start: Int = 0) -> Bool {
+                    if result.count == count {
+                        return count != 3 || Experience.balanced(answer, experiences[result[0]]!,
+                                                                  experiences[result[1]]!, experiences[result[2]]!)
+                    }
+                    let rows = needed > 0 ? matches : rest
+                    let left = needed > 0 ? needed : count - result.count
+                    guard rows.count - start >= left else { return false }
+                    let range = start...(rows.count - left)
+                    func tryCandidate(_ j: Int) -> Bool {
+                        let i = rows[j], candidate = options[i]
+                        let cost = inside?.contains(i) == false ? 1 : 0
+                        if cost > outside { return false }
+                        // An out-of-exam option is easy to eliminate. Only use one
+                        // when every remaining distractor matches the answer's practice state.
+                        if cost == 1 && needed > 0 && needed + result.count < count { return false }
+                        if english && !same && result.contains(where: { options[$0].initial == candidate.initial }) { return false }
+                        if close {
+                            let n = english ? candidate.englishLength : candidate.chineseLength
+                            if result.contains(where: {
+                                abs(n - (english ? options[$0].englishLength : options[$0].chineseLength)) > OptionIndex.lengthTolerance
+                            }) { return false }
+                        }
+                        guard result.allSatisfy({ index.compatible(i, $0, english: english, distractors: true) }) else { return false }
+                        result.append(i)
+                        if search(max(0, needed - 1), outside - cost, needed == 1 ? 0 : j + 1) { return true }
+                        result.removeLast()
+                        return false
+                    }
+                    if count == 3 && result.count == 2 {
+                        let a = experiences[result[0]]!, b = experiences[result[1]]!
+                        // The last slot may have to pair with an otherwise
+                        // isolated option. Skip rows that cannot do that.
+                        if [answer, a, b].count(where: { !$0.established }) == 1 {
+                            return (needed > 0 ? unestablishedMatching : unestablishedOther).contains {
+                                range.contains($0) && tryCandidate($0)
+                            }
+                        }
+                        if answer.age.isFinite && a.age.isFinite && b.age.isFinite
+                            && !relativeAge(a.age) && !relativeAge(b.age) {
+                            return (needed > 0 ? ageMatching : ageOther).contains { range.contains($0) && tryCandidate($0) }
+                        }
+                    }
+                    return range.contains(where: tryCandidate)
+                }
+                return search(required, supplement)
             }
             for needed in stride(from: min(matching.count, count), through: 1, by: -1) {
                 let canSupplement = exam != nil && count > 1 && needed >= count - 1 && matchingInside >= count - 1
                 for outside in 0...(canSupplement ? 1 : 0) where needed <= matchingInside + outside {
                     for close in [true, false] {
-                        if search(needed, outside, true, close) { return result }
-                        if english && initials.count >= count && search(needed, outside, false, close) { return result }
+                        if attempt(needed, outside, true, close) { return result }
+                        if english && initials.count >= count && attempt(needed, outside, false, close) { return result }
                     }
                 }
             }
