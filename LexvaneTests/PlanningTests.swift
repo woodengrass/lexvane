@@ -296,6 +296,48 @@ final class PlanningTests: XCTestCase {
         }
     }
 
+    func testLoneRecentlyPracticedWordDoesNotIdentifyTheAnswer() {
+        let pool = ["bird", "bear", "deer", "goat", "hare", "lion", "mole", "wolf"].enumerated().map {
+            option($1, "釋義\($0)")
+        }
+        let target = pool[0]
+        let catalog = Catalog(words: pool, version: "recent practice")
+        var memory = MemoryModel()
+        for word in pool.dropFirst(2) {
+            for daysAgo in [16, 12, 8, 4] {
+                let date = now.addingTimeInterval(-Double(daysAgo) * 86400)
+                memory.review(word.id, direction: .chineseToEnglish, correct: true, at: date, day: date,
+                              eligible: true, choices: 4)
+            }
+        }
+        memory.practice(target.id, at: now.addingTimeInterval(-86400))
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.dropFirst(2).map(\.id) + [target.id]), exams: [],
+                                             memory: memory, at: now)
+        let planner = LearningPlanner(candidates: candidates)
+        for step in 0..<8 {
+            let question = planner.exercise(entry: target, catalog: catalog, step: step, policy: policy,
+                                            paused: [], memory: memory, at: now, diagnostic: true)
+            XCTAssertEqual(question.mode, .card, "\(question.options.map(\.word))")
+            let estimate = planner.estimatedQuestion(entry: target, catalog: catalog, step: step, policy: policy,
+                                                      paused: [], memory: memory, at: now, diagnostic: true,
+                                                      durations: DurationModel(), first: false, cardDetail: .standard)
+            XCTAssertEqual(estimate.mode, question.mode)
+        }
+        let peer = pool[3]
+        let question = Exercise.make(entry: peer, words: pool, step: 1, mode: .choice, direction: .chineseToEnglish,
+                                     scope: candidates.snapshot(memory: memory, at: now))
+        XCTAssertEqual(question.mode, .choice)
+        XCTAssertFalse(question.options.contains(target))
+
+        memory.practice(pool[1].id, at: now.addingTimeInterval(-86400))
+        let expanded = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                           memory: memory, at: now)
+        let viable = Exercise.make(entry: target, words: pool, step: 1, mode: .choice, direction: .chineseToEnglish,
+                                   scope: expanded.snapshot(memory: memory, at: now))
+        XCTAssertEqual(viable.mode, .choice)
+        XCTAssertTrue(viable.options.contains(pool[1]))
+    }
+
     func testComparableMixedInitialsOutrankWellKnownSameInitialOptions() {
         let spellings = ["bark", "dove", "fire", "gold", "kite", "lamp", "nest", "rain",
                          "ball", "bird", "boat", "book", "belt", "boot", "bull", "bear"]
@@ -359,12 +401,16 @@ final class PlanningTests: XCTestCase {
     }
 
     func testEquivalentChineseOptionsConflictInBothDirections() {
-        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線")] {
+        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線"),
+                              ("當……時、每當……", "每當、每次……時"), ("在…之後", "在...之後")] {
             let target = option("a", left)
             let group = [target, option("b", right), option("c", "明亮"), option("d", "紅色")]
+            let catalog = Catalog(words: group, version: "equivalent options")
             for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
                 let question = Exercise.make(entry: target, words: group, step: 0, mode: .choice, direction: direction)
                 XCTAssertEqual(question.mode, .card, "\(left) / \(right)")
+                let saved = Exercise(entry: target, mode: .choice, direction: direction, options: group)
+                XCTAssertFalse(saved.unambiguous(in: catalog), "\(left) / \(right)")
             }
         }
     }
