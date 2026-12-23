@@ -786,12 +786,20 @@ final class LexvaneTests: XCTestCase {
         let abbreviated = Array(words.prefix(4))
         let ordinary = Array(words.suffix(4))
         let catalog = Catalog(words: words, version: "test")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let memory = MemoryModel()
         for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
             for (group, others) in [(abbreviated, ordinary), (ordinary, abbreviated)] {
                 let target = try XCTUnwrap(group.first)
-                let choice = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction)
+                let familiar = Exercise.Candidates(catalog: catalog, enrolled: Set(words.map(\.id)),
+                                                   exams: [], memory: memory, at: date)
+                let choice = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                           scope: familiar.snapshot(memory: memory, at: date))
                 XCTAssertEqual(Set(choice.options.map(\.id)), Set(group.map(\.id)))
-                let card = Exercise.make(entry: target, words: [target] + others, step: 0, mode: .choice, direction: direction)
+                let scarce = Exercise.Candidates(catalog: catalog, enrolled: Set(([target] + others).map(\.id)),
+                                                 exams: [], memory: memory, at: date)
+                let card = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                         scope: scarce.snapshot(memory: memory, at: date))
                 XCTAssertEqual(card.mode, .card)
                 let saved = Exercise(entry: target, mode: .choice, direction: direction,
                                      options: [target] + Array(others.prefix(3)))

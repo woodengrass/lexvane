@@ -1,6 +1,37 @@
 import Foundation
 import Synchronization
 
+enum ChoiceSpelling: Hashable {
+    case word, abbreviation, uppercaseAbbreviation
+
+    init(_ spelling: String) {
+        // Unit symbols and time labels stay in lowercase even on their own.
+        if Self.lowercaseAbbreviations.contains(spelling) {
+            self = .abbreviation
+            return
+        }
+        guard !spelling.contains(where: \.isWhitespace) else {
+            self = .word
+            return
+        }
+        let letters = spelling.filter { $0.isASCII && $0.isLetter }
+        if letters.count >= 2 && letters.allSatisfy(\.isUppercase) {
+            self = .uppercaseAbbreviation
+        } else if letters.filter(\.isUppercase).count >= 2 || (letters.count >= 2 && spelling.hasSuffix(".")) {
+            self = .abbreviation
+        } else {
+            self = .word
+        }
+    }
+
+    private static let lowercaseAbbreviations: Set<String> = ["am", "pm", "km", "kg", "cm", "mm"]
+}
+
+struct ChoicePool: Hashable {
+    let part: String
+    let spelling: ChoiceSpelling
+}
+
 extension StudyWord {
     // Use one shared grammatical role for the whole question. An annotated
     // noun belongs to a different spelling (adjust → adjustment).
@@ -8,6 +39,8 @@ extension StudyWord {
         guard partOfSpeech.contains("・") else { return partOfSpeech }
         return partOfSpeech.split(separator: "・").first { !$0.contains("（") }.map(String.init) ?? partOfSpeech
     }
+
+    var choicePool: ChoicePool { .init(part: choicePart, spelling: .init(word)) }
 
     var choiceMeanings: [String] {
         // Ignore usage notes wherever they occur, including their internal
@@ -145,7 +178,7 @@ struct Exercise: Codable, Equatable {
             current.candidates.exams[entry.id]?.first { $0.deadline > current.date }?.index
         }
         let index = exam ?? scope?.candidates.familiar ?? cache?.index(for: words) ?? OptionIndex(words)
-        guard let pool = index.byPart[entry.choicePart], pool.count >= choiceCount - 1 else { return nil }
+        guard let pool = index.byPool[entry.choicePool], pool.count >= choiceCount - 1 else { return nil }
         let target: Option
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
@@ -355,7 +388,7 @@ struct Exercise: Codable, Equatable {
             let options = index.options
             let target = options[row]
             let length = english ? target.englishLength : target.chineseLength
-            let all = index.byPart[index.words[row].choicePart]!
+            let all = index.byPool[index.words[row].choicePool]!
             let inside = exam == nil ? nil : Set(pool.rows)
             var matching = [Int](), other = [Int]()
             var initials = Set<Character?>()
@@ -530,7 +563,7 @@ struct Exercise: Codable, Equatable {
 
         let words: [StudyWord]
         let options: [Option]
-        let byPart: [String: Pool]
+        let byPool: [ChoicePool: Pool]
         let positions: [String: Int]
         let neighbors: [Int]
         private let forms, senses: [String: [Int]]
@@ -546,7 +579,7 @@ struct Exercise: Codable, Equatable {
 
         func compatible(_ i: Int, _ j: Int, close: Bool = false, english: Bool = true, distractors: Bool = false) -> Bool {
             let a = options[i], b = options[j]
-            guard a.valid, b.valid, a.id != b.id,
+            guard a.valid, b.valid, a.id != b.id, a.spelling == b.spelling,
                   !close || abs(a.englishLength - b.englishLength) <= Self.lengthTolerance,
                   a.excluded?.contains(words[j].id) != true, b.excluded?.contains(words[i].id) != true,
                   !english || !spellingsOverlap(i, j) else { return false }
@@ -592,7 +625,7 @@ struct Exercise: Codable, Equatable {
         // already booked at this step can take its turn in another rotation.
         private func makeGroups(_ choiceCount: Int) -> [Groups] {
             var variants = Array(repeating: Groups(), count: 8)
-            for pool in byPart.values where pool.english.count >= choiceCount && pool.count >= 2 * choiceCount {
+            for pool in byPool.values where pool.english.count >= choiceCount && pool.count >= 2 * choiceCount {
                 let required = pool.rows.filter { sameInitial($0, pool: pool, choiceCount: choiceCount) == nil }
                 guard !required.isEmpty else { continue }
                 let requiredSet = Set(required)
@@ -703,12 +736,12 @@ struct Exercise: Codable, Equatable {
             forms = base.forms
             senses = base.senses
             let rows = ids.compactMap { base.positions[$0] }.sorted()
-            byPart = Self.pools(rows, words: base.words, options: base.options)
+            byPool = Self.pools(Dictionary(grouping: rows) { base.words[$0].choicePool }, options: base.options)
         }
 
-        private static func pools(_ indices: some Sequence<Int>, words: [StudyWord], options: [Option]) -> [String: Pool] {
-            var pools = [String: Pool]()
-            for (part, rows) in Dictionary(grouping: indices, by: { words[$0].choicePart }) {
+        private static func pools(_ groups: [ChoicePool: [Int]], options: [Option]) -> [ChoicePool: Pool] {
+            var pools = [ChoicePool: Pool]()
+            for (key, rows) in groups {
                 // English displays one label per spelling. Chinese displays the actual sense.
                 var seen = Set<Int>()
                 let heads = rows.filter { seen.insert(options[$0].spellingSenses?.first ?? $0).inserted }
@@ -723,7 +756,7 @@ struct Exercise: Codable, Equatable {
                     return bands
                 }
                 let spellings = english(heads)
-                pools[part] = Pool(rows: rows, english: grouped,
+                pools[key] = Pool(rows: rows, english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
                     allEnglish: spellings, englishSenses: rows.count == heads.count ? spellings : english(rows),
                     allChinese: chinese(rows))
@@ -758,7 +791,8 @@ struct Exercise: Codable, Equatable {
             if positions.count != words.count {
                 for i in words.indices { options[i].id = positions[words[i].id]! }
             }
-            for rows in Dictionary(grouping: words.indices, by: { words[$0].choicePart }).values {
+            let groups = Dictionary(grouping: words.indices, by: { words[$0].choicePool })
+            for rows in groups.values {
                 for family in Dictionary(grouping: rows, by: { keys[$0].forms.first }).values where family.count > 1 {
                     for i in family { options[i].spellingSenses = family }
                 }
@@ -796,7 +830,7 @@ struct Exercise: Codable, Equatable {
                 }
             }
             self.options = options
-            self.byPart = Self.pools(words.indices, words: words, options: options)
+            self.byPool = Self.pools(groups, options: options)
             self.positions = positions
             self.forms = forms
             self.senses = senses
@@ -842,7 +876,7 @@ struct Exercise: Codable, Equatable {
             }
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
                             valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
-                            hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer,
+                            hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer, spelling: .init(word.word),
                             englishLength: word.word.count, chineseLength: chineseLength)
         }
     }
@@ -857,6 +891,7 @@ struct Exercise: Codable, Equatable {
         let initial: Character?
         let hasSemicolon: Bool
         let revealsAnswer: Bool
+        let spelling: ChoiceSpelling
         let englishLength: Int
         let chineseLength: Int
 
