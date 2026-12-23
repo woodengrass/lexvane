@@ -9,6 +9,7 @@ struct DataSettings: View {
     let wordlist: VocabularyPack.Wordlist?
     let replaced: (StudySession) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(MissingReports.self) private var missingReports
     @State private var document: BackupDocument?
     @State private var exporting = false
     @State private var importing = false
@@ -93,7 +94,7 @@ struct DataSettings: View {
                     Button("永久清除", role: .destructive) { replace(with: nil) }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("將永久清除本機查詢、學習、考試與時間設定，保留詞庫。")
+                    Text("將永久清除本機查詢、學習、考試、時間設定和缺詞回報紀錄，保留詞庫。")
                 }
             Button("回報問題", systemImage: "ladybug") { reportingBug = true }
             NavigationLink {
@@ -152,6 +153,10 @@ struct DataSettings: View {
                 message = snapshot == nil ? "已清除這台裝置上的個人資料。" : "已還原備份。"
             } catch BackupFailure.cleanup {
                 message = "資料已切換，但未能完全移除舊檔。請重新開啟 App 完成清除。"
+            }
+            if snapshot == nil {
+                do { try missingReports.erase() }
+                catch { message = "已清除學習資料，但未能清除缺詞回報紀錄。請再試一次。" }
             }
             replaced(replacement)
         }
