@@ -413,7 +413,9 @@ struct Exercise: Codable, Equatable {
                     // Widen to pairs of bands when the fine band runs short.
                     let recall = a == b ? 0 : 1 + abs(a / 2 - b / 2)
                     return (recall, history == 0 ? 0 : 1)
-                case (nil, _), (_, nil): return (.max, history)
+                // Only one side has a prediction. Keep the rotation among
+                // these peers until a comparable record is available.
+                case (nil, _), (_, nil): return (.max, 0)
                 }
             }
             // Keep the rotation's visible features and practice peers. The
