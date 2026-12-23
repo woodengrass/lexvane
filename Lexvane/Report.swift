@@ -48,6 +48,15 @@ enum ReportTarget {
         return ReportPost.endpoint
     }
 
+    var receiptDetails: (kind: MissingReports.Kind, label: String) {
+        switch self {
+        case .missing(let term): (.missing, term.trimmingCharacters(in: .whitespaces))
+        case .entry(let word): (.entry, word.word)
+        case .question(let exercise): (.question, exercise.entry.word)
+        case .prompt(let exercise): (.prompt, exercise.entry.word)
+        }
+    }
+
     var cambridgeURL: URL? {
         guard let missingSpelling else { return nil }
         var components = URLComponents(string: "https://dictionary.cambridge.org/search/english-chinese-traditional/direct/")
@@ -80,24 +89,35 @@ enum ReportResult {
     init(error: Error) {
         self = (error as? URLError)?.code == .notConnectedToInternet ? .offline : .failed
     }
+
+    var failureMessage: String? {
+        switch self {
+        case .offline: "目前離線，請連線後再送出。"
+        case .invalid: "回報過大或格式不符，未送出。"
+        case .failed: "無法確認收件，請稍後再試。"
+        case .received: nil
+        }
+    }
+}
+
+@MainActor func dismissReceivedReport(_ dismiss: DismissAction) {
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    dismiss()
+    AccessibilityNotification.Announcement("已收到回報").post()
 }
 
 struct ReportPost: Codable {
     #if DEBUG && targetEnvironment(simulator) && LEXVANE_LOCAL_REPORTS
     static let endpoint = URL(string: "http://127.0.0.1:8787/v1/reports")
-    static let receipt = "本機測試已收到回報"
     static let channel = "本機測試"
     #elseif DEBUG
     static let endpoint = URL(string: "https://reports.lexvane.app/beta/v1/reports")
-    static let receipt = "Lexvane 測試區已收到回報"
     static let channel = "測試區"
     #elseif LEXVANE_PRODUCTION_REPORTS
     static let endpoint = URL(string: "https://reports.lexvane.app/v1/reports")
-    static let receipt = "已收到回報"
     static let channel = "正式區"
     #else
     static let endpoint: URL? = nil
-    static let receipt = ""
     static let channel = ""
     #endif
 
@@ -217,10 +237,50 @@ struct ReportPost: Codable {
 @MainActor @Observable final class MissingReports {
     enum Status: Equatable { case unreported, failed, queued, sending, reported }
 
+    enum Kind: String, Codable {
+        case missing, entry, question, prompt, bug
+
+        var title: String {
+            switch self {
+            case .missing: "缺詞"
+            case .entry: "詞條"
+            case .question: "題目"
+            case .prompt: "題幹或單字卡"
+            case .bug: "App 問題"
+            }
+        }
+    }
+
     struct Receipt: Codable, Identifiable, Equatable {
-        let term: String
+        let kind: Kind
+        let label: String
         let id: String
         let channel: String
+        let date: Date?
+
+        private enum CodingKeys: String, CodingKey { case kind, label = "term", id, channel, date }
+
+        init(kind: Kind, label: String, id: String, channel: String, date: Date) {
+            self.kind = kind
+            self.label = label
+            self.id = id
+            self.channel = channel
+            self.date = date
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try fields.decodeIfPresent(Kind.self, forKey: .kind) ?? .missing
+            label = try fields.decode(String.self, forKey: .label)
+            id = try fields.decode(String.self, forKey: .id)
+            channel = try fields.decode(String.self, forKey: .channel)
+            date = try fields.decodeIfPresent(Date.self, forKey: .date)
+        }
+
+        func isActive(at now: Date, legacyDate: Date?) -> Bool {
+            let cutoff = now.addingTimeInterval(-90 * 24 * 60 * 60)
+            return (date ?? legacyDate ?? .distantPast) > cutoff
+        }
     }
 
     private struct Saved: Codable {
@@ -230,11 +290,21 @@ struct ReportPost: Codable {
         var queue: [String] = []
         var attempts: [Date] = []
         var waitUntil: Date?
+        var legacyReceiptDate: Date?
 
-        mutating func addReceipt(_ term: String, id: String) {
-            let key = term.lowercased()
-            let receipt = Receipt(term: key, id: id, channel: channel)
-            if receipts[key]?.contains(receipt) != true { receipts[key, default: []].append(receipt) }
+        mutating func addReceipt(kind: Kind, label: String, id: String, date: Date) {
+            let label = String(label.prefix(60))
+            let key = label.lowercased()
+            if receipts[key]?.contains(where: { $0.id == id }) != true {
+                receipts[key, default: []].append(Receipt(kind: kind, label: label, id: id, channel: channel, date: date))
+            }
+        }
+
+        func activeReceipts(_ now: Date) -> [String: [Receipt]] {
+            return receipts.compactMapValues { receipts in
+                let active = receipts.filter { $0.isActive(at: now, legacyDate: legacyReceiptDate) }
+                return active.isEmpty ? nil : active
+            }
         }
 
         mutating func finish(_ key: String, received: Bool) {
@@ -253,6 +323,7 @@ struct ReportPost: Codable {
     private var storageFailed = false
     private var failedToQueue: Set<String> = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var eraseGeneration = UUID()
 
     init(folder: URL, channel: String = ReportPost.channel, now: @escaping () -> Date = Date.init,
          wait: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
@@ -264,26 +335,53 @@ struct ReportPost: Codable {
         self.now = now
         self.wait = wait
         self.deliver = deliver
-        let previous = try? JSONDecoder().decode(Saved.self, from: Data(contentsOf: self.folder.appending(path: "receipts.json")))
+        let file = self.folder.appending(path: "receipts.json")
+        let previous = try? JSONDecoder().decode(Saved.self, from: Data(contentsOf: file))
         if let previous, previous.channel == channel {
             saved = previous
         } else {
-            saved = Saved(channel: channel, receipts: previous?.receipts ?? [:])
+            saved = Saved(channel: channel, receipts: previous?.receipts ?? [:], legacyReceiptDate: previous?.legacyReceiptDate)
         }
+        // Old receipts have no timestamp. The original file's modification date bounds their age.
+        if saved.legacyReceiptDate == nil, saved.receipts.values.joined().contains(where: { $0.date == nil }) {
+            saved.legacyReceiptDate = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }
+        pruneReceipts()
     }
 
     func receipts(for term: String? = nil) -> [Receipt] {
-        if let term { return saved.receipts[term.lowercased()] ?? [] }
-        return saved.receipts.keys.sorted().flatMap { saved.receipts[$0] ?? [] }
+        let active = saved.activeReceipts(now())
+        let receipts = if let term {
+            (active[term.lowercased()] ?? []).filter { $0.kind == .missing }
+        } else {
+            active.values.flatMap { $0 }
+        }
+        return receipts.sorted {
+            let left = $0.date ?? .distantPast
+            let right = $1.date ?? .distantPast
+            return left == right ? $0.id < $1.id : left > right
+        }
+    }
+
+    func pruneReceipts() {
+        let active = saved.activeReceipts(now())
+        if active != saved.receipts { try? update { $0.receipts = active } }
     }
 
     func status(_ term: String) -> Status {
         let key = term.lowercased()
-        if saved.receipts[key] != nil { return .reported }
+        if hasMissingReceipt(key) { return .reported }
         if current == key { return .sending }
         if saved.queue.contains(key), !storageFailed { return .queued }
         if saved.pending[key] != nil || failedToQueue.contains(key) { return .failed }
         return .unreported
+    }
+
+    private func hasMissingReceipt(_ key: String) -> Bool {
+        let date = now()
+        return saved.receipts[key]?.contains {
+            $0.kind == .missing && $0.isActive(at: date, legacyDate: saved.legacyReceiptDate)
+        } == true
     }
 
     func unreported(_ terms: [String]) -> [String] {
@@ -333,29 +431,45 @@ struct ReportPost: Codable {
         }
         worker?.cancel()
         worker = nil
+        eraseGeneration = UUID()
         saved = Saved(channel: saved.channel)
         current = nil
         storageFailed = false
         failedToQueue.removeAll()
     }
 
-    func recordReceipt(term: String, id: String) {
-        try? update { next in
-            next.addReceipt(term, id: id)
-            next.pending[term.lowercased()] = nil
+    func send(_ post: ReportPost, to endpoint: URL, kind: Kind, label: String,
+              transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)) async -> ReportResult {
+        let generation = eraseGeneration
+        let result = await post.send(to: endpoint, transport: transport)
+        if result == .received, generation == eraseGeneration {
+            let date = now()
+            var next = saved
+            next.receipts = next.activeReceipts(date)
+            next.addReceipt(kind: kind, label: label, id: post.id, date: date)
+            if kind == .missing { next.pending[label.lowercased()] = nil }
+            // Keep the only copy of a confirmed ID even if writing to disk fails.
+            saved = next
+            try? persist(next)
         }
+        return result
     }
 
     private func update(_ change: (inout Saved) -> Void) throws {
         var next = saved
+        next.receipts = next.activeReceipts(now())
         change(&next)
+        try persist(next)
+        saved = next
+    }
+
+    private func persist(_ next: Saved) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var folder = folder
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try folder.setResourceValues(resources)
         try JSONEncoder().encode(next).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        saved = next
     }
 
     private func drain() async {
@@ -364,7 +478,7 @@ struct ReportPost: Codable {
         let window: TimeInterval = 61
         do {
             while !Task.isCancelled, let key = saved.queue.first {
-                guard let post = saved.pending[key], saved.receipts[key] == nil else {
+                guard let post = saved.pending[key], !hasMissingReceipt(key) else {
                     try update { $0.finish(key, received: true) }
                     continue
                 }
@@ -389,7 +503,7 @@ struct ReportPost: Codable {
                     case .rateLimited:
                         next.waitUntil = now().addingTimeInterval(window)
                     case .result(.received):
-                        next.addReceipt(key, id: post.id)
+                        next.addReceipt(kind: .missing, label: key, id: post.id, date: now())
                         next.finish(key, received: true)
                     case .result:
                         next.finish(key, received: false)
@@ -517,9 +631,7 @@ private struct MissingReportButton: View {
             Button("補充說明", systemImage: "square.and.pencil") { showDetails = true }
         }
         .sheet(isPresented: $showDetails) {
-            ReportView(target: .missing(term), version: version) { id in
-                reports.recordReceipt(term: term, id: id)
-            }
+            ReportView(target: .missing(term), version: version)
         }
         .sheet(isPresented: $showReceipt) {
             NavigationStack {
@@ -564,12 +676,12 @@ struct ReportView: View {
     let target: ReportTarget
     let version: String
     var localAnswer: (session: StudySession, id: UUID)?
-    var onReceipt: ((String) -> Void)? = nil
     static let pauseExplanation = "這次作答不計分。"
     @State private var confirmingPause = false
     @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.reportTransport) private var transport
+    @Environment(MissingReports.self) private var reports
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var issue = 0
@@ -619,7 +731,7 @@ struct ReportView: View {
     }
 
     private func send() {
-        guard sending == nil, result != .received else { return }
+        guard sending == nil, let endpoint = target.directEndpoint else { return }
         noteFocused = false
         guard let post = ReportPost(target, version: version, issue: target.issues[issue], note: note, retry: lastPost) else {
             result = .invalid
@@ -628,51 +740,42 @@ struct ReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            let delivered = await post.send(transport: transport)
+            let details = target.receiptDetails
+            let delivered = await reports.send(post, to: endpoint, kind: details.kind, label: details.label, transport: transport)
             guard !Task.isCancelled else { return }
-            result = delivered
-            if delivered == .received { onReceipt?(post.id) }
+            if delivered == .received {
+                dismissReceivedReport(dismiss)
+            } else {
+                result = delivered
+            }
             sending = nil
         }
     }
 
     @ViewBuilder private func delivery(text: String?) -> some View {
-        if result == .received, let lastPost {
-            Text(ReportPost.receipt)
-                .font(.headline)
-            Text("回報編號：\(lastPost.id)").textSelection(.enabled)
-        } else {
-            if let result {
-                switch result {
-                case .offline: Text("目前離線，請連線後再送出。")
-                case .invalid: Text("回報過大或格式不符，未送出。")
-                case .failed: Text("無法確認收件，請稍後再試。")
-                case .received: EmptyView()
+        if let message = result?.failureMessage {
+            Text(message)
+            if let text {
+                Button("複製回報文字") {
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
                 }
-                if let text {
-                    Button("複製回報文字") {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
-                    }
-                    .buttonStyle(.borderless)
-                }
+                .buttonStyle(.borderless)
             }
-            Button(action: send) {
-                Text(sending != nil ? "送出中…" : result == nil ? "送出" : "確認重新送出")
-                    .font(.headline).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(sending != nil || text == nil)
         }
+        Button(action: send) {
+            Text(sending != nil ? "送出中…" : result == nil ? "送出" : "確認重新送出")
+                .font(.headline).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(sending != nil || text == nil)
     }
 
     private var submission: some View {
         let text = target.text(version: version, issue: target.issues[issue], note: note)
         return VStack(spacing: 10) {
-            if result != .received {
-                ReportPrivacyNotice(summary: privacySummary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            ReportPrivacyNotice(summary: privacySummary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if note.count > ReportTarget.noteLimit {
                 Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
                     .foregroundStyle(.red)
@@ -729,7 +832,7 @@ struct ReportView: View {
                     }
                     .padding(.vertical, 6)
                 }
-                .disabled(sending != nil || result == .received)
+                .disabled(sending != nil)
                 if let localAnswer {
                     Section {
                         if paused {
@@ -750,6 +853,7 @@ struct ReportView: View {
                             }
                         }
                     }
+                    .disabled(sending != nil)
                 }
                 if inline {
                     Section {
@@ -772,10 +876,12 @@ struct ReportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(result == .received || paused ? "完成" : "取消") { dismiss() }
+                    Button("取消") { dismiss() }
+                        .disabled(sending != nil)
                 }
             }
         }
+        .interactiveDismissDisabled(sending != nil)
         .onDisappear { sending?.cancel() }
         .modifier(SaveFailure(showing: $saveFailed))
     }

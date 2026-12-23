@@ -14,9 +14,10 @@ final class ReportTests: XCTestCase {
         XCTAssertTrue(content.waitForExistence(timeout: 5))
         app.buttons["送出"].tap()
         XCTAssertTrue(content.waitForNonExistence(timeout: 5), "A confirmed content report should close its sheet.")
-        guard !content.exists else { return }
         XCTAssertTrue(app.buttons["英文發音"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.terminate()
+        app.launch()
         openSettings(in: app)
 
         let bug = openBugReport(in: app)
@@ -25,7 +26,6 @@ final class ReportTests: XCTestCase {
         app.buttons["送出"].tap()
         let form = app.navigationBars["回報問題"]
         XCTAssertTrue(form.waitForNonExistence(timeout: 5), "A confirmed app report should close its sheet.")
-        guard !form.exists else { return }
         XCTAssertTrue(app.navigationBars["設定"].exists)
         app.buttons["申請刪除回報"].tap()
         XCTAssertTrue(app.staticTexts["borrow"].waitForExistence(timeout: 5))
@@ -33,7 +33,7 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "複製回報編號").count, 2)
         XCTAssertFalse(app.staticTexts["The app stopped responding"].exists)
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["申請刪除回報"].buttons.element(boundBy: 0).tap()
         app.buttons["清除本機資料"].tap()
         app.alerts.buttons["永久清除"].tap()
         app.alerts.buttons["好"].tap()
@@ -56,6 +56,7 @@ final class ReportTests: XCTestCase {
         XCTAssertTrue(app.buttons["重新送出"].isEnabled)
         app.buttons["取消"].tap()
         app.buttons["申請刪除回報"].tap()
+        XCTAssertTrue(app.navigationBars["申請刪除回報"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["複製回報編號"].exists)
     }
 
@@ -79,7 +80,7 @@ final class ReportTests: XCTestCase {
     @MainActor
     private func openBugReport(in app: XCUIApplication) -> XCUIElement {
         app.buttons["回報問題"].tap()
-        let description = app.textViews["請描述遇到的問題"]
+        let description = app.textFields["bug-report-description"]
         XCTAssertTrue(description.waitForExistence(timeout: 5))
         return description
     }

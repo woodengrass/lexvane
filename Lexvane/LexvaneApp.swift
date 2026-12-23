@@ -49,12 +49,10 @@ struct LexvaneApp: App {
             #if DEBUG
             StudyRoot(catalog: .preview, sources: [], wordlist: nil)
             #else
-            NoCatalog(damaged: false)
-                .modifier(ShakeBugReporting(screen: .unavailable))
+            NoCatalogReports(damaged: false)
             #endif
         case .failure:
-            NoCatalog(damaged: true)
-                .modifier(ShakeBugReporting(screen: .unavailable))
+            NoCatalogReports(damaged: true)
         }
     }
 }
@@ -121,10 +119,11 @@ private struct StudyRoot: View {
                 }
             }
         }
-        .environment(missingReports)
         .task { if ReportPost.endpoint != nil { missingReports.resume() } }
         .modifier(ShakeBugReporting(screen: bugReportScreen, presentingOtherSheet: settings))
+        .environment(missingReports)
         .onChange(of: scenePhase) { old, new in
+            if new == .active { missingReports.pruneReceipts() }
             if old == .active {
                 recordDeparture()
             } else if new == .active, inactiveSince != 0, let session {
@@ -319,6 +318,17 @@ private struct NoCatalog: View {
                 NavigationLink("隱私與資料") { PrivacyView() }
             }
         }
+    }
+}
+
+private struct NoCatalogReports: View {
+    let damaged: Bool
+    @State private var reports = MissingReports(folder: .applicationSupportDirectory)
+
+    var body: some View {
+        NoCatalog(damaged: damaged)
+            .modifier(ShakeBugReporting(screen: .unavailable))
+            .environment(reports)
     }
 }
 

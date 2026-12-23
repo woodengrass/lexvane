@@ -947,27 +947,111 @@ final class LexvaneTests: XCTestCase {
 
 final class ReportInputTests: XCTestCase {
     @MainActor
-    func testReceiptsExpireAfterNinetyDays() throws {
+    func testReceiptsExpireAfterNinetyDays() async throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         var clock = Date(timeIntervalSince1970: 2_000_000_000)
-        let reports = MissingReports(folder: folder, channel: "本機", now: { clock })
-        reports.recordReceipt(term: "old word", id: "old")
+        let reports = MissingReports(folder: folder, channel: "本機", now: { clock }, deliver: { _ in .result(.received) })
+        reports.enqueue(["old word"], version: "v1")
+        await reports.waitForIdle()
+        let old = try XCTUnwrap(reports.receipts(for: "old word").first)
         clock.addTimeInterval(90 * 24 * 60 * 60 - 1)
-        reports.recordReceipt(term: "new word", id: "new")
-        XCTAssertEqual(Set(reports.receipts().map(\.id)), ["old", "new"])
+        reports.enqueue(["new word"], version: "v1")
+        await reports.waitForIdle()
+        let new = try XCTUnwrap(reports.receipts(for: "new word").first)
+        XCTAssertEqual(reports.receipts().map(\.id), [new.id, old.id])
 
         clock.addTimeInterval(1)
-        XCTAssertEqual(reports.receipts().map(\.id), ["new"])
+        XCTAssertEqual(reports.receipts().map(\.id), [new.id])
         XCTAssertEqual(reports.status("old word"), .unreported)
         let reopened = MissingReports(folder: folder, channel: "本機", now: { clock })
-        XCTAssertEqual(reopened.receipts().map(\.id), ["new"])
+        XCTAssertEqual(reopened.receipts().map(\.id), [new.id])
         let data = try Data(contentsOf: folder.appending(path: "MissingReports/receipts.json"))
-        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("\"old\""))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(old.id))
     }
 
     @MainActor
-    func testOneTapMissingReportKeepsTheConfirmedReceiptUntilErase() async throws {
+    func testConfirmedFormsKeepOnlyReceiptMetadataForAllKinds() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let date = Date(timeIntervalSince1970: 2_000_000_000)
+        let reports = MissingReports(folder: folder, channel: "本機", now: { date })
+        let words = StudyWord.previewWords
+        let word = words[0]
+        let choice = Exercise(entry: word, mode: .choice, direction: .englishToChinese, options: Array(words.prefix(2)))
+        let cases: [(ReportTarget, MissingReports.Kind, String)] = [
+            (.missing(" missing word "), .missing, "missing word"),
+            (.entry(word), .entry, word.word),
+            (.question(choice), .question, word.word),
+            (.prompt(choice), .prompt, word.word),
+        ]
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8787/v1/reports"))
+        let note = "learner's private explanation"
+        var expected = [MissingReports.Receipt]()
+        for (target, kind, label) in cases {
+            let post = try XCTUnwrap(ReportPost(target, version: "v1", issue: target.issues[0], note: note))
+            let details = target.receiptDetails
+            let result = await reports.send(post, to: endpoint, kind: details.kind, label: details.label, transport: Self.confirm)
+            XCTAssertEqual(result, .received)
+            expected.append(.init(kind: kind, label: label, id: post.id, channel: "本機", date: date))
+        }
+        let device = BugReportDevice(appVersion: "1", appBuild: "2", osVersion: "27.0", deviceModel: "iPhone")
+        let screen = BugReportScreen.dictionary
+        let photo = Data([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9])
+        let bug = try XCTUnwrap(ReportPost(bug: screen, device: device, description: note, screenshot: photo))
+        let bugResult = await reports.send(bug, to: endpoint, kind: .bug, label: screen.receiptLabel, transport: Self.confirm)
+        XCTAssertEqual(bugResult, .received)
+        expected.append(.init(kind: .bug, label: "字典", id: bug.id, channel: "本機", date: date))
+
+        let reopened = MissingReports(folder: folder, channel: "本機", now: { date })
+        XCTAssertEqual(reopened.receipts(), expected.sorted { $0.id < $1.id })
+        XCTAssertEqual(reopened.receipts(for: "MISSING WORD"), [expected[0]])
+        XCTAssertEqual(reopened.status(word.word), .unreported)
+        let data = try Data(contentsOf: folder.appending(path: "MissingReports/receipts.json"))
+        let stored = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(stored.contains(note))
+        XCTAssertFalse(stored.contains("screenshotJPEG"))
+        XCTAssertFalse(stored.contains(photo.base64EncodedString()))
+        let resources = try folder.appending(path: "MissingReports").resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(resources.isExcludedFromBackup, true)
+        try reopened.erase()
+        XCTAssertTrue(MissingReports(folder: folder, channel: "本機", now: { date }).receipts().isEmpty)
+    }
+
+    private static func confirm(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        struct Post: Decodable { let id: String }
+        let post = try JSONDecoder().decode(Post.self, from: XCTUnwrap(request.httpBody))
+        let url = try XCTUnwrap(request.url)
+        return (Data("{\"id\":\"\(post.id)\"}".utf8),
+                try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)))
+    }
+
+    @MainActor
+    func testExistingMissingReceiptRemainsAvailableWithoutInventingATimestamp() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let directory = folder.appending(path: "MissingReports")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "receipts.json")
+        let legacy = """
+            {"channel":"測試區","receipts":{"old word":[{"term":"old word","id":"old-id","channel":"測試區"}]},
+             "pending":{},"queue":[],"attempts":[]}
+            """
+        try Data(legacy.utf8).write(to: file)
+        let date = Date(timeIntervalSince1970: 2_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+
+        let reports = MissingReports(folder: folder, channel: "正式區", now: { date })
+        XCTAssertEqual(reports.status("old word"), .reported)
+        let receipt = try XCTUnwrap(reports.receipts().first)
+        XCTAssertEqual(receipt.id, "old-id")
+        XCTAssertEqual(receipt.kind, .missing)
+        XCTAssertEqual(receipt.channel, "測試區")
+        XCTAssertNil(receipt.date)
+    }
+
+    @MainActor
+    func testOneTapMissingReportSurvivesRelaunchAndClearsOnErase() async throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         var requests: [ReportPost] = []
@@ -1056,7 +1140,7 @@ final class ReportInputTests: XCTestCase {
         XCTAssertEqual(limited.1.id, retried.1.id)
         XCTAssertGreaterThan(limited.0.timeIntervalSince(firstAttempt.0), 60)
         XCTAssertGreaterThan(retried.0.timeIntervalSince(limited.0), 60)
-        XCTAssertEqual(Set(reports.receipts().map(\.term)), Set(terms))
+        XCTAssertEqual(Set(reports.receipts().map(\.label)), Set(terms))
     }
 
     func testBugReportRequestOmitsRemovedScreenshotAndKeepsRetryIdentity() throws {
