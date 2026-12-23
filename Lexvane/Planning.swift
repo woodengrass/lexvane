@@ -71,6 +71,8 @@ final class PlanningCosts {
 }
 
 struct LearningPlanner: Sendable {
+    private static let firstScorePracticeLimit = 4
+
     var fixedTarget = false
     var candidateTarget = false
     var explain = true
@@ -116,18 +118,11 @@ struct LearningPlanner: Sendable {
             return date.timeIntervalSince(exposure) < 86400
         }
 
-        func weaker(tie: Exercise.Direction, at date: Date) -> Exercise.Direction {
+        func weaker(tie: Exercise.Direction) -> Exercise.Direction {
             // After a delayed miss, obtain the missing independent check before
             // returning to remediation. A first miss still gets its own retry.
             if forward.lastDelayedCorrect == false && reverse.lastDelayedCorrect == nil { return .chineseToEnglish }
             if reverse.lastDelayedCorrect == false && forward.lastDelayedCorrect == nil { return .englishToChinese }
-            // Keep short-term remediation, but do not spend another weekly
-            // review on the only direction that has ever been scored.
-            let week: TimeInterval = 7 * 86400
-            if forward.lastReview == nil, let reverseReview = reverse.lastReview,
-               date.timeIntervalSince(reverseReview) > week { return .englishToChinese }
-            if reverse.lastReview == nil, let forwardReview = forward.lastReview,
-               date.timeIntervalSince(forwardReview) > week { return .chineseToEnglish }
             func priority(_ status: MemoryStatus) -> Double {
                 if status.lastDelayedCorrect == false { return 3 }
                 guard let p = status.probability else { return 2 }
@@ -161,7 +156,16 @@ struct LearningPlanner: Sendable {
             if diagnostic { mode = .card }
         } else if diagnostic || exposure != nil {
             let recall = if let scheduledRecall { scheduledRecall } else { Recall(entry.id, memory: memory, at: date) }
-            direction = recall.weaker(tie: direction, at: date)
+            direction = recall.weaker(tie: direction)
+            // A new word gets short-term remediation first. After a week,
+            // spend its next spaced question on the missing initial score.
+            if (1...Self.firstScorePracticeLimit).contains(memory.practiceCounts[entry.id, default: 0]) {
+                let week: TimeInterval = 7 * 86400
+                if recall.forward.lastReview == nil, let review = recall.reverse.lastReview,
+                   date.timeIntervalSince(review) > week { direction = .englishToChinese }
+                if recall.reverse.lastReview == nil, let review = recall.forward.lastReview,
+                   date.timeIntervalSince(review) > week { direction = .chineseToEnglish }
+            }
             let status = direction == .englishToChinese ? recall.forward : recall.reverse
             if diagnostic || status.probability == nil {
                 mode = .choice
@@ -356,7 +360,7 @@ struct LearningPlanner: Sendable {
             var reason: String
             var score = urgency
             if let state = recall[i] {
-                let direction = state.weaker(tie: .englishToChinese, at: date)
+                let direction = state.weaker(tie: .englishToChinese)
                 let weak = direction == .englishToChinese ? state.forward : state.reverse
                 let target: Double
                 if candidateTarget {
@@ -390,6 +394,13 @@ struct LearningPlanner: Sendable {
                 if failure && goal != .later { score += 2 }
                 score += deficit + wait + Double(state.gaps) * urgency / 2
                 if goal == .review || goal == .examReview {
+                    // Under a backlog, getting through the first card doesn't
+                    // finish admission. Give these few early checks a chance
+                    // alongside the large pool of already scored reviews.
+                    if reviewLoad > 1 && (1...Self.firstScorePracticeLimit).contains(memory.practiceCounts[id, default: 0])
+                        && (state.forward.lastReview == nil || state.reverse.lastReview == nil) {
+                        score += 1
+                    }
                     let gain = memory.reviewGain(id, direction: direction, status: weak, at: date, horizon: Double(days ?? 7))
                     // Compare with the same gain at a typical cost. A missing
                     // direction must not displace a due review just for being new.
