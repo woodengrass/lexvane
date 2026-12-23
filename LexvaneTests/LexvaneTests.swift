@@ -779,7 +779,7 @@ final class LexvaneTests: XCTestCase {
 
     func testChoicesKeepAbbreviationsAndOrdinaryWordsInSeparatePools() throws {
         let words = [
-            ("LED", "發光二極體"), ("DNA", "去氧核醣核酸"), ("GPS", "全球定位系統"), ("USB", "通用序列匯流排"),
+            ("3D", "立體的"), ("LED", "發光二極體"), ("GPS", "全球定位系統"), ("USB", "通用序列匯流排"),
             ("key", "鑰匙"), ("map", "地圖"), ("pen", "筆"), ("bag", "袋子")
         ].map { StudyWord(id: $0.0, word: $0.0, aliases: [], partOfSpeech: "名詞",
                           meaning: $0.1, example: "", translation: "") }
@@ -1160,6 +1160,17 @@ final class ReportInputTests: XCTestCase {
             let url = try XCTUnwrap(target.cambridgeURL)
             XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                            [URLQueryItem(name: "q", value: term)])
+        }
+    }
+
+    func testMissingAlphanumericAbbreviationsCanBeSharedWithoutPosting() throws {
+        for term in ["3D", "3-D", "COVID-19"] {
+            let target = ReportTarget.missing(term)
+            XCTAssertEqual(target.text(version: "v", issue: "未收錄", note: ""), "lexvane｜未收錄\n缺詞：\(term)\n詞庫版本：v")
+            let url = try XCTUnwrap(target.cambridgeURL)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                           [URLQueryItem(name: "q", value: term)])
+            XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: ""))
         }
     }
 

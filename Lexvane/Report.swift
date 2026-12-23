@@ -18,19 +18,36 @@ enum ReportTarget {
 
     static let noteLimit = 300
 
-    fileprivate var missingTerm: String? {
+    private var missingInput: String? {
         guard case .missing(let input) = self else { return nil }
         let term = input.trimmingCharacters(in: CharacterSet(charactersIn: " "))
-        guard term.utf8.count <= 60,
-              term.wholeMatch(of: #/[A-Za-z]+(?:[-' .&][A-Za-z]+)*\.?/#) != nil,
-              term.split(separator: " ").count <= 4 else { return nil }
+        guard term.utf8.count <= 60, term.split(separator: " ").count <= 4 else { return nil }
         return term
     }
 
+    // Keep directly posted terms within the report service's accepted format.
+    fileprivate var missingTerm: String? {
+        guard let term = missingInput,
+              term.wholeMatch(of: #/[A-Za-z]+(?:[-' .&][A-Za-z]+)*\.?/#) != nil else { return nil }
+        return term
+    }
+
+    fileprivate var missingSpelling: String? {
+        if let missingTerm { return missingTerm }
+        guard let term = missingInput,
+              term.wholeMatch(of: #/(?:[0-9]+-?[A-Za-z]+|[A-Za-z]+-[0-9]+)/#) != nil else { return nil }
+        return term
+    }
+
+    fileprivate var directEndpoint: URL? {
+        if case .missing = self, missingTerm == nil { return nil }
+        return ReportPost.endpoint
+    }
+
     var cambridgeURL: URL? {
-        guard let missingTerm else { return nil }
+        guard let missingSpelling else { return nil }
         var components = URLComponents(string: "https://dictionary.cambridge.org/search/english-chinese-traditional/direct/")
-        components?.queryItems = [URLQueryItem(name: "q", value: missingTerm)]
+        components?.queryItems = [URLQueryItem(name: "q", value: missingSpelling)]
         return components?.url
     }
 
@@ -39,8 +56,8 @@ enum ReportTarget {
         let item: String
         switch self {
         case .missing:
-            guard let missingTerm else { return nil }
-            item = "缺詞：\(missingTerm)"
+            guard let missingSpelling else { return nil }
+            item = "缺詞：\(missingSpelling)"
         case .entry(let word): item = "詞條：\(word.word)（\(word.id)）"
         case .prompt(let exercise):
             item = "題目：\(exercise.prompt)（\(exercise.reportDescription)）"
@@ -418,8 +435,8 @@ struct ReportButton: View {
 
     var body: some View {
         if case .missing = target {
-            if let term = target.missingTerm {
-                if ReportPost.endpoint != nil {
+            if let term = target.missingSpelling {
+                if target.directEndpoint != nil {
                     MissingReportButton(term: term, version: version, iconOnly: iconOnly)
                 } else {
                     formButton
@@ -576,7 +593,7 @@ struct ReportView: View {
     @ViewBuilder private var reportItem: some View {
         switch target {
         case .missing:
-            if let term = target.missingTerm {
+            if let term = target.missingSpelling {
                 summary(term, type: "缺詞")
             }
         case .entry(let word):
@@ -655,7 +672,7 @@ struct ReportView: View {
                 Text("備註過長，請刪減 \(note.count - ReportTarget.noteLimit) 字。")
                     .foregroundStyle(.red)
             }
-            if ReportPost.endpoint != nil {
+            if target.directEndpoint != nil {
                 delivery(text: text)
             } else {
                 ShareLink(item: text ?? "") {
@@ -678,7 +695,7 @@ struct ReportView: View {
         case .question, .prompt: "題目"
         }
         let data = "\(context)、錯誤類型、詞庫版本及備註"
-        switch ReportPost.endpoint?.scheme {
+        switch target.directEndpoint?.scheme {
         case "https": return "按「送出」才將\(data)送給 Lexvane 開發者，保存 90 天。"
         case "http": return "按「送出」才將\(data)送到本機測試服務。"
         default: return "按「送出」才開啟分享；由你決定是否分享\(data)。"

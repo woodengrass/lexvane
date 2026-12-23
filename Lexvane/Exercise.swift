@@ -15,7 +15,8 @@ enum ChoiceSpelling: Hashable {
             return
         }
         let letters = spelling.filter { $0.isASCII && $0.isLetter }
-        if letters.count >= 2 && letters.allSatisfy(\.isUppercase) {
+        let hasDigit = spelling.contains { $0.isASCII && $0.isNumber }
+        if !letters.isEmpty && letters.allSatisfy(\.isUppercase) && (letters.count >= 2 || hasDigit) {
             self = .uppercaseAbbreviation
         } else if letters.filter(\.isUppercase).count >= 2 || (letters.count >= 2 && spelling.hasSuffix(".")) {
             self = .abbreviation
@@ -24,7 +25,7 @@ enum ChoiceSpelling: Hashable {
         }
     }
 
-    private static let lowercaseAbbreviations: Set<String> = ["am", "pm", "km", "kg", "cm", "mm"]
+    private static let lowercaseAbbreviations: Set<String> = ["am", "pm", "km", "kg", "cm", "mm", "mph"]
 }
 
 struct ChoicePool: Hashable {
