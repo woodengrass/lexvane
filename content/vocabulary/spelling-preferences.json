@@ -1,4 +1,5 @@
 {
+  "caseDistinctHeadwords": {"IT": "it", "PIN": "pin", "STEM": "stem", "WHO": "who"},
   "additionalForms": {
     "be": {"am": "verb"},
     "dry": {"dryer": "adjective"},
