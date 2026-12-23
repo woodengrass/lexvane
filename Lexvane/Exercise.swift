@@ -140,7 +140,7 @@ struct Exercise: Codable, Equatable {
                 options.shuffle(using: &random)
                 return Exercise(entry: entry, mode: mode, direction: direction, options: options)
             }
-            if let rows = scope?.personalized(indices, target: target.id, direction: direction, index: index, random: random) {
+            if let rows = scope?.personalized(target.id, count: choiceCount, direction: direction, index: index, random: random) {
                 let improved = question(rows)
                 if paused.isEmpty || !paused.contains(improved.questionID) { return improved }
             }
@@ -149,7 +149,8 @@ struct Exercise: Codable, Equatable {
         } ?? card
     }
 
-    // Personalization preserves each label's length, so scheduling can stop at the rotation.
+    // Use the rotation's length estimate without scoring distractors for every
+    // scheduled word. Presentations use the actual labels.
     static func choiceLength(entry: StudyWord, words: [StudyWord], step: Int, choiceCount: Int,
                              direction: Direction, cache: OptionCache, scope: Scope? = nil) -> Int? {
         select(entry: entry, words: words, step: step, seed: 0,
@@ -386,60 +387,80 @@ struct Exercise: Codable, Equatable {
             return peers?.contains(where: seen) == true ? .otherSense : .fresh
         }
 
-        // Picking the three nearest neighbors makes a middle score a good guess.
-        // Use shared bands and move their boundaries between presentations.
-        fileprivate func personalized(_ original: UnsafeBufferPointer<Int>, target: Int, direction: Direction,
+        // Partition the sample including the answer. Taking the three nearest
+        // neighbors of each answer separately makes a middle score a good guess.
+        fileprivate func personalized(_ target: Int, count: Int, direction: Direction,
                                       index: OptionIndex, random: Generator) -> [Int]? {
-            // Preserve the original shuffle, including the answer's position.
-            var draw = Generator(state: ~random.state)
-            let offset = Double.random(in: 0..<2, using: &draw)
-            func bands(_ row: Int) -> (recall: Int?, age: Int, amount: Int)? {
+            func familiarity(_ row: Int) -> (score: Double, scored: Bool)? {
                 let id = index.words[row].id
-                guard let count = memory.practiceCounts[id] else { return nil }
+                guard let practices = memory.practiceCounts[id] else { return nil }
                 let status = memory.status(id, direction: direction, at: date)
-                let days = date.timeIntervalSince(status.lastExposure ?? date) / 86400
-                // Recall bands span one sixth; count and age bands span a
-                // factor of four. Include today so a recent exposure has age 1.
-                return (status.probability.map { Int($0 * 6 + offset) },
-                        Int(log2(1 + max(0, days)) / 2 + offset), Int(log2(Double(count)) / 2 + offset))
+                let age = 1 + max(0, date.timeIntervalSince(status.lastExposure ?? date) / 86400)
+                let rate = Double(practices) / age
+                // Let practice and recency break close ties without outweighing
+                // a ten-point recall gap. Before scoring use the rate alone.
+                if let p = status.probability { return (p + 0.08 * rate / (1 + rate), true) }
+                return (0.05 * log2(rate), false)
             }
-            guard let answer = bands(target) else { return nil }
-            func distance(_ row: Int) -> (Int, Int)? {
-                guard let peer = bands(row) else { return nil }
-                let history = abs(answer.age - peer.age) + abs(answer.amount - peer.amount)
-                switch (answer.recall, peer.recall) {
-                case (nil, nil): return (0, history)
-                case let (a?, b?):
-                    // Widen to pairs of bands when the fine band runs short.
-                    let recall = a == b ? 0 : 1 + abs(a / 2 - b / 2)
-                    return (recall, history == 0 ? 0 : 1)
-                // Only one side has a prediction. Keep the rotation among
-                // these peers until a comparable record is available.
-                case (nil, _), (_, nil): return (.max, 0)
-                }
-            }
-            // Keep the rotation's visible features and practice peers. The
-            // exam index can only replace an option with another exam member.
+            guard let answer = familiarity(target) else { return nil }
             let pool = index.byPool[index.words[target].choicePool]!
             let english = direction == .chineseToEnglish
-            var rows = Array(original)
-            for slot in rows.indices {
-                guard var best = distance(rows[slot]), best != (0, 0) else { continue }
-                let shape = index.options[rows[slot]].shape(english: english)
-                guard let peers = pool.peers[shape] else { continue }
-                for i in peers.shuffled(using: &draw) {
-                    guard i != target, !rows.contains(i),
-                          candidates.available(i, at: date, exposures: memory.exposures),
-                          let score = distance(i), score < best,
-                          index.compatible(i, target, english: english),
-                          rows.indices.allSatisfy({ $0 == slot || index.compatible(i, rows[$0], english: english, distractors: true) })
-                    else { continue }
-                    rows[slot] = i
-                    best = score
-                    if best == (0, 0) { break }
-                }
+            func length(_ row: Int) -> Int {
+                english ? index.options[row].englishLength : index.options[row].chineseLength
             }
-            return rows.elementsEqual(original) ? nil : rows
+            // Shift shared length boundaries, preserving the full spread limit.
+            var draw = Generator(state: ~random.state)
+            let width = OptionIndex.lengthTolerance + 1
+            let offset = Int.random(in: 0..<width, using: &draw)
+            let start = length(target) - (length(target) + offset) % width
+            let range = start...(start + width - 1)
+            let bands = english ? pool.englishSenses : pool.allChinese
+            var rows = bands.filter { range.overlaps($0.range) }.flatMap(\.rows)
+            var sample = [(row: target, score: answer.score)]
+            for last in rows.indices.reversed() {
+                rows.swapAt(last, Int.random(in: 0...last, using: &draw))
+                let i = rows[last]
+                guard i != target, range.contains(length(i)),
+                      candidates.available(i, at: date, exposures: memory.exposures),
+                      let peer = familiarity(i), peer.scored == answer.scored else { continue }
+                sample.append((i, peer.score))
+                // Bound sorting work even for the most common noun lengths.
+                if sample.count == 128 { break }
+            }
+            guard sample.count > count else { return nil }
+            sample.sort { $0.score < $1.score }
+            if !answer.scored && sample.last!.score - sample.first!.score < 0.1 { return nil }
+            // Leave spare members for rotation; split smaller groups only
+            // across a substantial gap and only if both can supply a question.
+            let size = min(Int.random(in: (2 * count)...(3 * count), using: &draw),
+                           max(count + 1, sample.count / 2))
+            var low = 0, high = sample.count
+            for i in count..<sample.count {
+                let left = i - low, right = sample.count - i
+                let gap = sample[i].score - sample[i - 1].score
+                guard min(left, right) >= count, gap >= 0.1 || gap > 0 && min(left, right) >= size else { continue }
+                if sample[low..<i].contains(where: { $0.row == target }) {
+                    high = i
+                    break
+                }
+                low = i
+            }
+            let peers = sample[low..<high].map(\.row).shuffled(using: &draw)
+            var selected = [Int]()
+            for same in [true, false] {
+                selected.removeAll(keepingCapacity: true)
+                for i in peers where i != target {
+                    let initial = index.options[i].initial
+                    if english && ((initial == index.options[target].initial) != same ||
+                        !same && selected.contains(where: { index.options[$0].initial == initial })) { continue }
+                    guard index.compatible(i, target, english: english),
+                          selected.allSatisfy({ index.compatible(i, $0, english: english, distractors: true) }) else { continue }
+                    selected.append(i)
+                    if selected.count == count - 1 { return selected }
+                }
+                if !english { break }
+            }
+            return nil
         }
 
         // Search only when the usual rotation cannot supply a matching set.
@@ -617,7 +638,6 @@ struct Exercise: Codable, Equatable {
         struct Pool {
             let rows: [Int]
             var count: Int { rows.count }
-            let peers: [Option.Shape: [Int]]
             let english: [Character?: [Band]]
             let chinese: [Bool: [Band]]
             let allEnglish: [Band]
@@ -820,12 +840,7 @@ struct Exercise: Codable, Equatable {
                     return bands
                 }
                 let spellings = english(heads)
-                var peers = [Option.Shape: [Int]]()
-                for i in rows {
-                    peers[options[i].shape(english: true), default: []].append(i)
-                    peers[options[i].shape(english: false), default: []].append(i)
-                }
-                pools[key] = Pool(rows: rows, peers: peers, english: grouped,
+                pools[key] = Pool(rows: rows, english: grouped,
                     chinese: separate ? formats.mapValues(chinese) : [:],
                     allEnglish: spellings, englishSenses: rows.count == heads.count ? spellings : english(rows),
                     allChinese: chinese(rows))
@@ -946,9 +961,7 @@ struct Exercise: Codable, Equatable {
             option = Option(excluded: word.excludedOptionIDs.flatMap { $0.isEmpty ? nil : Set($0) },
                             valid: !forms.isEmpty && !senses.isEmpty, initial: spelling.first(where: \.isLetter),
                             hasSemicolon: hasSemicolon, revealsAnswer: revealsAnswer, spelling: .init(word.word),
-                            englishLength: word.word.count, chineseLength: chineseLength,
-                            englishPunctuation: word.word.filter(\.isPunctuation),
-                            chinesePunctuation: word.meaning.filter(\.isPunctuation))
+                            englishLength: word.word.count, chineseLength: chineseLength)
         }
     }
 
@@ -965,18 +978,6 @@ struct Exercise: Codable, Equatable {
         let spelling: ChoiceSpelling
         let englishLength: Int
         let chineseLength: Int
-        let englishPunctuation: String
-        let chinesePunctuation: String
-
-        enum Shape: Hashable {
-            case english(Int, Character?, Int, String)
-            case chinese(Int, String)
-        }
-
-        func shape(english: Bool) -> Shape {
-            english ? .english(englishLength, initial, spellingSenses?.count ?? 1, englishPunctuation)
-                    : .chinese(chineseLength, chinesePunctuation)
-        }
 
         mutating func exclude(_ ids: [String]) {
             if excluded == nil { excluded = Set(ids) }
