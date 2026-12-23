@@ -79,6 +79,18 @@ class PhraseEvidenceTests(unittest.TestCase):
         self.assertIn("B&B: B&Bs (plural)", entries["B&B"]["forms"])
         self.assertEqual("km · n: kilometer", entries["km"]["evidence"]["S16:1-n"])
 
+    def test_editorial_abbreviations_can_start_with_digits_or_expand_to_phrases(self):
+        entries = self.extract([], [
+            {"word": "3D", "pos": "adj", "senses": [{"glosses": ["Abbreviation of three-dimensional."]}]},
+            {"word": "FYI", "pos": "phrase", "senses": [{"glosses": ["Initialism of for your information."]}]},
+            {"word": "BTW", "pos": "prep_phrase", "senses": [{"glosses": ["Initialism of by the way."]}]},
+            {"word": "TBA", "pos": "phrase", "senses": [{"glosses": ["Initialism of to be announced."]}]},
+        ], additional={"3D": "adjective", "FYI": "interjection", "BTW": "adverb", "TBA": "adjective"})["additional"]
+        for word, pos, ref in [("3D", "adjective", "S28:1.1"), ("FYI", "interjection", "S28:2.1"),
+                               ("BTW", "adverb", "S28:3.1"), ("TBA", "adjective", "S28:4.1")]:
+            self.assertEqual(pos, entries[word]["pos"])
+            self.assertEqual({ref}, set(entries[word]["evidence"]))
+
     def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
         data = self.extract(["debate(debating)", "announce(ment)/notice"], [
             {"word": "debate", "pos": "verb", "senses": [{"glosses": ["Discuss."]}]},

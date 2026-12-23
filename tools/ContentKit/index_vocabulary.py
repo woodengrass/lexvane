@@ -45,7 +45,13 @@ EDITORIAL_POS = {
     "adverb": {"r", "adv"}, "pronoun": {"pron"}, "preposition": {"prep"},
     "conjunction": {"conj"}, "determiner": {"det", "article"}, "interjection": {"intj"},
 }
-EDITORIAL_SPELLING = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[.&/-][A-Za-z0-9]+)*\.?")
+EDITORIAL_SPELLING = re.compile(r"(?=[A-Za-z0-9.&/-]*[A-Za-z])[A-Za-z0-9]+(?:[.&/-][A-Za-z0-9]+)*\.?")
+EDITORIAL_PHRASE_POS = {
+    "etc.": ("phrase", "adverb"),
+    "FYI": ("phrase", "interjection"),
+    "BTW": ("prep_phrase", "adverb"),
+    "TBA": ("phrase", "adjective"),
+}
 
 
 def abbreviation(word):
@@ -56,7 +62,7 @@ def editorial_pos(source_pos, pos, word):
     # Wiktionary labels organization names and unit symbols separately.
     return (source_pos in EDITORIAL_POS[pos]
             or (pos == "noun" and (source_pos == "symbol" or source_pos == "name" and abbreviation(word)))
-            or (word == "etc." and source_pos == "phrase" and pos == "adverb"))
+            or EDITORIAL_PHRASE_POS.get(word) == (source_pos, pos))
 
 
 # A frequent spelling can have many unrelated definitions. Prefer these learner
