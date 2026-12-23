@@ -45,7 +45,8 @@ final class ExamTests: XCTestCase {
                             meaning: "援助", example: "", translation: "")
         let aids = StudyWord(id: "aids", word: "AIDS", aliases: [], partOfSpeech: "名詞",
                              meaning: "愛滋病", example: "", translation: "")
-        let catalog = Catalog(words: [aid, aids], version: "new")
+        let catalog = Catalog(senses: [aid, aids].map { .init($0) }, version: "new",
+                              preferredSenses: ["aids": aid.id])
         let scope = ExamScope(catalog: catalog)
         let selected = scope.resolve("AIDS\naids", selections: [:]).items
         XCTAssertEqual(selected.compactMap(\.wordID), [aids.id, aid.id])

@@ -357,7 +357,7 @@ enum VocabularyBuilder {
         let byID = Dictionary(uniqueKeysWithValues: words.map { ($0.id, $0) })
         var defaults: [String: String] = [:]
         for (form, choice) in spelling.defaults {
-            guard let match = index[form]?.compactMap({ byID[$0] }).first(where: {
+            guard let match = index[SearchIndex.normalizeKey(form)]?.compactMap({ byID[$0] }).first(where: {
                 $0.priority == .foundational && choice.matches($0)
             }) else {
                 throw ContractFailure("unmatched_spelling_default:\(form)")

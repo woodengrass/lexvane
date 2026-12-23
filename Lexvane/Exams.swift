@@ -123,16 +123,16 @@ struct ExamScope {
     }
 
     func removing(_ key: String, from text: String, keeping items: [ExamItem]) -> (kept: [ExamItem], text: String) {
-        (items.filter { Catalog.key($0.term) != key }, Catalog.removingImportTerm(key, from: text))
+        (items.filter { catalog.importKey($0.term) != key }, catalog.removingImportTerm(key, from: text))
     }
 
     func resolve(_ text: String, selections: [String: Set<String>], keeping items: [ExamItem] = []) -> Draft {
         let terms = Catalog.importTerms(text)
-        let inputKeys = Set(terms.map(Catalog.key))
-        let saved = Dictionary(grouping: items) { Catalog.key($0.term) }
+        let inputKeys = Set(terms.map(catalog.importKey))
+        let saved = Dictionary(grouping: items) { catalog.importKey($0.term) }
         var seen = Set<String>()
         let rows = (items.map(\.term) + terms).compactMap { term -> Catalog.ImportRow? in
-            let key = Catalog.key(term)
+            let key = catalog.importKey(term)
             guard seen.insert(key).inserted else { return nil }
             let kept = saved[key]
             let words = kept?.compactMap { $0.wordID.flatMap { entries[$0] } } ?? []
@@ -146,13 +146,13 @@ struct ExamScope {
         var resolved: [ExamItem] = []
         var addedIDs = Set(items.compactMap { item -> String? in
             guard let id = item.wordID, entries[id] != nil,
-                  byKey[Catalog.key(item.term)]?.selected.contains(id) == true else { return nil }
+                  byKey[catalog.importKey(item.term)]?.selected.contains(id) == true else { return nil }
             return id
         })
         var unavailable = Set<String>()
         var upgraded = Set<String>()
         for item in items {
-            let key = Catalog.key(item.term)
+            let key = catalog.importKey(item.term)
             let row = byKey[key]!
             if let id = item.wordID, entries[id] != nil {
                 if row.selected.contains(id) {
