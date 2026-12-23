@@ -121,6 +121,9 @@ test("accept preview fields only, count graphemes and match issues to mode", asy
     { ...prompt, mode: "choice" }, { ...prompt, prompt: prompt.prompt + "a" },
   ]) await send(invalid, 400);
   for (const report of Object.values(reports)) await send({ ...report, id: crypto.randomUUID() }, 201);
+  for (const term of ["B&B", "a.m.", "Wi-Fi", "Ph.D.", "U.S."]) {
+    await send({ ...missing, id: crypto.randomUUID(), term }, 201);
+  }
   await send({ ...entry, entryID: "lx:word:a", note }, 201);
   await send(prompt, 201);
 });

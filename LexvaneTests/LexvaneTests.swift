@@ -45,6 +45,34 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
+    func testCapitalizationRanksSharedSpellingsWithoutHidingEitherEntry() {
+        let lead = StudyWord(id: "lead", word: "lead", aliases: ["led"], partOfSpeech: "動詞",
+                             meaning: "帶領", example: "", translation: "")
+        let led = StudyWord(id: "led", word: "LED", aliases: ["LEDs"], partOfSpeech: "名詞",
+                            meaning: "發光二極體", example: "", translation: "")
+        let catalog = Catalog(senses: [lead, led, entry].map { .init($0) }, version: "test",
+                              preferredSenses: ["led": lead.id])
+
+        XCTAssertEqual(catalog.search(" LED "), [led, lead])
+        XCTAssertEqual(catalog.search("led"), [lead, led])
+        XCTAssertEqual(catalog.search("Led"), [lead, led])
+        XCTAssertEqual(catalog.search("leds"), [led])
+        XCTAssertEqual(catalog.preview("TOOK\nLED\nled\nLed\nLEDs", enrolled: []).newWords, [entry, led, lead])
+        XCTAssertEqual(catalog.preview("Led", enrolled: []).newWords, [lead])
+        XCTAssertEqual(catalog.preview("LED", enrolled: [], selections: ["LED": [lead.id]]).newWords, [lead])
+    }
+
+    func testClockAbbreviationCanHaveAnExplicitCapitalizedDefault() {
+        let be = StudyWord(id: "be", word: "be", aliases: ["am"], partOfSpeech: "動詞",
+                           meaning: "是", example: "", translation: "")
+        let am = StudyWord(id: "am", word: "am", aliases: ["a.m."], partOfSpeech: "副詞",
+                           meaning: "上午", example: "", translation: "")
+        let catalog = Catalog(senses: [be, am].map { .init($0) }, version: "test",
+                              preferredSenses: ["am": be.id, "AM": am.id])
+        XCTAssertEqual(catalog.preview("AM\nam\na.m.", enrolled: []).newWords, [am, be])
+        XCTAssertEqual(catalog.search("AM"), [am, be])
+    }
+
     func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() throws {
         let catalog = Catalog.preview
         let original = StudyWord.previewWords + StudyWord.additionalPreviewWords
@@ -749,6 +777,29 @@ final class LexvaneTests: XCTestCase {
         }
     }
 
+    func testChoicesKeepAbbreviationsAndOrdinaryWordsInSeparatePools() throws {
+        let words = [
+            ("LED", "發光二極體"), ("DNA", "去氧核醣核酸"), ("GPS", "全球定位系統"), ("USB", "通用序列匯流排"),
+            ("key", "鑰匙"), ("map", "地圖"), ("pen", "筆"), ("bag", "袋子")
+        ].map { StudyWord(id: $0.0, word: $0.0, aliases: [], partOfSpeech: "名詞",
+                          meaning: $0.1, example: "", translation: "") }
+        let abbreviated = Array(words.prefix(4))
+        let ordinary = Array(words.suffix(4))
+        let catalog = Catalog(words: words, version: "test")
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            for (group, others) in [(abbreviated, ordinary), (ordinary, abbreviated)] {
+                let target = try XCTUnwrap(group.first)
+                let choice = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction)
+                XCTAssertEqual(Set(choice.options.map(\.id)), Set(group.map(\.id)))
+                let card = Exercise.make(entry: target, words: [target] + others, step: 0, mode: .choice, direction: direction)
+                XCTAssertEqual(card.mode, .card)
+                let saved = Exercise(entry: target, mode: .choice, direction: direction,
+                                     options: [target] + Array(others.prefix(3)))
+                XCTAssertFalse(saved.unambiguous(in: catalog))
+            }
+        }
+    }
+
     func testConfiguredChoicesFallBackToUnscoredCardWhenInsufficient() throws {
         try withTemporaryDatabase { url in
             let words = Array(StudyWord.previewWords.prefix(3))
@@ -1089,6 +1140,18 @@ final class ReportInputTests: XCTestCase {
             XCTAssertNil(target.text(version: "v", issue: "未收錄", note: ""), term)
             XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: ""), term)
             XCTAssertNil(target.cambridgeURL, term)
+        }
+    }
+
+    func testMissingAbbreviationsKeepTheirPunctuationInReports() throws {
+        for term in ["B&B", "a.m.", "Wi-Fi", "Ph.D.", "U.S."] {
+            let target = ReportTarget.missing(term)
+            let post = try XCTUnwrap(ReportPost(target, version: "v", issue: "未收錄", note: ""), term)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: post.body) as? [String: String])
+            XCTAssertEqual(body["term"], term)
+            let url = try XCTUnwrap(target.cambridgeURL)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                           [URLQueryItem(name: "q", value: term)])
         }
     }
 

@@ -62,6 +62,23 @@ class PhraseEvidenceTests(unittest.TestCase):
         self.assertEqual({"S28:2.1": "kindness · noun: A kind act.", "S16:1-n": "kindness · n: a kind act"},
                          entry["evidence"])
 
+    def test_editorial_abbreviations_keep_source_locators_and_inflected_spellings(self):
+        entries = self.extract(["light"], [
+            {"word": "light", "pos": "noun", "senses": [{"glosses": ["Illumination."]}]},
+            {"word": "US", "pos": "name", "senses": [
+                {"glosses": ["Initialism of the United States."], "tags": ["initialism", "alt-of"]},
+                {"glosses": ["An obsolete sense."], "tags": ["obsolete", "alt-of"]}]},
+            {"word": "B&B", "pos": "noun", "senses": [
+                {"glosses": ["Initialism of bed and breakfast."], "tags": ["initialism", "alt-of"]}]},
+            {"word": "B&Bs", "pos": "noun", "senses": [
+                {"glosses": ["plural of B&B"], "tags": ["form-of", "plural"], "form_of": [{"word": "B&B"}]}]},
+        ], [("km", "1-n", "kilometer")], {"US": "noun", "B&B": "noun", "km": "noun"})["additional"]
+        self.assertEqual({"S28:2.1"}, set(entries["US"]["evidence"]))
+        self.assertEqual("B&B · noun, initialism, alt-of: Initialism of bed and breakfast.",
+                         entries["B&B"]["evidence"]["S28:3.1"])
+        self.assertIn("B&B: B&Bs (plural)", entries["B&B"]["forms"])
+        self.assertEqual("km · n: kilometer", entries["km"]["evidence"]["S16:1-n"])
+
     def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
         data = self.extract(["debate(debating)", "announce(ment)/notice"], [
             {"word": "debate", "pos": "verb", "senses": [{"glosses": ["Discuss."]}]},
