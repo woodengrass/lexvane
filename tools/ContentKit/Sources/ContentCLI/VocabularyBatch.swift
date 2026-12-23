@@ -109,9 +109,11 @@ enum VocabularyBatch {
         let options = args.dropFirst(5)
         let refresh = preparing && options.elementsEqual(["--refresh"])
         let saved = try preparing && !refresh ? nil : JobLedger.read(Packet.self, at: input)
-        let revising = options.starts(with: ["--revise", "--words"]) || saved?.entries.first?.currentArticle != nil
+        let revising = options.starts(with: ["--revise", "--words"]) || options.starts(with: ["--revise", "--additional"])
+            || saved?.entries.first?.currentArticle != nil
+        let selection = options.dropFirst(revising ? 1 : 0)
         let legacyAdverbs = saved?.additionalAdverbs == true
-        let editorial = options.first == "--additional" || saved?.isEditorial == true
+        let editorial = selection.first == "--additional" || saved?.isEditorial == true
         let (_, rows) = try CoverageMap.read(at: coverage)
         // Stable sort preserves source order within each level. Several CEEC
         // rows can supply different parts of speech for one dictionary article.
@@ -123,7 +125,7 @@ enum VocabularyBatch {
         }
         let available = items.filter { lookup[$0.headword]?.originalId == $0.originalId }.map(\.headword)
         let words = try saved?.entries.map(\.lemma) ?? (editorial
-            ? Array(options.dropFirst()) : select(Array(options.dropFirst(revising ? 1 : 0)), from: available))
+            ? Array(selection.dropFirst()) : select(Array(selection), from: available))
         guard (1...25).contains(words.count), Set(words).count == words.count else {
             throw ContractFailure("expected_1_to_25_distinct_headwords")
         }
@@ -138,7 +140,7 @@ enum VocabularyBatch {
         let directory = root.appendingPathComponent("vocabulary")
         let dictionary = directory.appendingPathComponent("dictionary.jsonl")
         let existingHeadwords: Set<String>
-        if editorial, FileManager.default.fileExists(atPath: dictionary.path) {
+        if editorial, !revising, FileManager.default.fileExists(atPath: dictionary.path) {
             existingHeadwords = try Set(CKJSONL.readLines(at: dictionary).map {
                 try JSONDecoder().decode(DictionaryEntry.self, from: Data($0.utf8)).article.lemma
             })
@@ -146,48 +148,51 @@ enum VocabularyBatch {
             existingHeadwords = []
         }
         let published = try revising ? Published.read(directory: directory, words: words,
-                                                       lookup: lookup, mappings: mappings) : [:]
+                                                        lookup: lookup, mappings: mappings, editorial: editorial) : [:]
         if revising {
             policy += try "\n" + String(contentsOf: root.appendingPathComponent("policies/vocabulary-revision.md"), encoding: .utf8)
         }
         let entries = try words.map { word -> Lexeme in
+            var entry: Lexeme
             if editorial {
                 let indexed = index.additional?[word]
                 guard groups[word] == nil, !existingHeadwords.contains(word),
-                      let entry = (legacyAdverbs ? (index.adverbs?[word] ?? indexed) : indexed),
-                      entry.lemma == word, !entry.evidence.isEmpty else {
+                      let lexical = (legacyAdverbs ? (index.adverbs?[word] ?? indexed) : indexed),
+                      lexical.lemma == word, !lexical.evidence.isEmpty else {
                     throw ContractFailure("unavailable_or_already_imported:\(word)")
                 }
                 if legacyAdverbs {
-                    guard entry.pos == "adv." || entry.pos == PartOfSpeech.adverb.rawValue else {
+                    guard lexical.pos == "adv." || lexical.pos == PartOfSpeech.adverb.rawValue else {
                         throw ContractFailure("unavailable_or_already_imported:\(word)")
                     }
-                    return Lexeme(lemma: word, variants: [], pos: "adv.", forms: [], reserved: [], evidence: entry.evidence)
+                    entry = Lexeme(lemma: word, variants: [], pos: "adv.", forms: [], reserved: [], evidence: lexical.evidence)
+                } else {
+                    guard PartOfSpeech(rawValue: lexical.pos) != nil else {
+                        throw ContractFailure("invalid_editorial_pos:\(word)")
+                    }
+                    entry = lexical
                 }
-                guard PartOfSpeech(rawValue: entry.pos) != nil else {
-                    throw ContractFailure("invalid_editorial_pos:\(word)")
-                }
-                return entry
-            }
-            guard lookup[word] != nil, let group = groups[word] else {
-                throw ContractFailure("unavailable_or_already_imported:\(word)")
-            }
-            let parts = try group.map { item -> Lexeme in
-                guard let part = index.entries[item.originalId], part.lemma == word,
-                      part.pos == item.pos, !part.evidence.isEmpty else {
+            } else {
+                guard lookup[word] != nil, let group = groups[word] else {
                     throw ContractFailure("unavailable_or_already_imported:\(word)")
                 }
-                return part
-            }
-            var entry = parts[0]
-            for part in parts.dropFirst() {
-                entry = Lexeme(lemma: word, variants: entry.variants + part.variants,
-                    pos: entry.pos + "/" + part.pos, forms: entry.forms + part.forms.filter { !entry.forms.contains($0) },
-                    reserved: Set(entry.reserved + part.reserved).sorted(),
-                    evidence: entry.evidence.merging(part.evidence) { first, _ in first })
-            }
-            if withPhrases, let additional = index.phrases?[word] {
-                entry.evidence.merge(additional) { bare, _ in bare }
+                let parts = try group.map { item -> Lexeme in
+                    guard let part = index.entries[item.originalId], part.lemma == word,
+                          part.pos == item.pos, !part.evidence.isEmpty else {
+                        throw ContractFailure("unavailable_or_already_imported:\(word)")
+                    }
+                    return part
+                }
+                entry = parts[0]
+                for part in parts.dropFirst() {
+                    entry = Lexeme(lemma: word, variants: entry.variants + part.variants,
+                         pos: entry.pos + "/" + part.pos, forms: entry.forms + part.forms.filter { !entry.forms.contains($0) },
+                         reserved: Set(entry.reserved + part.reserved).sorted(),
+                         evidence: entry.evidence.merging(part.evidence) { first, _ in first })
+                }
+                if withPhrases, let additional = index.phrases?[word] {
+                    entry.evidence.merge(additional) { bare, _ in bare }
+                }
             }
             entry.currentArticle = published[word]?.article
             entry.currentRevision = published[word]?.entry.revision

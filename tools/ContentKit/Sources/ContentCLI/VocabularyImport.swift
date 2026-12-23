@@ -210,6 +210,10 @@ extension VocabularyBatch {
                 ])
                 try write(ContractJSON.bytes(verdict), to: "reviews.jsonl")
             }
+            // Keep the existing wire representation for retained legacy senses.
+            for j in ids.indices where previous?.implicitSenseIDs.contains(ids[j]) == true {
+                article.senses[j].senseId = nil
+            }
             let publicEntry = DictionaryEntry(article: article, sources: articleSources, pages: pages.sorted())
             let bytes = try VocabularyBuilder.bytes(publicEntry)
             if previous != nil { replacements[word] = String(decoding: bytes, as: UTF8.self) }

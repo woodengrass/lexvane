@@ -6,7 +6,7 @@ enum VocabularyCommands {
     static let usage = """
         Usage: contentkit vocabulary prepare --root CONTENT_DIR --batch NAME [--count N --offset N | --words WORD ... | --refresh]
                contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --additional WORD ...
-               contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --revise --words WORD ...
+               contentkit vocabulary prepare --root CONTENT_DIR --batch NAME --revise [--words | --additional] WORD ...
                contentkit vocabulary import --root CONTENT_DIR --batch NAME
                contentkit vocabulary build --root CONTENT_DIR --out DIRECTORY
                contentkit vocabulary build-private --root CONTENT_DIR --out DIRECTORY
@@ -180,13 +180,36 @@ enum VocabularyBuilder {
         let additionalForms: [String: [String: PartOfSpeech]]
         let restrictedForms: [String: [String: [String]]]
         let defaults: [String: Choice]
+        let caseDistinctHeadwords: [String: String]?
 
         static func read(root: URL) throws -> Self {
             let file = root.appendingPathComponent("vocabulary/spelling-preferences.json")
             guard FileManager.default.fileExists(atPath: file.path) else {
-                return .init(additionalForms: [:], restrictedForms: [:], defaults: [:])
+                return .init(additionalForms: [:], restrictedForms: [:], defaults: [:], caseDistinctHeadwords: nil)
             }
             return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+        }
+    }
+
+    private static func validateHeadwords(_ lemmas: [String], pairs: [String: String]) throws {
+        let grouped = Dictionary(grouping: lemmas, by: SearchIndex.normalizeKey)
+        var unmatched = pairs
+        for (key, group) in grouped where group.count > 1 {
+            let pair = group.sorted()
+            guard pair.count == 2, pair[0] != pair[1],
+                  pair[0].lowercased() == pair[1].lowercased() else {
+                throw ContractFailure("duplicate_headword:\(key)")
+            }
+            if unmatched[pair[0]] == pair[1] {
+                unmatched.removeValue(forKey: pair[0])
+            } else if unmatched[pair[1]] == pair[0] {
+                unmatched.removeValue(forKey: pair[1])
+            } else {
+                throw ContractFailure("duplicate_headword:\(key)")
+            }
+        }
+        guard unmatched.isEmpty else {
+            throw ContractFailure("unmatched_case_distinct_headwords:\(unmatched.keys.sorted())")
         }
     }
 
@@ -222,6 +245,8 @@ enum VocabularyBuilder {
             default: throw ContractFailure("unapproved_or_non_vocabulary_record:\(id)")
             }
         }
+        let casePairs = spelling.caseDistinctHeadwords ?? [:]
+        try validateHeadwords(entries.values.map(\.payload.lemma), pairs: casePairs)
         var lessons: [String: (value: Lesson, hash: String)] = [:]
         for line in try CKJSONL.readLines(at: root.appendingPathComponent("vocabulary/lessons.jsonl")) {
             let bytes = Data(line.utf8)
@@ -267,7 +292,6 @@ enum VocabularyBuilder {
             }
         }
         var words: [VocabularyPack.Word] = []
-        var headwords = Set<String>()
         let dictionary = root.appendingPathComponent("vocabulary/dictionary.jsonl")
         var articles = [String: VocabularyBatch.Article]()
         if FileManager.default.fileExists(atPath: dictionary.path) {
@@ -282,7 +306,6 @@ enum VocabularyBuilder {
         for entry in entries.values.sorted(by: { $0.recordId < $1.recordId }) {
             let e = entry.payload
             let key = SearchIndex.normalizeKey(e.lemma)
-            guard headwords.insert(key).inserted else { throw ContractFailure("duplicate_headword:\(key)") }
             var refs = Set<String>()
             let aliases = (e.aliases + e.variants).map(\.text)
             let nounForms = Set(e.senseIds.compactMap { senses[$0]?.payload }.flatMap {
@@ -365,7 +388,9 @@ enum VocabularyBuilder {
             defaults[form] = match.id
         }
         if !rows.isEmpty {
-            try auditCoverage(rows, words: words, index: index, phraseOnly: PhraseOnlyPOS.labels(root: root))
+            let distinctSpellings = Set(casePairs.flatMap { [$0.key, $0.value] }.map(SearchIndex.normalizeKey))
+            try auditCoverage(rows, words: words, index: index, entries: entries, distinctSpellings: distinctSpellings,
+                              phraseOnly: PhraseOnlyPOS.labels(root: root))
         }
         let corrections = release.corrections.map { change in
             VocabularyPack.Correction(fromVersion: publishing ? release.publicVersion(change.fromVersion) : change.fromVersion,
@@ -377,10 +402,12 @@ enum VocabularyBuilder {
     }
 
     private static func auditCoverage(_ rows: [CoverageRow], words: [VocabularyPack.Word],
-                                      index: [String: [String]], phraseOnly: [String: Set<String>]) throws {
+                                      index: [String: [String]], entries: [String: Entry],
+                                      distinctSpellings: Set<String>, phraseOnly: [String: Set<String>]) throws {
         let grouped = Dictionary(grouping: words, by: \.entryID)
         for row in rows {
             guard let item = row.item, let id = row.entryId, let matches = grouped[id],
+                  !distinctSpellings.contains(SearchIndex.normalizeKey(item.headword)) || entries[id]?.payload.lemma == item.headword,
                   let candidates = index[SearchIndex.normalizeKey(item.headword)],
                   matches.allSatisfy({ candidates.contains($0.id) || ($0.word == $0.nounForm && index[SearchIndex.normalizeKey($0.word)]?.contains($0.id) == true) }) else {
                 throw ContractFailure("coverage_spelling_mismatch:\(row.item?.originalId ?? "unknown")")
