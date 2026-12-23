@@ -394,6 +394,7 @@ struct Exercise: Codable, Equatable {
 
         private struct Experience {
             static let establishedPractice = 2
+            static let separation = 4.0
             let count: Double
             let age: Double
             let established: Bool
@@ -408,7 +409,8 @@ struct Exercise: Codable, Equatable {
                     let otherLow = min(c, d), otherHigh = max(c, d)
                     let first = min(low, otherLow), second = min(max(low, otherLow), min(high, otherHigh))
                     let last = max(high, otherHigh), penultimate = max(min(high, otherHigh), max(low, otherLow))
-                    return (first == second || second < 4 * first) && (last == penultimate || last < 4 * penultimate)
+                    return (first == second || second < separation * first)
+                        && (last == penultimate || last < separation * penultimate)
                 }
                 // Missing exposure dates are not a recency rank. The practice
                 // state rule already governs the first encounter.
@@ -422,7 +424,8 @@ struct Exercise: Codable, Equatable {
             let practices = memory.practiceCounts[id] ?? 0
             // Two rehearsals can lead to a first review even if all the
             // available peers have years of extra practice.
-            let count = Double(min(4 * Experience.establishedPractice - 1, max(1, practices)))
+            let countCap = Int(Experience.separation) * Experience.establishedPractice - 1
+            let count = Double(min(countCap, max(1, practices)))
             let age = memory.exposures[id].map { 1 + max(0, date.timeIntervalSince($0) / 86400) } ?? .infinity
             return Experience(count: count, age: age,
                               established: practices >= Experience.establishedPractice || memory.hasEstimatedRecall(id, at: date))
@@ -557,10 +560,11 @@ struct Exercise: Codable, Equatable {
                 // If even the entire pool cannot pair the answer's extreme,
                 // combinations of three rows cannot fix it.
                 guard answer.established || peers.contains(where: { !$0.established }),
-                      peers.contains(where: { $0.count < 4 * answer.count }),
-                      peers.contains(where: { answer.count < 4 * $0.count }) else { return false }
+                      peers.contains(where: { $0.count < Experience.separation * answer.count }),
+                      peers.contains(where: { answer.count < Experience.separation * $0.count }) else { return false }
                 return !answer.age.isFinite || peers.contains(where: { !$0.age.isFinite })
-                    || (peers.contains(where: { $0.age < 4 * answer.age }) && peers.contains(where: { answer.age < 4 * $0.age }))
+                    || (peers.contains(where: { $0.age < Experience.separation * answer.age })
+                        && peers.contains(where: { answer.age < Experience.separation * $0.age }))
             }
             if count == 3 && !canPair(experiences.values) { return nil }
             initials.remove(target.initial)
@@ -578,17 +582,18 @@ struct Exercise: Codable, Equatable {
                 guard matches.count >= required, rest.count >= count - required else { return false }
                 if count == 3 && !canPair((matches + rest).lazy.map { experiences[$0]! }) { return false }
 
-                func relativeAge(_ age: Double) -> Bool {
-                    age < 4 * answer.age && answer.age < 4 * age
+                func paired(_ lhs: Double, _ rhs: Double) -> Bool {
+                    lhs < Experience.separation * rhs && rhs < Experience.separation * lhs
                 }
-                let unestablishedMatching = matches.indices.filter { experiences[matches[$0]]?.established == false }
-                let unestablishedOther = rest.indices.filter { experiences[rest[$0]]?.established == false }
-                let ageMatching = matches.indices.filter {
-                    experiences[matches[$0]].map { !$0.age.isFinite || relativeAge($0.age) } == true
+                func offsets(_ rows: [Int], where test: (Experience) -> Bool) -> [Int] {
+                    rows.indices.filter { experiences[rows[$0]].map(test) == true }
                 }
-                let ageOther = rest.indices.filter {
-                    experiences[rest[$0]].map { !$0.age.isFinite || relativeAge($0.age) } == true
-                }
+                let unestablishedMatching = offsets(matches) { !$0.established }
+                let unestablishedOther = offsets(rest) { !$0.established }
+                let countMatching = offsets(matches) { paired($0.count, answer.count) }
+                let countOther = offsets(rest) { paired($0.count, answer.count) }
+                let ageMatching = offsets(matches) { !$0.age.isFinite || paired($0.age, answer.age) }
+                let ageOther = offsets(rest) { !$0.age.isFinite || paired($0.age, answer.age) }
                 func search(_ needed: Int, _ outside: Int, _ start: Int = 0) -> Bool {
                     if result.count == count {
                         return count != 3 || Experience.balanced(answer, experiences[result[0]]!,
@@ -627,8 +632,11 @@ struct Exercise: Codable, Equatable {
                                 range.contains($0) && tryCandidate($0)
                             }
                         }
+                        if !paired(a.count, answer.count) && !paired(b.count, answer.count) {
+                            return (needed > 0 ? countMatching : countOther).contains { range.contains($0) && tryCandidate($0) }
+                        }
                         if answer.age.isFinite && a.age.isFinite && b.age.isFinite
-                            && !relativeAge(a.age) && !relativeAge(b.age) {
+                            && !paired(a.age, answer.age) && !paired(b.age, answer.age) {
                             return (needed > 0 ? ageMatching : ageOther).contains { range.contains($0) && tryCandidate($0) }
                         }
                     }

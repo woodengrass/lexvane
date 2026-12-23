@@ -116,11 +116,18 @@ struct LearningPlanner: Sendable {
             return date.timeIntervalSince(exposure) < 86400
         }
 
-        func weaker(tie: Exercise.Direction) -> Exercise.Direction {
+        func weaker(tie: Exercise.Direction, at date: Date) -> Exercise.Direction {
             // After a delayed miss, obtain the missing independent check before
             // returning to remediation. A first miss still gets its own retry.
             if forward.lastDelayedCorrect == false && reverse.lastDelayedCorrect == nil { return .chineseToEnglish }
             if reverse.lastDelayedCorrect == false && forward.lastDelayedCorrect == nil { return .englishToChinese }
+            // Keep short-term remediation, but do not spend another weekly
+            // review on the only direction that has ever been scored.
+            let week: TimeInterval = 7 * 86400
+            if forward.lastReview == nil, let reverseReview = reverse.lastReview,
+               date.timeIntervalSince(reverseReview) > week { return .englishToChinese }
+            if reverse.lastReview == nil, let forwardReview = forward.lastReview,
+               date.timeIntervalSince(forwardReview) > week { return .chineseToEnglish }
             func priority(_ status: MemoryStatus) -> Double {
                 if status.lastDelayedCorrect == false { return 3 }
                 guard let p = status.probability else { return 2 }
@@ -154,7 +161,7 @@ struct LearningPlanner: Sendable {
             if diagnostic { mode = .card }
         } else if diagnostic || exposure != nil {
             let recall = if let scheduledRecall { scheduledRecall } else { Recall(entry.id, memory: memory, at: date) }
-            direction = recall.weaker(tie: direction)
+            direction = recall.weaker(tie: direction, at: date)
             let status = direction == .englishToChinese ? recall.forward : recall.reverse
             if diagnostic || status.probability == nil {
                 mode = .choice
@@ -349,7 +356,7 @@ struct LearningPlanner: Sendable {
             var reason: String
             var score = urgency
             if let state = recall[i] {
-                let direction = state.weaker(tie: .englishToChinese)
+                let direction = state.weaker(tie: .englishToChinese, at: date)
                 let weak = direction == .englishToChinese ? state.forward : state.reverse
                 let target: Double
                 if candidateTarget {
