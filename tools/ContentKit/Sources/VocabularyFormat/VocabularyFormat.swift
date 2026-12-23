@@ -597,7 +597,7 @@ public struct VocabularyPack: Sendable {
         guard usedSources == sourceIDs else { throw Invalid.sources }
         guard expected == index else { throw Invalid.index }
         guard (preferredSenses ?? [:]).allSatisfy({ spelling, id in
-            index[spelling]?.contains(id) == true && byID[id]?.priority == .foundational
+            index[Self.key(spelling)]?.contains(id) == true && byID[id]?.priority == .foundational
         }) else { throw Invalid.index }
         for word in words {
             guard Set(word.excludedSenseIDs).count == word.excludedSenseIDs.count,

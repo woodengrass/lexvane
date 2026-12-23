@@ -6,11 +6,12 @@ extension VocabularyBatch {
         let article: Article
         let entry: Entry
         let senses: [Sense]
+        let implicitSenseIDs: Set<String>
 
         /// Bind each packet to its own articles, so importing a different batch
         /// does not make outstanding reviews stale.
         static func read(directory: URL, words: [String], lookup: [String: ExtractedItem],
-                         mappings: [String: String]) throws -> [String: Published] {
+                         mappings: [String: String], editorial: Bool) throws -> [String: Published] {
             let requested = Set(words)
             var articles = [String: Article]()
             for line in try CKJSONL.readLines(at: directory.appendingPathComponent("dictionary.jsonl")) {
@@ -29,18 +30,23 @@ extension VocabularyBatch {
                 default: throw ContractFailure("unexpected_vocabulary_record")
                 }
             }
+            let byLemma = editorial ? Dictionary(grouping: entries.values, by: \.payload.lemma) : [:]
             var result = [String: Published]()
             for word in words {
-                guard let item = lookup[word], let id = mappings[item.originalId],
-                      var article = articles[word], let entry = entries[id], entry.payload.lemma == word else {
+                let candidates = byLemma[word] ?? []
+                let entry = editorial ? (candidates.count == 1 ? candidates.first : nil)
+                    : lookup[word].flatMap { mappings[$0.originalId] }.flatMap { entries[$0] }
+                guard var article = articles[word], let entry, entry.payload.lemma == word else {
                     throw ContractFailure("missing_published_article:\(word)")
                 }
                 let ordered = try orderedSenses(article, entry: entry, senses: senses)
+                var implicitIDs = Set<String>()
                 for (index, sense) in ordered.enumerated() {
                     // Older dictionary rows stored the ID only in the approved records.
+                    if article.senses[index].senseId == nil { implicitIDs.insert(sense.recordId) }
                     article.senses[index].senseId = sense.recordId
                 }
-                result[word] = Published(article: article, entry: entry, senses: ordered)
+                result[word] = Published(article: article, entry: entry, senses: ordered, implicitSenseIDs: implicitIDs)
             }
             return result
         }

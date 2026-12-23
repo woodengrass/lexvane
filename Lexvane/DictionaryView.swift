@@ -477,7 +477,8 @@ struct ImportSenseRow: View {
     @ViewBuilder private func sense(_ word: StudyWord) -> some View {
         let selected = row.selected.contains(word.id)
         let added = existing.contains(word.id)
-        let part = Catalog.key(word.word) == row.id ? word.partOfSpeech : "\(word.word) · \(word.partOfSpeech)"
+        let isHeadword = Catalog.key(word.word) == Catalog.key(row.term)
+        let part = isHeadword ? word.partOfSpeech : "\(word.word) · \(word.partOfSpeech)"
         let accessibilityState = added ? "已加入" : selected ? "已選取" : "未選取"
         let content = HStack(alignment: .top, spacing: 10) {
             Image(systemName: added ? "checkmark.seal" : selected ? "checkmark.circle.fill" : "circle")
@@ -571,7 +572,7 @@ struct BatchView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: input) {
-                let keys = Set(Catalog.importTerms(input).map(Catalog.key))
+                let keys = Set(Catalog.importTerms(input).map(session.catalog.importKey))
                 selections = selections.filter { keys.contains($0.key) }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in

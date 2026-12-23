@@ -45,6 +45,51 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.preview("took", enrolled: ["w1"]).newWords, [])
     }
 
+    func testCapitalizationRanksSharedSpellingsWithoutHidingEitherEntry() {
+        let lead = StudyWord(id: "lead", word: "lead", aliases: ["led"], partOfSpeech: "動詞",
+                             meaning: "帶領", example: "", translation: "")
+        let led = StudyWord(id: "led", word: "LED", aliases: ["LEDs"], partOfSpeech: "名詞",
+                            meaning: "發光二極體", example: "", translation: "")
+        let catalog = Catalog(senses: [lead, led, entry].map { .init($0) }, version: "test",
+                              preferredSenses: ["led": lead.id])
+
+        XCTAssertEqual(catalog.search(" LED "), [led, lead])
+        XCTAssertEqual(catalog.search("led"), [lead, led])
+        XCTAssertEqual(catalog.search("Led"), [lead, led])
+        XCTAssertEqual(catalog.search("leds"), [led])
+        XCTAssertEqual(catalog.preview("TOOK\nLED\nled\nLed\nLEDs", enrolled: []).newWords, [entry, led, lead])
+        XCTAssertEqual(catalog.preview("Led", enrolled: []).newWords, [lead])
+        XCTAssertEqual(catalog.preview("LED", enrolled: [], selections: ["LED": [lead.id]]).newWords, [lead])
+    }
+
+    func testClockAbbreviationCanHaveAnExplicitCapitalizedDefault() {
+        let be = StudyWord(id: "be", word: "be", aliases: ["am"], partOfSpeech: "動詞",
+                           meaning: "是", example: "", translation: "")
+        let am = StudyWord(id: "am", word: "am", aliases: ["a.m."], partOfSpeech: "副詞",
+                           meaning: "上午", example: "", translation: "")
+        let catalog = Catalog(senses: [be, am].map { .init($0) }, version: "test",
+                              preferredSenses: ["am": be.id, "AM": am.id])
+        XCTAssertEqual(catalog.preview("AM\nam\na.m.", enrolled: []).newWords, [am, be])
+        XCTAssertEqual(catalog.search("AM"), [am, be])
+    }
+
+    func testDictionarySearchOrdersExactSpellingsByPreferredSense() {
+        let be = StudyWord(id: "be", word: "be", aliases: ["am"], partOfSpeech: "動詞",
+                           meaning: "是", example: "", translation: "")
+        let am = StudyWord(id: "am", word: "am", aliases: ["a.m."], partOfSpeech: "副詞",
+                           meaning: "上午", example: "", translation: "")
+        let lead = StudyWord(id: "lead", word: "lead", aliases: ["led"], partOfSpeech: "動詞",
+                             meaning: "帶領", example: "", translation: "")
+        let led = StudyWord(id: "led", word: "LED", aliases: ["LEDs"], partOfSpeech: "名詞",
+                            meaning: "發光二極體", example: "", translation: "")
+        let catalog = Catalog(senses: [am, be, led, lead].map { .init($0) }, version: "test",
+                              preferredSenses: ["am": be.id, "AM": am.id, "led": lead.id])
+        XCTAssertEqual(catalog.search("am"), [be, am])
+        XCTAssertEqual(catalog.search("AM"), [am, be])
+        XCTAssertEqual(catalog.search("led"), [lead, led])
+        XCTAssertEqual(catalog.search("LED"), [led, lead])
+    }
+
     func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() throws {
         let catalog = Catalog.preview
         let original = StudyWord.previewWords + StudyWord.additionalPreviewWords
@@ -749,6 +794,37 @@ final class LexvaneTests: XCTestCase {
         }
     }
 
+    func testChoicesKeepAbbreviationsAndOrdinaryWordsInSeparatePools() throws {
+        let words = [
+            ("3D", "立體的"), ("LED", "發光二極體"), ("GPS", "全球定位系統"), ("USB", "通用序列匯流排"),
+            ("key", "鑰匙"), ("map", "地圖"), ("pen", "筆"), ("bag", "袋子")
+        ].map { StudyWord(id: $0.0, word: $0.0, aliases: [], partOfSpeech: "名詞",
+                          meaning: $0.1, example: "", translation: "") }
+        let abbreviated = Array(words.prefix(4))
+        let ordinary = Array(words.suffix(4))
+        let catalog = Catalog(words: words, version: "test")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let memory = MemoryModel()
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            for (group, others) in [(abbreviated, ordinary), (ordinary, abbreviated)] {
+                let target = try XCTUnwrap(group.first)
+                let familiar = Exercise.Candidates(catalog: catalog, enrolled: Set(words.map(\.id)),
+                                                   exams: [], memory: memory, at: date)
+                let choice = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                           scope: familiar.snapshot(memory: memory, at: date))
+                XCTAssertEqual(Set(choice.options.map(\.id)), Set(group.map(\.id)))
+                let scarce = Exercise.Candidates(catalog: catalog, enrolled: Set(([target] + others).map(\.id)),
+                                                 exams: [], memory: memory, at: date)
+                let card = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                         scope: scarce.snapshot(memory: memory, at: date))
+                XCTAssertEqual(card.mode, .card)
+                let saved = Exercise(entry: target, mode: .choice, direction: direction,
+                                     options: [target] + Array(others.prefix(3)))
+                XCTAssertFalse(saved.unambiguous(in: catalog))
+            }
+        }
+    }
+
     func testConfiguredChoicesFallBackToUnscoredCardWhenInsufficient() throws {
         try withTemporaryDatabase { url in
             let words = Array(StudyWord.previewWords.prefix(3))
@@ -888,7 +964,111 @@ final class LexvaneTests: XCTestCase {
 
 final class ReportInputTests: XCTestCase {
     @MainActor
-    func testOneTapMissingReportKeepsTheConfirmedReceiptUntilErase() async throws {
+    func testReceiptsExpireAfterNinetyDays() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var clock = Date(timeIntervalSince1970: 2_000_000_000)
+        let reports = MissingReports(folder: folder, channel: "本機", now: { clock }, deliver: { _ in .result(.received) })
+        reports.enqueue(["old word"], version: "v1")
+        await reports.waitForIdle()
+        let old = try XCTUnwrap(reports.receipts(for: "old word").first)
+        clock.addTimeInterval(90 * 24 * 60 * 60 - 1)
+        reports.enqueue(["new word"], version: "v1")
+        await reports.waitForIdle()
+        let new = try XCTUnwrap(reports.receipts(for: "new word").first)
+        XCTAssertEqual(reports.receipts().map(\.id), [new.id, old.id])
+
+        clock.addTimeInterval(1)
+        XCTAssertEqual(reports.receipts().map(\.id), [new.id])
+        XCTAssertEqual(reports.status("old word"), .unreported)
+        let reopened = MissingReports(folder: folder, channel: "本機", now: { clock })
+        XCTAssertEqual(reopened.receipts().map(\.id), [new.id])
+        let data = try Data(contentsOf: folder.appending(path: "MissingReports/receipts.json"))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(old.id))
+    }
+
+    @MainActor
+    func testConfirmedFormsKeepOnlyReceiptMetadataForAllKinds() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let date = Date(timeIntervalSince1970: 2_000_000_000)
+        let reports = MissingReports(folder: folder, channel: "本機", now: { date })
+        let words = StudyWord.previewWords
+        let word = words[0]
+        let choice = Exercise(entry: word, mode: .choice, direction: .englishToChinese, options: Array(words.prefix(2)))
+        let cases: [(ReportTarget, MissingReports.Kind, String)] = [
+            (.missing(" missing word "), .missing, "missing word"),
+            (.entry(word), .entry, word.word),
+            (.question(choice), .question, word.word),
+            (.prompt(choice), .prompt, word.word),
+        ]
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8787/v1/reports"))
+        let note = "learner's private explanation"
+        var expected = [MissingReports.Receipt]()
+        for (target, kind, label) in cases {
+            let post = try XCTUnwrap(ReportPost(target, version: "v1", issue: target.issues[0], note: note))
+            let details = target.receiptDetails
+            let result = await reports.send(post, to: endpoint, kind: details.kind, label: details.label, transport: Self.confirm)
+            XCTAssertEqual(result, .received)
+            expected.append(.init(kind: kind, label: label, id: post.id, channel: "本機", date: date))
+        }
+        let device = BugReportDevice(appVersion: "1", appBuild: "2", osVersion: "27.0", deviceModel: "iPhone")
+        let screen = BugReportScreen.dictionary
+        let photo = Data([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9])
+        let bug = try XCTUnwrap(ReportPost(bug: screen, device: device, description: note, screenshot: photo))
+        let bugResult = await reports.send(bug, to: endpoint, kind: .bug, label: screen.receiptLabel, transport: Self.confirm)
+        XCTAssertEqual(bugResult, .received)
+        expected.append(.init(kind: .bug, label: "字典", id: bug.id, channel: "本機", date: date))
+
+        let reopened = MissingReports(folder: folder, channel: "本機", now: { date })
+        XCTAssertEqual(reopened.receipts(), expected.sorted { $0.id < $1.id })
+        XCTAssertEqual(reopened.receipts(for: "MISSING WORD"), [expected[0]])
+        XCTAssertEqual(reopened.status(word.word), .unreported)
+        let data = try Data(contentsOf: folder.appending(path: "MissingReports/receipts.json"))
+        let stored = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(stored.contains(note))
+        XCTAssertFalse(stored.contains("screenshotJPEG"))
+        XCTAssertFalse(stored.contains(photo.base64EncodedString()))
+        let resources = try folder.appending(path: "MissingReports").resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(resources.isExcludedFromBackup, true)
+        try reopened.erase()
+        XCTAssertTrue(MissingReports(folder: folder, channel: "本機", now: { date }).receipts().isEmpty)
+    }
+
+    private static func confirm(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        struct Post: Decodable { let id: String }
+        let post = try JSONDecoder().decode(Post.self, from: XCTUnwrap(request.httpBody))
+        let url = try XCTUnwrap(request.url)
+        return (Data("{\"id\":\"\(post.id)\"}".utf8),
+                try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)))
+    }
+
+    @MainActor
+    func testExistingMissingReceiptRemainsAvailableWithoutInventingATimestamp() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let directory = folder.appending(path: "MissingReports")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "receipts.json")
+        let legacy = """
+            {"channel":"測試區","receipts":{"old word":[{"term":"old word","id":"old-id","channel":"測試區"}]},
+             "pending":{},"queue":[],"attempts":[]}
+            """
+        try Data(legacy.utf8).write(to: file)
+        let date = Date(timeIntervalSince1970: 2_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+
+        let reports = MissingReports(folder: folder, channel: "正式區", now: { date })
+        XCTAssertEqual(reports.status("old word"), .reported)
+        let receipt = try XCTUnwrap(reports.receipts().first)
+        XCTAssertEqual(receipt.id, "old-id")
+        XCTAssertEqual(receipt.kind, .missing)
+        XCTAssertEqual(receipt.channel, "測試區")
+        XCTAssertNil(receipt.date)
+    }
+
+    @MainActor
+    func testOneTapMissingReportSurvivesRelaunchAndClearsOnErase() async throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         var requests: [ReportPost] = []
@@ -977,7 +1157,7 @@ final class ReportInputTests: XCTestCase {
         XCTAssertEqual(limited.1.id, retried.1.id)
         XCTAssertGreaterThan(limited.0.timeIntervalSince(firstAttempt.0), 60)
         XCTAssertGreaterThan(retried.0.timeIntervalSince(limited.0), 60)
-        XCTAssertEqual(Set(reports.receipts().map(\.term)), Set(terms))
+        XCTAssertEqual(Set(reports.receipts().map(\.label)), Set(terms))
     }
 
     func testBugReportRequestOmitsRemovedScreenshotAndKeepsRetryIdentity() throws {
@@ -1089,6 +1269,29 @@ final class ReportInputTests: XCTestCase {
             XCTAssertNil(target.text(version: "v", issue: "未收錄", note: ""), term)
             XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: ""), term)
             XCTAssertNil(target.cambridgeURL, term)
+        }
+    }
+
+    func testMissingAbbreviationsKeepTheirPunctuationInReports() throws {
+        for term in ["B&B", "a.m.", "Wi-Fi", "Ph.D.", "U.S."] {
+            let target = ReportTarget.missing(term)
+            let post = try XCTUnwrap(ReportPost(target, version: "v", issue: "未收錄", note: ""), term)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: post.body) as? [String: String])
+            XCTAssertEqual(body["term"], term)
+            let url = try XCTUnwrap(target.cambridgeURL)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                           [URLQueryItem(name: "q", value: term)])
+        }
+    }
+
+    func testMissingAlphanumericAbbreviationsCanBeSharedWithoutPosting() throws {
+        for term in ["3D", "3-D", "COVID-19"] {
+            let target = ReportTarget.missing(term)
+            XCTAssertEqual(target.text(version: "v", issue: "未收錄", note: ""), "lexvane｜未收錄\n缺詞：\(term)\n詞庫版本：v")
+            let url = try XCTUnwrap(target.cambridgeURL)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                           [URLQueryItem(name: "q", value: term)])
+            XCTAssertNil(ReportPost(target, version: "v", issue: "未收錄", note: ""))
         }
     }
 

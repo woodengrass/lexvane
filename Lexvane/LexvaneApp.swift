@@ -19,6 +19,7 @@ struct LexvaneApp: App {
                 StudyRoot(catalog: .preview, sources: [], wordlist: nil,
                           storeFolder: .temporaryDirectory.appending(path: qaStudyID.uuidString))
                     .defaultAppStorage(defaults)
+                    .environment(\.reportTransport, Self.qaReportTransport)
             } else {
                 bundledStudyRoot
             }
@@ -28,6 +29,18 @@ struct LexvaneApp: App {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private static func qaReportTransport(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let status = ProcessInfo.processInfo.environment["LEXVANE_QA_REPORT_STATUS"].flatMap(Int.init) ?? 503
+        struct Post: Decodable { let id: String }
+        let post = try JSONDecoder().decode(Post.self, from: request.httpBody ?? Data())
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else { throw URLError(.badServerResponse) }
+        return (Data("{\"id\":\"\(post.id)\"}".utf8), response)
+    }
+    #endif
+
     @ViewBuilder private var bundledStudyRoot: some View {
         switch vocabulary {
         case .success(let pack?):
@@ -36,12 +49,10 @@ struct LexvaneApp: App {
             #if DEBUG
             StudyRoot(catalog: .preview, sources: [], wordlist: nil)
             #else
-            NoCatalog(damaged: false)
-                .modifier(ShakeBugReporting(screen: .unavailable))
+            NoCatalogReports(damaged: false)
             #endif
         case .failure:
-            NoCatalog(damaged: true)
-                .modifier(ShakeBugReporting(screen: .unavailable))
+            NoCatalogReports(damaged: true)
         }
     }
 }
@@ -108,10 +119,11 @@ private struct StudyRoot: View {
                 }
             }
         }
-        .environment(missingReports)
         .task { if ReportPost.endpoint != nil { missingReports.resume() } }
         .modifier(ShakeBugReporting(screen: bugReportScreen, presentingOtherSheet: settings))
+        .environment(missingReports)
         .onChange(of: scenePhase) { old, new in
+            if new == .active { missingReports.pruneReceipts() }
             if old == .active {
                 recordDeparture()
             } else if new == .active, inactiveSince != 0, let session {
@@ -306,6 +318,17 @@ private struct NoCatalog: View {
                 NavigationLink("隱私與資料") { PrivacyView() }
             }
         }
+    }
+}
+
+private struct NoCatalogReports: View {
+    let damaged: Bool
+    @State private var reports = MissingReports(folder: .applicationSupportDirectory)
+
+    var body: some View {
+        NoCatalog(damaged: damaged)
+            .modifier(ShakeBugReporting(screen: .unavailable))
+            .environment(reports)
     }
 }
 

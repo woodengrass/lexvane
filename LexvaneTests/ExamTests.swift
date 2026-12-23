@@ -40,6 +40,23 @@ final class ExamTests: XCTestCase {
         XCTAssertTrue(scope.resolve("take", selections: ["take": []]).items.isEmpty)
     }
 
+    func testExamDistinguishesCaseForPastedAndPreviouslyUnlistedTerms() {
+        let aid = StudyWord(id: "aid", word: "aid", aliases: ["aids"], partOfSpeech: "名詞",
+                            meaning: "援助", example: "", translation: "")
+        let aids = StudyWord(id: "aids", word: "AIDS", aliases: [], partOfSpeech: "名詞",
+                             meaning: "愛滋病", example: "", translation: "")
+        let catalog = Catalog(senses: [aid, aids].map { .init($0) }, version: "new",
+                              preferredSenses: ["aids": aid.id])
+        let scope = ExamScope(catalog: catalog)
+        let selected = scope.resolve("AIDS\naids", selections: [:]).items
+        XCTAssertEqual(selected.compactMap(\.wordID), [aids.id, aid.id])
+        XCTAssertEqual(scope.removing("AIDS", from: "AIDS\naids", keeping: selected).text, "aids")
+
+        var saved = exam([.init(term: "AIDS", wordID: nil), .init(term: "aids", wordID: aid.id)])
+        saved.applyConnections(saved.connections(in: catalog))
+        XCTAssertEqual(saved.items.map(\.wordID), [aids.id, aid.id])
+    }
+
     func testReenteringAWithdrawnSenseReplacesItsExamRow() {
         let scope = ExamScope(catalog: Catalog(words: [word], version: "new"))
         let withdrawn = ExamItem(term: "take", wordID: "withdrawn")

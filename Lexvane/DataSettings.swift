@@ -94,7 +94,7 @@ struct DataSettings: View {
                     Button("永久清除", role: .destructive) { replace(with: nil) }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("將永久清除本機查詢、學習、考試、時間設定和缺詞回報紀錄，保留詞庫。")
+                    Text("將永久清除本機查詢、學習、考試、時間設定和回報紀錄，保留詞庫。")
                 }
             Button("回報問題", systemImage: "ladybug") { reportingBug = true }
             NavigationLink {
@@ -156,7 +156,7 @@ struct DataSettings: View {
             }
             if snapshot == nil {
                 do { try missingReports.erase() }
-                catch { message = "已清除學習資料，但未能清除缺詞回報紀錄。請再試一次。" }
+                catch { message = "已清除學習資料，但未能清除回報紀錄。請再試一次。" }
             }
             replaced(replacement)
         }

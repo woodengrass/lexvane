@@ -50,12 +50,14 @@ private enum SurfaceClue: String {
     case longest = "最長選項"
     case semicolonOutlier = "分號有無的少數選項"
     case listCommaOutlier = "頓號有無的少數選項"
+    case uppercaseOutlier = "全大寫有無的少數選項"
 
     static func applicable(to direction: Exercise.Direction) -> [Self] {
         switch direction {
         case .englishToChinese: [.shortest, .longest, .semicolonOutlier, .listCommaOutlier]
         case .chineseToEnglish:
-            [.initial, .alphabeticalOutlier, .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds, .shortest, .longest]
+            [.initial, .alphabeticalOutlier, .alphabeticalFirst, .alphabeticalLast, .alphabeticalEnds,
+             .shortest, .longest, .uppercaseOutlier]
         }
     }
 
@@ -90,11 +92,18 @@ private enum SurfaceClue: String {
             let lengths = labels.map(\.count)
             let extreme = self == .shortest ? lengths.min() : lengths.max()
             return indices.filter { lengths[$0] == extreme }
-        case .semicolonOutlier, .listCommaOutlier:
-            let marks: [Character] = self == .semicolonOutlier ? ["；", ";"] : ["、"]
-            let marked = indices.filter { index in marks.contains(where: labels[index].contains) }
+        case .semicolonOutlier, .listCommaOutlier, .uppercaseOutlier:
+            let marked = indices.filter { index in
+                switch self {
+                case .semicolonOutlier: return labels[index].contains("；") || labels[index].contains(";")
+                case .listCommaOutlier: return labels[index].contains("、")
+                default:
+                    let letters = labels[index].filter(\.isLetter)
+                    return letters.count >= 2 && letters.allSatisfy(\.isUppercase)
+                }
+            }
             let unmarked = indices.filter { !marked.contains($0) }
-            if marked.count == unmarked.count { return [] }
+            if marked.isEmpty || unmarked.isEmpty || marked.count == unmarked.count { return [] }
             return marked.count < unmarked.count ? marked : unmarked
         }
     }
@@ -167,7 +176,7 @@ private func check(_ path: String) throws {
     try checkEditorialOverlaps(catalog)
     let paused = Set(catalog.corrections.flatMap(\.withdrawnQuestions))
     let cache = Exercise.OptionCache()
-    let partCounts = Dictionary(grouping: catalog.words, by: \.choicePart).mapValues(\.count)
+    let poolCounts = Dictionary(grouping: catalog.words, by: \.choicePool).mapValues(\.count)
     var searchable = 0
     var checkedSpellings = Set<String>()
     var withExclusions = 0
@@ -221,8 +230,8 @@ private func check(_ path: String) throws {
             var reason: String?
             if question.mode == .card {
                 let cause: String
-                if partCounts[word.choicePart, default: 0] < count {
-                    cause = "同詞性義項不足"
+                if poolCounts[word.choicePool, default: 0] < count {
+                    cause = word.choicePool.spelling == .word ? "同詞性義項不足" : "同詞性縮寫義項不足"
                 } else if !paused.isEmpty, paused.contains(make(paused: []).questionID) {
                     cause = "本方向組合已撤題"
                 } else {
@@ -318,7 +327,7 @@ private struct FamiliarScore {
         var meanings = Set<String>()
         if familiarRows.count != 4 || (!scope.isEmpty && examRows.count < 3)
             || (question.direction == .chineseToEnglish && ![1, 4].contains(initials.count))
-            || question.options.contains(where: { $0.choicePart != question.entry.choicePart }) {
+            || question.options.contains(where: { $0.choicePool != question.entry.choicePool }) {
             violations += 1
         }
         for option in question.options {

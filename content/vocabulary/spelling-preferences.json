@@ -1,4 +1,5 @@
 {
+  "caseDistinctHeadwords": {"IT": "it", "PIN": "pin", "STEM": "stem", "WHO": "who"},
   "additionalForms": {
     "be": {"am": "verb"},
     "dry": {"dryer": "adjective"},
@@ -27,6 +28,7 @@
     "move": {"movement": ["動作、移動"], "movements": ["動作、移動"]}
   },
   "defaults": {
+    "AM": {"word": "am"},
     "am": {"word": "be"},
     "appointments": {"word": "appointment"},
     "arguments": {"word": "argument"},

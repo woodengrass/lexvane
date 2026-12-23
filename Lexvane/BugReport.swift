@@ -13,6 +13,17 @@ enum BugReportScreen {
         case .unavailable: "unavailable"
         }
     }
+
+    var receiptLabel: String {
+        switch self {
+        case .dictionary: "字典"
+        case .study: "學習"
+        case .studyQuestion(let number): "練習第 \(number) 題"
+        case .exams: "考試"
+        case .settings: "設定"
+        case .unavailable: "其他畫面"
+        }
+    }
 }
 
 struct BugReportDevice {
@@ -183,6 +194,8 @@ struct BugReportView: View {
     let screen: BugReportScreen
     @State var screenshot: Data? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reportTransport) private var transport
+    @Environment(MissingReports.self) private var reports
     @FocusState private var descriptionFocused: Bool
     @State private var description = ""
     @State private var lastPost: ReportPost?
@@ -212,15 +225,16 @@ struct BugReportView: View {
                     TextField("請描述遇到的問題", text: $description, axis: .vertical)
                         .lineLimit(3...8)
                         .focused($descriptionFocused)
+                        .accessibilityIdentifier("bug-report-description")
                 } footer: {
                     if description.count > BugReport.descriptionLimit {
                         Text("說明過長，請刪減 \(description.count - BugReport.descriptionLimit) 字。")
                             .foregroundStyle(.red)
                     }
                 }
-                .disabled(sending != nil || result == .received)
+                .disabled(sending != nil)
 
-                if let screenshot, let thumbnail = UIImage(data: screenshot), result != .received {
+                if let screenshot, let thumbnail = UIImage(data: screenshot) {
                     Section("螢幕截圖") {
                         HStack(alignment: .top) {
                             Image(uiImage: thumbnail)
@@ -238,31 +252,21 @@ struct BugReportView: View {
                 }
 
                 Section {
-                    if result == .received, let lastPost {
-                        Text(ReportPost.receipt).font(.headline)
-                        Text("回報編號：\(lastPost.id)").textSelection(.enabled)
-                    } else {
-                        if let result {
-                            switch result {
-                            case .offline: Text("目前離線，請連線後再送出。")
-                            case .failed: Text("無法確認收件，請稍後再試。")
-                            case .invalid: Text("回報過大或格式不符，未送出。")
-                            case .received: EmptyView()
-                            }
-                            Button("分享回報", systemImage: "square.and.arrow.up") {
-                                descriptionFocused = false
-                                sharing = true
-                            }
-                            .disabled(!ready)
+                    if let message = result?.failureMessage {
+                        Text(message)
+                        Button("分享回報", systemImage: "square.and.arrow.up") {
+                            descriptionFocused = false
+                            sharing = true
                         }
-                        Button(sending != nil ? "送出中…" : result == nil ? "送出" : "重新送出", action: send)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
-                            .disabled(!ready || sending != nil)
+                        .disabled(!ready)
                     }
+                    Button(sending != nil ? "送出中…" : result == nil ? "送出" : "重新送出", action: send)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                        .disabled(!ready || sending != nil)
                 } footer: {
-                    if result != .received { ReportPrivacyNotice(summary: privacySummary) }
+                    ReportPrivacyNotice(summary: privacySummary)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -270,7 +274,8 @@ struct BugReportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(result == .received ? "完成" : "取消") { dismiss() }
+                    Button("取消") { dismiss() }
+                        .disabled(sending != nil)
                 }
             }
         }
@@ -284,6 +289,7 @@ struct BugReportView: View {
                 """
             BugReportShare(text: text, screenshot: screenshot)
         }
+        .interactiveDismissDisabled(sending != nil)
         .onDisappear { sending?.cancel() }
     }
 
@@ -302,7 +308,13 @@ struct BugReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            result = await post.send(to: endpoint)
+            let delivered = await reports.send(post, to: endpoint, kind: .bug, label: screen.receiptLabel, transport: transport)
+            guard !Task.isCancelled else { return }
+            if delivered == .received {
+                dismissReceivedReport(dismiss)
+            } else {
+                result = delivered
+            }
             sending = nil
         }
     }

@@ -62,6 +62,35 @@ class PhraseEvidenceTests(unittest.TestCase):
         self.assertEqual({"S28:2.1": "kindness · noun: A kind act.", "S16:1-n": "kindness · n: a kind act"},
                          entry["evidence"])
 
+    def test_editorial_abbreviations_keep_source_locators_and_inflected_spellings(self):
+        entries = self.extract(["light"], [
+            {"word": "light", "pos": "noun", "senses": [{"glosses": ["Illumination."]}]},
+            {"word": "US", "pos": "name", "senses": [
+                {"glosses": ["Initialism of the United States."], "tags": ["initialism", "alt-of"]},
+                {"glosses": ["An obsolete sense."], "tags": ["obsolete", "alt-of"]}]},
+            {"word": "B&B", "pos": "noun", "senses": [
+                {"glosses": ["Initialism of bed and breakfast."], "tags": ["initialism", "alt-of"]}]},
+            {"word": "B&Bs", "pos": "noun", "senses": [
+                {"glosses": ["plural of B&B"], "tags": ["form-of", "plural"], "form_of": [{"word": "B&B"}]}]},
+        ], [("km", "1-n", "kilometer")], {"US": "noun", "B&B": "noun", "km": "noun"})["additional"]
+        self.assertEqual({"S28:2.1"}, set(entries["US"]["evidence"]))
+        self.assertEqual("B&B · noun, initialism, alt-of: Initialism of bed and breakfast.",
+                         entries["B&B"]["evidence"]["S28:3.1"])
+        self.assertIn("B&B: B&Bs (plural)", entries["B&B"]["forms"])
+        self.assertEqual("km · n: kilometer", entries["km"]["evidence"]["S16:1-n"])
+
+    def test_editorial_abbreviations_can_start_with_digits_or_expand_to_phrases(self):
+        entries = self.extract([], [
+            {"word": "3D", "pos": "adj", "senses": [{"glosses": ["Abbreviation of three-dimensional."]}]},
+            {"word": "FYI", "pos": "phrase", "senses": [{"glosses": ["Initialism of for your information."]}]},
+            {"word": "BTW", "pos": "prep_phrase", "senses": [{"glosses": ["Initialism of by the way."]}]},
+            {"word": "TBA", "pos": "phrase", "senses": [{"glosses": ["Initialism of to be announced."]}]},
+        ], additional={"3D": "adjective", "FYI": "interjection", "BTW": "adverb", "TBA": "adjective"})["additional"]
+        for word, pos, ref in [("3D", "adjective", "S28:1.1"), ("FYI", "interjection", "S28:2.1"),
+                               ("BTW", "adverb", "S28:3.1"), ("TBA", "adjective", "S28:4.1")]:
+            self.assertEqual(pos, entries[word]["pos"])
+            self.assertEqual({ref}, set(entries[word]["evidence"]))
+
     def test_parentheses_distinguish_full_words_from_suffixes_before_slash_alternatives(self):
         data = self.extract(["debate(debating)", "announce(ment)/notice"], [
             {"word": "debate", "pos": "verb", "senses": [{"glosses": ["Discuss."]}]},

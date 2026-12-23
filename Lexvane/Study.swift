@@ -347,18 +347,43 @@ struct Catalog {
         return results
     }
 
+    private func matchingForms(_ key: String) -> [StudyWord] {
+        let matches = candidates[key] ?? []
+        guard let aliases = overlappingAliases[key] else { return matches }
+        var seen = Set(matches.map(\.id))
+        return matches + aliases.filter { seen.insert($0.id).inserted }
+    }
+
+    private func exactCase(_ spelling: String, in matches: [StudyWord]) -> Set<String> {
+        Set(matches.lazy.filter { $0.word == spelling || $0.aliases.contains(spelling) }.map(\.id))
+    }
+
+    private func casePriority(_ spelling: String, key: String, matches: [StudyWord]) -> Set<String> {
+        guard matches.count > 1 else { return [] }
+        if let preferred = preferredSenses[spelling] { return [preferred] }
+        let exact = exactCase(spelling, in: matches)
+        // A title-cased ordinary word (e.g. "Led" at the start of a sentence)
+        // still uses its lowercase spelling when there is no exact match.
+        let priority = exact.isEmpty && spelling != key ? exactCase(key, in: matches) : exact
+        return priority.count < matches.count ? priority : []
+    }
+
+    private static func placingFirst(_ ids: Set<String>, in matches: [StudyWord]) -> [StudyWord] {
+        guard !ids.isEmpty else { return matches }
+        return matches.filter { ids.contains($0.id) } + matches.filter { !ids.contains($0.id) }
+    }
+
     func search(_ text: String) -> [StudyWord] {
         let key = Self.key(text)
         if key.isEmpty { return words }
-        let exact = candidates[key] ?? []
-        var result: [StudyWord] = []
+        let spelling = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = matchingForms(key)
+        var result = Self.placingFirst(casePriority(spelling, key: key, matches: matches), in: matches)
         var seen = Set<String>()
-        if let first = exact.first, Self.key(first.word) == key {
-            result = exact
-            seen = Set(exact.map(\.id))
-            for word in overlappingAliases[key] ?? [] where seen.insert(word.id).inserted { result.append(word) }
+        if let first = result.first, Self.key(first.word) != key {
+            result = result.filter { seen.insert($0.id).inserted }
         } else {
-            for word in exact where seen.insert(word.id).inserted { result.append(word) }
+            seen = Set(result.map(\.id))
         }
         let prefix = key.prefix(Self.prefixLength)
         let positions = prefixes[Prefix(prefix)] ?? []
@@ -428,11 +453,11 @@ struct Catalog {
     }
 
     struct ImportRow: Identifiable {
+        let id: String
         let term: String
         let core: [StudyWord]
         let other: [StudyWord]
         let selected: Set<String>
-        var id: String { Catalog.key(term) }
         var isMissing: Bool { core.isEmpty && other.isEmpty }
         var selectedWords: [StudyWord] { (core + other).filter { selected.contains($0.id) } }
     }
@@ -454,26 +479,46 @@ struct Catalog {
         text.split(whereSeparator: \.isNewline).map(importTerm).filter { !$0.isEmpty }
     }
 
-    static func removingImportTerm(_ key: String, from text: String) -> String {
+    func removingImportTerm(_ key: String, from text: String) -> String {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .filter { Self.key(importTerm($0)) != key }
+            .filter { importKey(Self.importTerm($0)) != key }
             .joined(separator: "\n")
+    }
+
+    // Keep case variants in different rows only when capitalization resolves
+    // a collision. TOOK and took otherwise keep the same selection and remove together.
+    func importKey(_ term: String) -> String {
+        let key = Self.key(term)
+        guard term != key else { return key }
+        let matches = matchingForms(key)
+        guard matches.count > 1 else { return key }
+        if preferredSenses[term] != nil { return term }
+        let exact = exactCase(term, in: matches)
+        return !exact.isEmpty && exact.count < matches.count && exact != exactCase(key, in: matches) ? term : key
     }
 
     func importRow(_ term: String, selecting selection: Set<String>?,
                    excluding existing: Set<String> = [], including saved: [StudyWord] = []) -> ImportRow {
         let key = Self.key(term)
+        let hits = matchingForms(key)
+        let priority = casePriority(term, key: key, matches: hits)
         var seen = Set<String>()
-        let matches = ((candidates[key] ?? []) + (overlappingAliases[key] ?? []) + saved)
-            .filter { seen.insert($0.id).inserted }
+        let matches = Self.placingFirst(priority, in: hits + saved).filter { seen.insert($0.id).inserted }
         var core = matches.filter { !otherSenseIDs.contains($0.id) }
-        if let preferred = preferredSenses[key], let offset = core.firstIndex(where: { $0.id == preferred }) {
+        if let preferred = preferredSenses[key], priority.isEmpty || priority.contains(preferred),
+           let offset = core.firstIndex(where: { $0.id == preferred }) {
             let first = core.remove(at: offset)
             core.insert(first, at: 0)
         }
-        let other = matches.filter { otherSenseIDs.contains($0.id) }
+        var other = matches.filter { otherSenseIDs.contains($0.id) }
+        // Keep the preselected match visible even if that spelling is only
+        // available for a supplementary sense of the matching headword.
+        if !priority.isEmpty, core.first.map({ priority.contains($0.id) }) != true,
+           let offset = other.firstIndex(where: { priority.contains($0.id) }) {
+            core.insert(other.remove(at: offset), at: 0)
+        }
         let fallback = (core.first ?? other.first).map { Set([$0.id]) } ?? []
-        return ImportRow(term: term, core: core, other: other,
+        return ImportRow(id: importKey(term), term: term, core: core, other: other,
                          selected: (selection ?? fallback).intersection(seen).subtracting(existing))
     }
 
@@ -482,7 +527,7 @@ struct Catalog {
         var seen = Set<String>()
         var terms = Set<String>()
         for term in Self.importTerms(text) {
-            let key = Self.key(term)
+            let key = importKey(term)
             guard terms.insert(key).inserted else {
                 result.repeated.append(term)
                 continue

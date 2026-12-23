@@ -41,11 +41,15 @@ final class VocabularyRevisionTests: XCTestCase {
         let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
                                      "evidence": ["S28:2.2": "lumo · noun: a light"]]
         let noun: [String: Any] = ["lemma": "kindness", "pos": "noun", "forms": ["kindness: kindnesses (plural)"],
-                                   "variants": [], "reserved": [],
-                                   "evidence": ["S28:3.1": "kindness · noun: a kind act"]]
+                                    "variants": [], "reserved": [],
+                                    "evidence": ["S28:3.1": "kindness · noun: a kind act"]]
+        let caseVariants = Dictionary(uniqueKeysWithValues: ["GLIM", "Glim"].map { word in
+            (word, ["lemma": word, "pos": "noun", "forms": [], "variants": [], "reserved": [],
+                    "evidence": ["S28:4.1": "\(word) · noun: a communications system"]] as [String: Any])
+        })
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
-                                     "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
-                                      "additional": ["kindness": noun],
+                                      "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
+                                      "additional": caseVariants.merging(["kindness": noun]) { first, _ in first },
                                      "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
         try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
         for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
@@ -68,7 +72,8 @@ final class VocabularyRevisionTests: XCTestCase {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
-                     "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "善行": "S28:3.1"]
+                     "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "善行": "S28:3.1",
+                     "通訊系統": "S28:4.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
@@ -216,6 +221,40 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertEqual(result.words.first { $0.id == original.id }?.aliases, ["lumo", "glims"])
         for key in ["glim", "lumo", "glims"] {
             XCTAssertEqual(result.index[key], [original.id, added.id])
+        }
+    }
+
+    func testDeclaredCaseDistinctHeadwordsSharePostingsAndKeepSeparateIdentities() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"])
+        let original = try XCTUnwrap(pack().words.first)
+        let release = root.appendingPathComponent("vocabulary/release.json")
+        let before = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
+        let preferences = root.appendingPathComponent("vocabulary/spelling-preferences.json")
+        let spelling = """
+        {"additionalForms":{},"restrictedForms":{},"defaults":{"GLIM":{"word":"GLIM"},"glim":{"word":"glim"}},
+        "caseDistinctHeadwords":{"GLIM":"glim"}}
+        """
+        try Data(spelling.utf8).write(to: preferences)
+        let command = ["prepare", "--root", root.path, "--batch"]
+        try VocabularyBatch.run(command + ["acronym", "--additional", "GLIM"])
+        try submit("acronym", ["通訊系統"], lemma: "GLIM")
+        let added = try XCTUnwrap(pack().words.first { $0.word == "GLIM" })
+        XCTAssertNotEqual(added.entryID, original.entryID)
+        XCTAssertEqual(try pack().index["glim"], [added.id, original.id])
+        XCTAssertEqual(try pack().preferredSenses, ["GLIM": added.id, "glim": original.id])
+        let after = try JSONDecoder().decode(VocabularyBuilder.Release.self, from: Data(contentsOf: release))
+        XCTAssertEqual(after.privateMappings, before.privateMappings)
+
+        try VocabularyBatch.run(command + ["acronym-edit", "--revise", "--additional", "GLIM"])
+        try submit("acronym-edit", ["通訊系統"], lemma: "GLIM", aliases: ["GLIMs"], ids: ["通訊系統": added.id])
+        XCTAssertEqual(try pack().index["glims"], [added.id])
+        XCTAssertEqual(try pack().words.first { $0.word == "glim" }?.id, original.id)
+
+        try VocabularyBatch.run(command + ["capitalization-typo", "--additional", "Glim"])
+        XCTAssertThrowsError(try submit("capitalization-typo", ["通訊系統"], lemma: "Glim")) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "duplicate_headword:glim")
         }
     }
 

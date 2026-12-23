@@ -35,7 +35,7 @@ final class BundledVocabularyTests: XCTestCase {
             let batch = catalog.preview(text, enrolled: [])
             XCTAssertEqual(batch.rows.map { $0.core.map(\.word) }, [["see", "saw"], ["building", "build"]])
             XCTAssertEqual(batch.newWords.map(\.id), [id(4), id(2)])
-            XCTAssertEqual(catalog.dictionaryMatches(catalog.search("saw")).map(\.word), ["saw", "see"])
+            XCTAssertEqual(catalog.dictionaryMatches(catalog.search("saw")).map(\.word), ["see", "saw"])
             XCTAssertEqual(catalog.preview("saw", enrolled: [id(4)]).newWords, [])
             let scope = ExamScope(catalog: catalog)
             XCTAssertEqual(scope.resolve(text, selections: [:]).items.compactMap(\.wordID), [id(4), id(2)])

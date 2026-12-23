@@ -23,7 +23,7 @@ struct PrivacyView: View {
             Section {
                 summary("留在 iPhone", "查詢、學習、考試與設定。不需帳號，沒有廣告或追蹤。", icon: "iphone")
                 summary("由你送出回報", "點缺詞旗標或「回報全部」會立即傳送缺詞、詞庫版本和類型。其他回報在表單按「送出」；問題回報的截圖可移除。", icon: "paperplane")
-                summary("回報保存 90 天", "只用於修正詞庫與排查問題。", icon: "clock")
+                summary("回報保存 90 天", "只用於修正詞庫與排查問題。收據只留在本機，也會在 90 天後移除。", icon: "clock")
                 summary("你的權利", "你或法定代理人可申請查閱、更正、停止使用或刪除回報。", icon: "hand.raised")
             }
             Section {
@@ -109,11 +109,19 @@ struct ReportDeletionView: View {
         List {
             let receipts = reports.receipts(for: term)
             if !receipts.isEmpty {
-                Section("缺詞回報收據") {
+                Section("回報收據") {
                     ForEach(receipts) { receipt in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(receipt.term).font(.headline)
-                            Text(receipt.channel).foregroundStyle(.secondary)
+                            Text(receipt.label).font(.headline)
+                            HStack {
+                                Text(receipt.kind.title)
+                                Text(receipt.channel)
+                            }
+                            .foregroundStyle(.secondary)
+                            if let date = receipt.date {
+                                Text("\(ChineseDate.label(date, includingYear: true)) \(date.formatted(.dateTime.hour().minute().locale(ChineseDate.locale)))")
+                                    .foregroundStyle(.secondary)
+                            }
                             Text(receipt.id).textSelection(.enabled)
                             Button {
                                 UIPasteboard.general.setItems([["public.utf8-plain-text": receipt.id]], options: [.localOnly: true])

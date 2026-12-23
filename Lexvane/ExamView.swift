@@ -233,7 +233,7 @@ private struct ExamEditor: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: text) {
-                let keys = Set((Catalog.importTerms(text) + kept.map(\.term)).map(Catalog.key))
+                let keys = Set((Catalog.importTerms(text) + kept.map(\.term)).map(session.catalog.importKey))
                 selections = selections.filter { keys.contains($0.key) }
             }
             .navigationTitle(original == nil ? "新增考試" : "編輯考試")
@@ -306,7 +306,7 @@ private struct ExamEditor: View {
         let shared = known.filter(enrolled.contains).count
         let missing = draft.items.count - known.count
         let unlistedTerms = draft.items.filter { $0.wordID == nil }.map(\.term)
-        let unlisted = Set(unlistedTerms.map(Catalog.key))
+        let unlisted = Set(unlistedTerms.map(session.catalog.importKey))
         return Section {
             ReportAllMissingButton(terms: unlistedTerms, version: session.catalog.version)
             ForEach(draft.rows) { row in

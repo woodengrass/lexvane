@@ -45,6 +45,25 @@ EDITORIAL_POS = {
     "adverb": {"r", "adv"}, "pronoun": {"pron"}, "preposition": {"prep"},
     "conjunction": {"conj"}, "determiner": {"det", "article"}, "interjection": {"intj"},
 }
+EDITORIAL_SPELLING = re.compile(r"(?=[A-Za-z0-9.&/-]*[A-Za-z])[A-Za-z0-9]+(?:[.&/-][A-Za-z0-9]+)*\.?")
+EDITORIAL_PHRASE_POS = {
+    "etc.": ("phrase", "adverb"),
+    "FYI": ("phrase", "interjection"),
+    "BTW": ("prep_phrase", "adverb"),
+    "TBA": ("phrase", "adjective"),
+}
+
+
+def abbreviation(word):
+    return not re.fullmatch(r"[a-z]+", word)
+
+
+def editorial_pos(source_pos, pos, word):
+    # Wiktionary labels organization names and unit symbols separately.
+    return (source_pos in EDITORIAL_POS[pos]
+            or (pos == "noun" and (source_pos == "symbol" or source_pos == "name" and abbreviation(word)))
+            or EDITORIAL_PHRASE_POS.get(word) == (source_pos, pos))
+
 
 # A frequent spelling can have many unrelated definitions. Prefer these learner
 # uses when the pinned sense actually exists under that title (e.g. quit an
@@ -94,6 +113,7 @@ def wiktionary(path, words, phrases, additional):
     # Gather example text once for ranking, including examples under other titles.
     examples = []
     noun_links = {}
+    abbreviations = {word: pos for word, pos in additional.items() if abbreviation(word)}
     with gzip.open(path) as stream:
         for line, raw in enumerate(stream, 1):
             row = json.loads(raw)
@@ -106,7 +126,23 @@ def wiktionary(path, words, phrases, additional):
             for texts in illustrations:
                 examples.extend(texts)
             bare = word in words
-            if word in additional and row["pos"] not in EDITORIAL_POS[additional[word]]:
+            if abbreviations:
+                for sense in row.get("senses", []):
+                    for link in sense.get("form_of", []) + sense.get("alt_of", []):
+                        base = link["word"]
+                        if base not in abbreviations or word == base or not EDITORIAL_SPELLING.fullmatch(word):
+                            continue
+                        if not editorial_pos(row["pos"], abbreviations[base], base):
+                            continue
+                        tags = set(sense.get("tags", []))
+                        if tags & {"archaic", "dated", "obsolete", "rare", "nonstandard"}:
+                            continue
+                        kind = "plural" if "plural" in tags else "alternative" if "alternative" in tags else None
+                        if kind:
+                            form = f"{word} ({kind})"
+                            if form not in words[base]["forms"]:
+                                words[base]["forms"].append(form)
+            if word in additional and not editorial_pos(row["pos"], additional[word], word):
                 continue
             if not bare and (row["pos"] in {"name", "proverb"} or not phrase_heads(word, words)):
                 continue
@@ -188,8 +224,9 @@ def phrase_evidence(words, phrases, examples):
     return result
 
 
-def main(additional=None):
+def main(additional=None, variants=None):
     additional = additional or {}
+    variants = variants or {}
     sources = Path("content/sources")
     local = Path("content/coverage/local")
     registry = {r["source_id"]: r for r in map(json.loads, (sources / "registry.jsonl").read_text().splitlines())}
@@ -215,12 +252,13 @@ def main(additional=None):
             words[word] = {"forms": [], "evidence": {}}
             if "’" in word:
                 words[word.replace("’", "'")] = words[word]
-    for word, pos in additional.items():
-        if not re.fullmatch(r"[a-z]+", word) or word in words or pos not in EDITORIAL_POS:
+    editorial = additional | {variant: additional[word] for word, alternatives in variants.items() for variant in alternatives}
+    for word, pos in editorial.items():
+        if not EDITORIAL_SPELLING.fullmatch(word) or word in words or pos not in EDITORIAL_POS:
             raise SystemExit(f"invalid editorial headword or part of speech: {word} ({pos})")
         words[word] = {"forms": [], "evidence": {}}
     phrases = defaultdict(dict)
-    examples, noun_links = wiktionary(sources / "originals/S28", words, phrases, additional)
+    examples, noun_links = wiktionary(sources / "originals/S28", words, phrases, editorial)
     noun_bases = {base: {} for base in noun_links.values()}
     wordnet(sources / "originals/S16", words, phrases, noun_bases)
     by_head = phrase_evidence(words, phrases, examples)
@@ -256,14 +294,18 @@ def main(additional=None):
         index["additional"] = {}
     for word, pos in sorted(additional.items()):
         evidence = {}
-        for key, text in words[word]["evidence"].items():
-            tags = text.split(":", 1)[0].split(", ")
-            if tags[0] in EDITORIAL_POS[pos] and not SKIP.intersection(tags):
-                evidence[key] = f"{word} · {text}"
+        forms = []
+        alternatives = variants.get(word, [])
+        ignored = {"alt-of", "UK"} if abbreviation(word) else set()
+        for spelling in [word, *alternatives]:
+            for key, text in words[spelling]["evidence"].items():
+                part, *tags = text.split(":", 1)[0].split(", ")
+                if editorial_pos(part, pos, spelling) and not (SKIP - ignored).intersection(tags):
+                    evidence[key] = f"{spelling} · {text}"
+            forms.extend(f"{spelling}: {form}" for form in words[spelling]["forms"])
         if not evidence:
             raise SystemExit(f"missing editorial evidence: {word} ({pos})")
-        forms = [f"{word}: {form}" for form in words[word]["forms"]]
-        index["additional"][word] = dict(lemma=word, variants=[], pos=pos, forms=forms,
+        index["additional"][word] = dict(lemma=word, variants=alternatives, pos=pos, forms=forms,
                                          reserved=[], evidence=evidence)
     target = local / "lexical.json"
     temporary = target.with_suffix(".tmp")
@@ -276,13 +318,17 @@ def main(additional=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--additional", metavar=("POS", "WORD"), nargs="+", action="append", default=[],
-                        help="editorial headwords of a chosen part of speech; repeat for another part of speech")
+                        help="editorial headwords, optionally WORD,VARIANT for evidence from both spellings")
     additional = {}
+    variants = {}
     for pos, *words in parser.parse_args().additional:
         if pos not in EDITORIAL_POS or not words:
             parser.error("--additional needs a part of speech (" + ", ".join(EDITORIAL_POS) + ") and at least one word")
-        for word in words:
+        for term in words:
+            word, *alternatives = term.split(",")
             if word in additional:
                 parser.error(f"duplicate editorial headword: {word}")
             additional[word] = pos
-    main(additional)
+            if alternatives:
+                variants[word] = alternatives
+    main(additional, variants)
