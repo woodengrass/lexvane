@@ -73,6 +73,8 @@ extension StudyWord {
 }
 
 struct Exercise: Codable, Equatable {
+    static let firstScorePracticeLimit = 4
+
     enum Mode: String, Codable { case card, choice, delayed }
     enum Direction: String, Codable { case englishToChinese, chineseToEnglish }
 
@@ -442,7 +444,7 @@ struct Exercise: Codable, Equatable {
         fileprivate func personalized(_ target: Int, count: Int, direction: Direction,
                                       index: OptionIndex, random: Generator) -> [Int]? {
             let reverse: Direction = direction == .englishToChinese ? .chineseToEnglish : .englishToChinese
-            func familiarity(_ row: Int) -> (score: Double, scored: Bool)? {
+            func familiarity(_ row: Int) -> (score: Double, scored: Bool, awaitingScore: Bool)? {
                 let id = index.words[row].id
                 guard let practices = memory.practiceCounts[id] else { return nil }
                 let age = 1 + max(0, date.timeIntervalSince(memory.exposures[id] ?? date) / 86400)
@@ -450,16 +452,17 @@ struct Exercise: Codable, Equatable {
                 // Let practice and recency break close ties without outweighing
                 // a ten-point recall gap. When one direction hasn't been tested,
                 // the other direction still tells us how familiar it looks.
-                let reviewed = memory.estimatedRecall(id, direction: direction, at: date)
-                    ?? memory.estimatedRecall(id, direction: reverse, at: date)
+                let asked = memory.estimatedRecall(id, direction: direction, at: date)
+                let reviewed = asked ?? memory.estimatedRecall(id, direction: reverse, at: date)
                 // A word repeatedly shown as a card must be able to enter the
                 // choice pool and get its first review. Use this prior only to
                 // construct choices; it isn't evidence of recall.
                 if let p = reviewed ?? (practices >= Experience.establishedPractice
                     ? FSRS6.baseline.probability(stability: Double(Experience.establishedPractice), days: age - 1) : nil) {
-                    return (p + 0.08 * rate / (1 + rate), true)
+                    let awaitingScore = asked == nil && practices <= Exercise.firstScorePracticeLimit && age <= 4
+                    return (p + 0.08 * rate / (1 + rate), true, awaitingScore)
                 }
-                return (0.05 * log2(rate), false)
+                return (0.05 * log2(rate), false, false)
             }
             guard let answer = familiarity(target) else { return nil }
             let pool = index.byPool[index.words[target].choicePool]!
@@ -475,14 +478,14 @@ struct Exercise: Codable, Equatable {
             let range = start...(start + width - 1)
             let bands = english ? pool.englishSenses : pool.allChinese
             var rows = bands.filter { range.overlaps($0.range) }.flatMap(\.rows)
-            var sample = [(row: target, score: answer.score)]
+            var sample = [(row: target, score: answer.score, awaitingScore: answer.awaitingScore)]
             for last in rows.indices.reversed() {
                 rows.swapAt(last, Int.random(in: 0...last, using: &draw))
                 let i = rows[last]
                 guard i != target, range.contains(length(i)),
                       candidates.available(i, at: date, exposures: memory.exposures),
                       let peer = familiarity(i), peer.scored == answer.scored else { continue }
-                sample.append((i, peer.score))
+                sample.append((i, peer.score, peer.awaitingScore))
                 // Bound sorting work even for the most common noun lengths.
                 if sample.count == 128 { break }
             }
@@ -505,6 +508,32 @@ struct Exercise: Codable, Equatable {
                 low = i
             }
             let peers = sample[low..<high].map(\.row).shuffled(using: &draw)
+            func includeWaitingPeer(_ rows: [Int]) -> [Int] {
+                // Earlier first reviews also make young words appear as
+                // answers more often. Occasionally include a compatible
+                // young word in a regular question, keeping the same checks.
+                guard count == 4,
+                      memory.practiceCounts[index.words[target].id, default: 0] > Exercise.firstScorePracticeLimit else {
+                    return rows
+                }
+                let waiting = sample.filter { $0.awaitingScore && abs($0.score - answer.score) <= 0.2 }.map(\.row)
+                guard !waiting.isEmpty, !waiting.contains(where: rows.contains), draw.next() % 12 == 0 else { return rows }
+                for i in waiting where index.compatible(i, target, english: english) {
+                    for slot in rows.indices {
+                        var choices = rows
+                        choices[slot] = i
+                        if english {
+                            let initials = Set(([target] + choices).map { index.options[$0].initial })
+                            if initials.count != 1 && initials.count != count { continue }
+                        }
+                        guard rows.indices.allSatisfy({ offset in
+                            offset == slot || index.compatible(i, rows[offset], english: english, distractors: true)
+                        }), balanced(target, peers: choices) else { continue }
+                        return choices
+                    }
+                }
+                return rows
+            }
             var selected = [Int]()
             for same in [true, false] {
                 selected.removeAll(keepingCapacity: true)
@@ -516,7 +545,7 @@ struct Exercise: Codable, Equatable {
                           selected.allSatisfy({ index.compatible(i, $0, english: english, distractors: true) }) else { continue }
                     selected.append(i)
                     if selected.count == count - 1 {
-                        if balanced(target, peers: selected) { return selected }
+                        if balanced(target, peers: selected) { return includeWaitingPeer(selected) }
                         selected.removeLast()
                     }
                 }

@@ -71,8 +71,6 @@ final class PlanningCosts {
 }
 
 struct LearningPlanner: Sendable {
-    private static let firstScorePracticeLimit = 4
-
     var fixedTarget = false
     var candidateTarget = false
     var explain = true
@@ -159,7 +157,7 @@ struct LearningPlanner: Sendable {
             direction = recall.weaker(tie: direction)
             // A new word gets short-term remediation first. After a week,
             // spend its next spaced question on the missing initial score.
-            if (1...Self.firstScorePracticeLimit).contains(memory.practiceCounts[entry.id, default: 0]) {
+            if (1...Exercise.firstScorePracticeLimit).contains(memory.practiceCounts[entry.id, default: 0]) {
                 let week: TimeInterval = 7 * 86400
                 if recall.forward.lastReview == nil, let review = recall.reverse.lastReview,
                    date.timeIntervalSince(review) > week { direction = .englishToChinese }
@@ -397,7 +395,7 @@ struct LearningPlanner: Sendable {
                     // Under a backlog, getting through the first card doesn't
                     // finish admission. Give these few early checks a chance
                     // alongside the large pool of already scored reviews.
-                    if reviewLoad > 1 && (1...Self.firstScorePracticeLimit).contains(memory.practiceCounts[id, default: 0])
+                    if reviewLoad > 1 && (1...Exercise.firstScorePracticeLimit).contains(memory.practiceCounts[id, default: 0])
                         && (state.forward.lastReview == nil || state.reverse.lastReview == nil) {
                         score += 1
                     }
