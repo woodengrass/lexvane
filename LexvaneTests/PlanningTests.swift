@@ -297,7 +297,7 @@ final class PlanningTests: XCTestCase {
     }
 
     func testLoneRecentlyPracticedWordDoesNotIdentifyTheAnswer() {
-        let pool = ["bird", "bear", "deer", "goat", "hare", "lion", "mole", "wolf"].enumerated().map {
+        let pool = ["bird", "fox", "deer", "goat", "hare", "lion", "mole", "wolf"].enumerated().map {
             option($1, "釋義\($0)")
         }
         let target = pool[0]
