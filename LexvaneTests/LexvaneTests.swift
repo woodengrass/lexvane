@@ -947,6 +947,26 @@ final class LexvaneTests: XCTestCase {
 
 final class ReportInputTests: XCTestCase {
     @MainActor
+    func testReceiptsExpireAfterNinetyDays() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var clock = Date(timeIntervalSince1970: 2_000_000_000)
+        let reports = MissingReports(folder: folder, channel: "本機", now: { clock })
+        reports.recordReceipt(term: "old word", id: "old")
+        clock.addTimeInterval(90 * 24 * 60 * 60 - 1)
+        reports.recordReceipt(term: "new word", id: "new")
+        XCTAssertEqual(Set(reports.receipts().map(\.id)), ["old", "new"])
+
+        clock.addTimeInterval(1)
+        XCTAssertEqual(reports.receipts().map(\.id), ["new"])
+        XCTAssertEqual(reports.status("old word"), .unreported)
+        let reopened = MissingReports(folder: folder, channel: "本機", now: { clock })
+        XCTAssertEqual(reopened.receipts().map(\.id), ["new"])
+        let data = try Data(contentsOf: folder.appending(path: "MissingReports/receipts.json"))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("\"old\""))
+    }
+
+    @MainActor
     func testOneTapMissingReportKeepsTheConfirmedReceiptUntilErase() async throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -19,6 +19,7 @@ struct LexvaneApp: App {
                 StudyRoot(catalog: .preview, sources: [], wordlist: nil,
                           storeFolder: .temporaryDirectory.appending(path: qaStudyID.uuidString))
                     .defaultAppStorage(defaults)
+                    .environment(\.reportTransport, Self.qaReportTransport)
             } else {
                 bundledStudyRoot
             }
@@ -27,6 +28,18 @@ struct LexvaneApp: App {
             #endif
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static func qaReportTransport(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let status = ProcessInfo.processInfo.environment["LEXVANE_QA_REPORT_STATUS"].flatMap(Int.init) ?? 503
+        struct Post: Decodable { let id: String }
+        let post = try JSONDecoder().decode(Post.self, from: request.httpBody ?? Data())
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else { throw URLError(.badServerResponse) }
+        return (Data("{\"id\":\"\(post.id)\"}".utf8), response)
+    }
+    #endif
 
     @ViewBuilder private var bundledStudyRoot: some View {
         switch vocabulary {

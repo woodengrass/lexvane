@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var reportTransport: @Sendable (URLRequest) async throws -> (Data, URLResponse) = ReportPost.transmit
+}
+
 enum ReportTarget {
     case missing(String)
     case entry(StudyWord)
@@ -189,7 +193,7 @@ struct ReportPost: Codable {
         }
     }
 
-    private static func transmit(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    static func transmit(_ request: URLRequest) async throws -> (Data, URLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForResource = 20
@@ -565,6 +569,7 @@ struct ReportView: View {
     @State private var confirmingPause = false
     @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reportTransport) private var transport
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var issue = 0
@@ -623,7 +628,7 @@ struct ReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            let delivered = await post.send()
+            let delivered = await post.send(transport: transport)
             guard !Task.isCancelled else { return }
             result = delivered
             if delivered == .received { onReceipt?(post.id) }

@@ -183,6 +183,7 @@ struct BugReportView: View {
     let screen: BugReportScreen
     @State var screenshot: Data? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reportTransport) private var transport
     @FocusState private var descriptionFocused: Bool
     @State private var description = ""
     @State private var lastPost: ReportPost?
@@ -302,7 +303,7 @@ struct BugReportView: View {
         lastPost = post
         result = nil
         sending = Task {
-            result = await post.send(to: endpoint)
+            result = await post.send(to: endpoint, transport: transport)
             sending = nil
         }
     }
