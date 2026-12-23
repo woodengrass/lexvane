@@ -360,7 +360,7 @@ struct Catalog {
 
     private func casePriority(_ spelling: String, key: String, matches: [StudyWord]) -> Set<String> {
         guard matches.count > 1 else { return [] }
-        if spelling != key, let preferred = preferredSenses[spelling] { return [preferred] }
+        if let preferred = preferredSenses[spelling] { return [preferred] }
         let exact = exactCase(spelling, in: matches)
         // A title-cased ordinary word (e.g. "Led" at the start of a sentence)
         // still uses its lowercase spelling when there is no exact match.

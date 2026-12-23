@@ -73,6 +73,23 @@ final class StudyTests: XCTestCase {
         XCTAssertEqual(catalog.search("AM"), [am, be])
     }
 
+    func testDictionarySearchOrdersExactSpellingsByPreferredSense() {
+        let be = StudyWord(id: "be", word: "be", aliases: ["am"], partOfSpeech: "動詞",
+                           meaning: "是", example: "", translation: "")
+        let am = StudyWord(id: "am", word: "am", aliases: ["a.m."], partOfSpeech: "副詞",
+                           meaning: "上午", example: "", translation: "")
+        let lead = StudyWord(id: "lead", word: "lead", aliases: ["led"], partOfSpeech: "動詞",
+                             meaning: "帶領", example: "", translation: "")
+        let led = StudyWord(id: "led", word: "LED", aliases: ["LEDs"], partOfSpeech: "名詞",
+                            meaning: "發光二極體", example: "", translation: "")
+        let catalog = Catalog(senses: [am, be, led, lead].map { .init($0) }, version: "test",
+                              preferredSenses: ["am": be.id, "AM": am.id, "led": lead.id])
+        XCTAssertEqual(catalog.search("am"), [be, am])
+        XCTAssertEqual(catalog.search("AM"), [am, be])
+        XCTAssertEqual(catalog.search("led"), [lead, led])
+        XCTAssertEqual(catalog.search("LED"), [led, lead])
+    }
+
     func testPreviewCatalogResolvesEveryFormAndDeduplicatesImports() throws {
         let catalog = Catalog.preview
         let original = StudyWord.previewWords + StudyWord.additionalPreviewWords
