@@ -17,7 +17,7 @@ function valid(r) {
   switch (kind) {
     case "missing":
       return only("term") && ["未收錄", "找不到詞形", "其他"].includes(issue)
-        && typeof term === "string" && term.length <= 60 && /^[a-z]+(?:[-' ][a-z]+)*$/i.test(term)
+        && typeof term === "string" && term.length <= 60 && /^[A-Za-z]+(?:[-' .&][A-Za-z]+)*\.?$/.test(term)
         && term.split(" ").length <= 4;
     case "entry":
       return only("entryID") && identifier(entryID) && entryIssues.includes(issue);

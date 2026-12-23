@@ -22,7 +22,7 @@ enum ReportTarget {
         guard case .missing(let input) = self else { return nil }
         let term = input.trimmingCharacters(in: CharacterSet(charactersIn: " "))
         guard term.utf8.count <= 60,
-              term.wholeMatch(of: #/[A-Za-z]+(?:[-' ][A-Za-z]+)*/#) != nil,
+              term.wholeMatch(of: #/[A-Za-z]+(?:[-' .&][A-Za-z]+)*\.?/#) != nil,
               term.split(separator: " ").count <= 4 else { return nil }
         return term
     }
