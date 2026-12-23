@@ -246,6 +246,56 @@ final class PlanningTests: XCTestCase {
                   meaning: meaning, example: "", translation: "")
     }
 
+    func testChoicesMatchRecallInTheAskedDirectionAndRotateAmongPeers() {
+        let pool = (10...22).map { option("term\($0)", "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "recall")
+        let target = pool[0]
+        let directions = [Exercise.Direction.englishToChinese, .chineseToEnglish]
+        var memory = MemoryModel()
+        for (index, word) in pool.enumerated() {
+            for (day, direction) in directions.enumerated() {
+                let date = now.addingTimeInterval(Double(day - 15) * 86400)
+                let strong = direction == .englishToChinese ? index > 6 : (1...6).contains(index)
+                memory.review(word.id, direction: direction, correct: strong, at: date, day: date,
+                              eligible: true, choices: 4)
+            }
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        for direction in directions {
+            let peers = direction == .englishToChinese ? pool[1...6] : pool[7...12]
+            var groups = Set<Exercise.QuestionID>()
+            for step in 0..<8 {
+                let q = Exercise.make(entry: target, words: pool, step: step, mode: .choice,
+                                      direction: direction, scope: scope)
+                XCTAssertEqual(q.options.filter(peers.contains).count, 3, "\(direction): \(q.options.map(\.word))")
+                groups.insert(q.questionID)
+            }
+            XCTAssertGreaterThan(groups.count, 1)
+        }
+    }
+
+    func testCardPracticeMatchesRecencyAndAmountBeforeTheFirstScoredReview() {
+        let pool = (10...23).map { option("term\($0)", "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "cards")
+        var memory = MemoryModel()
+        for (i, word) in pool.enumerated() {
+            let age = i < 10 ? 1 : 40
+            let practices = (6..<10).contains(i) ? 8 : 1
+            for day in (0..<practices).reversed() {
+                memory.practice(word.id, at: now.addingTimeInterval(-Double(age + day) * 86400))
+            }
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        for step in 0..<8 {
+            let q = Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                                  direction: .englishToChinese, scope: candidates.snapshot(memory: memory, at: now))
+            XCTAssertEqual(q.options.filter(pool[1...5].contains).count, 3, "\(q.options.map(\.word))")
+        }
+    }
+
     func testChoicesKeepTheGlossAfterAQualifierAndUseTheHeadwordsPart() {
         let act = option("act", "（戲劇的）一幕")
         let other = [option("book", "書"), option("cat", "貓"), option("desk", "書桌")]
