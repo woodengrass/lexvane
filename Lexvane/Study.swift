@@ -950,7 +950,7 @@ enum StudyEvent: Codable {
             paused.formUnion(correction.withdrawnQuestions)
         }
         var checkpoint: (id: Int64, state: Checkpoint)?
-        var converted = false
+        var needsVacuum = false
         let edition = try StudyEdition(catalog, build: build)
         try file.withDatabase { db in
             // Never turn an unsupported or interrupted installation into an empty history.
@@ -974,6 +974,7 @@ enum StudyEvent: Codable {
             try check(sqlite3_exec(db, """
                 CREATE TABLE IF NOT EXISTS study_senses (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS compacting_history (through INTEGER PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS study_vacuum_pending (id INTEGER PRIMARY KEY CHECK (id = 1));
                 CREATE INDEX IF NOT EXISTS study_pages ON events(id) WHERE substr(data, 1, 1) = x'00';
                 CREATE INDEX IF NOT EXISTS study_prompts ON events(id) WHERE substr(data, 1, 9) = CAST('{"shown":' AS BLOB);
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
@@ -1082,7 +1083,14 @@ enum StudyEvent: Codable {
             if converting || (history == .recent && latest != saved && step >= 32) {
                 try compact(db)
             }
-            converted = converting
+            if converting {
+                try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
+                                      nil, nil, nil), expected: SQLITE_OK, database: db)
+            }
+            needsVacuum = try withStatement(db, sql: "SELECT EXISTS(SELECT 1 FROM study_vacuum_pending)") { row in
+                try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+                return sqlite3_column_int(row, 0) != 0
+            }
             lastCompaction = step
             replaying = false
             for event in self.history { learn(event) }
@@ -1110,10 +1118,16 @@ enum StudyEvent: Codable {
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
-        if converted {
-            // VACUUM cannot run inside the migration transaction. Once the
-            // new history is durable, failure here only leaves reusable pages.
-            do { try file.vacuum() }
+        if needsVacuum {
+            // Only clear the durable work marker after SQLite has reclaimed
+            // the old pages. A kill or lock between commits leaves it set.
+            do {
+                try file.vacuum()
+                try file.withDatabase { db in
+                    try check(sqlite3_exec(db, "DELETE FROM study_vacuum_pending", nil, nil, nil),
+                              expected: SQLITE_OK, database: db)
+                }
+            }
             catch { Logger(subsystem: "app.lexvane", category: "study").warning("Unused pages retained: \(error)") }
         }
     }
