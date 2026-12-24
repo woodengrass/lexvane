@@ -192,9 +192,8 @@ struct MemoryModel: Codable, Sendable {
 
     private var records: [MemoryKey: Record] = [:]
     private(set) var exposures: [String: Date] = [:]
-    // Derived from reveals and submissions. Older disposable checkpoints
-    // lack this field and replay the event log to distinguish lookups.
-    private(set) var practiced = Set<String>()
+    // Reveals and submissions count as practice; dictionary lookups only update recency.
+    private(set) var practiceCounts = [String: Int]()
     private var recent: [String] = []
     private var fit = MemoryFit()
     private var retention = DynamicRetention()
@@ -257,7 +256,7 @@ struct MemoryModel: Codable, Sendable {
     }
 
     mutating func practice(_ id: String, at: Date) {
-        practiced.insert(id)
+        practiceCounts[id, default: 0] += 1
         expose(id, at: at)
     }
 
@@ -370,6 +369,17 @@ struct MemoryModel: Codable, Sendable {
         return status(id, direction: direction, exposure: exposures[id], at: at, active: active)
     }
 
+    func hasEstimatedRecall(_ id: String, at date: Date) -> Bool {
+        records[MemoryKey(id: id, direction: .englishToChinese)].map { $0.at <= date } == true
+            || records[MemoryKey(id: id, direction: .chineseToEnglish)].map { $0.at <= date } == true
+    }
+
+    func estimatedRecall(_ id: String, direction: Exercise.Direction, at date: Date) -> Double? {
+        records[MemoryKey(id: id, direction: direction)].flatMap {
+            probability($0, at: date, active: fit.model(at: date))
+        }
+    }
+
     func directionStatuses(_ id: String, at: Date) -> (MemoryStatus, MemoryStatus) {
         let active = fit.model(at: at)
         let exposure = exposures[id]
@@ -380,14 +390,16 @@ struct MemoryModel: Codable, Sendable {
     private func status(_ id: String, direction: Exercise.Direction, exposure: Date?,
                         at: Date, active: Int) -> MemoryStatus {
         let record = records[MemoryKey(id: id, direction: direction)]
-        let probability = record.flatMap {
-            FSRS6.models[active].probability(stability: $0.states[active].stability,
-                                            days: at.timeIntervalSince($0.at) / 86400)
-        }
+        let probability = record.flatMap { probability($0, at: at, active: active) }
         let label = record?.label(probability: probability) ?? (exposure == nil ? "未開始" : "學習中（未驗證）")
         return MemoryStatus(probability: probability, due: record?.due, delayedSuccesses: record?.delayedSuccesses ?? 0,
                             lastDelayedCorrect: record?.lastDelayedCorrect, lastReview: record?.at, label: label,
                             lastExposure: exposure)
+    }
+
+    private func probability(_ record: Record, at date: Date, active: Int) -> Double? {
+        FSRS6.models[active].probability(stability: record.states[active].stability,
+                                        days: date.timeIntervalSince(record.at) / 86400)
     }
 
     // Expected recall at the horizon with a review now versus leaving the item alone.

@@ -155,6 +155,15 @@ struct LearningPlanner: Sendable {
         } else if diagnostic || exposure != nil {
             let recall = if let scheduledRecall { scheduledRecall } else { Recall(entry.id, memory: memory, at: date) }
             direction = recall.weaker(tie: direction)
+            // A new word gets short-term remediation first. After a week,
+            // spend its next spaced question on the missing initial score.
+            if (1...Exercise.firstScorePracticeLimit).contains(memory.practiceCounts[entry.id, default: 0]) {
+                let week: TimeInterval = 7 * 86400
+                if recall.forward.lastReview == nil, let review = recall.reverse.lastReview,
+                   date.timeIntervalSince(review) > week { direction = .englishToChinese }
+                if recall.reverse.lastReview == nil, let review = recall.forward.lastReview,
+                   date.timeIntervalSince(review) > week { direction = .chineseToEnglish }
+            }
             let status = direction == .englishToChinese ? recall.forward : recall.reverse
             if diagnostic || status.probability == nil {
                 mode = .choice
@@ -383,6 +392,13 @@ struct LearningPlanner: Sendable {
                 if failure && goal != .later { score += 2 }
                 score += deficit + wait + Double(state.gaps) * urgency / 2
                 if goal == .review || goal == .examReview {
+                    // Under a backlog, getting through the first card doesn't
+                    // finish admission. Give these few early checks a chance
+                    // alongside the large pool of already scored reviews.
+                    if reviewLoad > 1 && (1...Exercise.firstScorePracticeLimit).contains(memory.practiceCounts[id, default: 0])
+                        && (state.forward.lastReview == nil || state.reverse.lastReview == nil) {
+                        score += 1
+                    }
                     let gain = memory.reviewGain(id, direction: direction, status: weak, at: date, horizon: Double(days ?? 7))
                     // Compare with the same gain at a typical cost. A missing
                     // direction must not displace a due review just for being new.

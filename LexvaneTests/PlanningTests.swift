@@ -246,6 +246,140 @@ final class PlanningTests: XCTestCase {
                   meaning: meaning, example: "", translation: "")
     }
 
+    func testChoicesMatchRecallInTheAskedDirectionAndRotateAmongPeers() {
+        let pool = (10...22).map { option("term\($0)", "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "recall")
+        let target = pool[0]
+        let directions = [Exercise.Direction.englishToChinese, .chineseToEnglish]
+        var memory = MemoryModel()
+        for (index, word) in pool.enumerated() {
+            for (day, direction) in directions.enumerated() {
+                let date = now.addingTimeInterval(Double(day - 15) * 86400)
+                let strong = direction == .englishToChinese ? index > 6 : (1...6).contains(index)
+                memory.review(word.id, direction: direction, correct: strong, at: date, day: date,
+                              eligible: true, choices: 4)
+            }
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        for direction in directions {
+            let peers = direction == .englishToChinese ? pool[1...6] : pool[7...12]
+            var groups = Set<Exercise.QuestionID>()
+            for step in 0..<8 {
+                let q = Exercise.make(entry: target, words: pool, step: step, mode: .choice,
+                                      direction: direction, scope: scope)
+                XCTAssertEqual(q.options.filter(peers.contains).count, 3, "\(direction): \(q.options.map(\.word))")
+                groups.insert(q.questionID)
+            }
+            XCTAssertGreaterThan(groups.count, 1)
+        }
+    }
+
+    func testCardPracticeMatchesRecencyAndAmountBeforeTheFirstScoredReview() {
+        let pool = (10...23).map { option("term\($0)", "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "cards")
+        var memory = MemoryModel()
+        for (i, word) in pool.enumerated() {
+            let age = i < 10 ? 1 : 40
+            let practices = (6..<10).contains(i) ? 8 : 1
+            for day in (0..<practices).reversed() {
+                memory.practice(word.id, at: now.addingTimeInterval(-Double(age + day) * 86400))
+            }
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        for step in 0..<8 {
+            let q = Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                                  direction: .englishToChinese, scope: candidates.snapshot(memory: memory, at: now))
+            XCTAssertEqual(q.options.filter(pool[1...5].contains).count, 3, "\(q.options.map(\.word))")
+        }
+    }
+
+    func testLoneRecentlyPracticedWordDoesNotIdentifyTheAnswer() {
+        let pool = ["bird", "fox", "deer", "goat", "hare", "lion", "mole", "wolf"].enumerated().map {
+            option($1, "釋義\($0)")
+        }
+        let target = pool[0]
+        let catalog = Catalog(words: pool, version: "recent practice")
+        var memory = MemoryModel()
+        for word in pool.dropFirst(2) {
+            for daysAgo in [16, 12, 8, 4] {
+                let date = now.addingTimeInterval(-Double(daysAgo) * 86400)
+                memory.review(word.id, direction: .chineseToEnglish, correct: true, at: date, day: date,
+                              eligible: true, choices: 4)
+            }
+        }
+        memory.practice(target.id, at: now.addingTimeInterval(-86400))
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.dropFirst(2).map(\.id) + [target.id]), exams: [],
+                                             memory: memory, at: now)
+        let planner = LearningPlanner(candidates: candidates)
+        for step in 0..<8 {
+            let question = planner.exercise(entry: target, catalog: catalog, step: step, policy: policy,
+                                            paused: [], memory: memory, at: now, diagnostic: true)
+            XCTAssertEqual(question.mode, .card, "\(question.options.map(\.word))")
+            let estimate = planner.estimatedQuestion(entry: target, catalog: catalog, step: step, policy: policy,
+                                                      paused: [], memory: memory, at: now, diagnostic: true,
+                                                      durations: DurationModel(), first: false, cardDetail: .standard)
+            XCTAssertEqual(estimate.mode, question.mode)
+        }
+        let peer = pool[3]
+        let question = Exercise.make(entry: peer, words: pool, step: 1, mode: .choice, direction: .chineseToEnglish,
+                                     scope: candidates.snapshot(memory: memory, at: now))
+        XCTAssertEqual(question.mode, .choice)
+        XCTAssertFalse(question.options.contains(target))
+
+        memory.practice(pool[1].id, at: now.addingTimeInterval(-86400))
+        let expanded = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                           memory: memory, at: now)
+        let viable = Exercise.make(entry: target, words: pool, step: 1, mode: .choice, direction: .chineseToEnglish,
+                                   scope: expanded.snapshot(memory: memory, at: now))
+        XCTAssertEqual(viable.mode, .choice)
+        XCTAssertTrue(viable.options.contains(pool[1]))
+    }
+
+    func testComparableMixedInitialsOutrankWellKnownSameInitialOptions() {
+        let spellings = ["bark", "dove", "fire", "gold", "kite", "lamp", "nest", "rain",
+                         "ball", "bird", "boat", "book", "belt", "boot", "bull", "bear"]
+        let pool = spellings.enumerated().map { option($1, "釋義\($0)") }
+        let catalog = Catalog(words: pool, version: "initials")
+        var memory = MemoryModel()
+        for (i, word) in pool.enumerated() {
+            let date = now.addingTimeInterval(-14 * 86400)
+            memory.review(word.id, direction: .chineseToEnglish, correct: i >= 8,
+                          at: date, day: date, eligible: true, choices: 4)
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        for step in 0..<8 {
+            let q = Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                                  direction: .chineseToEnglish, scope: scope)
+            XCTAssertEqual(Set(q.options.map { $0.word.first }).count, 4, "\(q.options.map(\.word))")
+        }
+    }
+
+    func testComparableOptionsCanRotateBeyondFourExactLengthLabels() {
+        let pool = (0..<16).map { i in
+            let suffix = i < 4 ? "" : "er"
+            return option("term\(10 + i)\(suffix)", "釋義\(10 + i)\(suffix)")
+        }
+        let catalog = Catalog(words: pool, version: "lengths")
+        var memory = MemoryModel()
+        for word in pool {
+            let date = now.addingTimeInterval(-7 * 86400)
+            memory.review(word.id, direction: .englishToChinese, correct: false, at: date, day: date, eligible: true)
+        }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(pool.map(\.id)), exams: [],
+                                             memory: memory, at: now)
+        let scope = candidates.snapshot(memory: memory, at: now)
+        let groups = (0..<8).map { step in
+            Exercise.make(entry: pool[0], words: pool, step: step, mode: .choice,
+                          direction: .englishToChinese, scope: scope).questionID
+        }
+        XCTAssertGreaterThan(Set(groups).count, 1)
+    }
+
     func testChoicesKeepTheGlossAfterAQualifierAndUseTheHeadwordsPart() {
         let act = option("act", "（戲劇的）一幕")
         let other = [option("book", "書"), option("cat", "貓"), option("desk", "書桌")]
@@ -267,12 +401,16 @@ final class PlanningTests: XCTestCase {
     }
 
     func testEquivalentChineseOptionsConflictInBothDirections() {
-        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線")] {
+        for (left, right) in [("短", "短的"), ("會傳染的", "有傳染性的"), ("（電話）占線的", "占線"),
+                              ("當……時、每當……", "每當、每次……時"), ("在…之後", "在...之後")] {
             let target = option("a", left)
             let group = [target, option("b", right), option("c", "明亮"), option("d", "紅色")]
+            let catalog = Catalog(words: group, version: "equivalent options")
             for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
                 let question = Exercise.make(entry: target, words: group, step: 0, mode: .choice, direction: direction)
                 XCTAssertEqual(question.mode, .card, "\(left) / \(right)")
+                let saved = Exercise(entry: target, mode: .choice, direction: direction, options: group)
+                XCTAssertFalse(saved.unambiguous(in: catalog), "\(left) / \(right)")
             }
         }
     }
