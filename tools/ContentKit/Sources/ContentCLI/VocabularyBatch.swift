@@ -14,6 +14,12 @@ enum VocabularyBatch {
         var evidence: [String: String]
         var currentArticle: Article?
         var currentRevision: Int?
+
+        var editorialParts: Set<PartOfSpeech>? {
+            let names = pos.components(separatedBy: "/")
+            let parts = Set(names.compactMap(PartOfSpeech.init(rawValue:)))
+            return parts.count == names.count ? parts : nil
+        }
     }
     struct Index: Decodable {
         let versions: [String: String]
@@ -167,7 +173,7 @@ enum VocabularyBatch {
                     }
                     entry = Lexeme(lemma: word, variants: [], pos: "adv.", forms: [], reserved: [], evidence: lexical.evidence)
                 } else {
-                    guard PartOfSpeech(rawValue: lexical.pos) != nil else {
+                    guard lexical.editorialParts != nil else {
                         throw ContractFailure("invalid_editorial_pos:\(word)")
                     }
                     entry = lexical

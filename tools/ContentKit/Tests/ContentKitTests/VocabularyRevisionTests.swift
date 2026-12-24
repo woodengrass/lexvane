@@ -215,6 +215,8 @@ final class VocabularyRevisionTests: XCTestCase {
 
     func testEditorialArticleRequiresFoundationalSensesForAllRequestedParts() throws {
         try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"])
         let command = ["prepare", "--root", root.path, "--batch"]
         try VocabularyBatch.run(command + ["language", "--additional", "French"])
         let input = job("language").appendingPathComponent("input.json")
@@ -232,13 +234,13 @@ final class VocabularyRevisionTests: XCTestCase {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_editorial_pos:French")
         }
         try submit("language", meanings, lemma: "French", partsByMeaning: parts)
-        let words = try pack().words
+        let words = try pack().words.filter { $0.word == "French" }
         XCTAssertEqual(words.map(\.partOfSpeech), ["形容詞", "名詞"])
         let ids = Dictionary(uniqueKeysWithValues: words.map { ($0.meaning, $0.id) })
         try VocabularyBatch.run(command + ["language-edit", "--revise", "--additional", "French"])
         try VocabularyBatch.run(command + ["language-edit", "--refresh"])
         try submit("language-edit", meanings, lemma: "French", ids: ids, partsByMeaning: parts)
-        XCTAssertEqual(try pack().words.map(\.id), words.map(\.id))
+        XCTAssertEqual(try pack().words.filter { $0.word == "French" }.map(\.id), words.map(\.id))
     }
 
     func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {

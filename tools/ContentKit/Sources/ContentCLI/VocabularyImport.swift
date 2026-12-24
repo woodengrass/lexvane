@@ -66,9 +66,10 @@ extension VocabularyBatch {
             let word = article.lemma
             let fromWordlist = !packet.isEditorial
             if !fromWordlist {
-                let pos = packet.additionalAdverbs == true ? .adverb : PartOfSpeech(rawValue: source.pos)
-                guard let pos, article.senses.allSatisfy({ $0.parts == [pos] }),
-                      article.senses.contains(where: { $0.priority == .foundational }) else {
+                let requested = packet.additionalAdverbs == true ? [.adverb] : source.editorialParts
+                let core = Set(article.senses.filter { $0.priority == .foundational }.flatMap(\.parts))
+                guard let requested, core == requested,
+                      article.senses.allSatisfy({ Set($0.parts).isSubset(of: requested) }) else {
                     throw ContractFailure("invalid_editorial_pos:\(word)")
                 }
             }
