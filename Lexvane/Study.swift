@@ -939,20 +939,12 @@ enum StudyEvent: Codable {
         var checkpoint: (id: Int64, state: Checkpoint)?
         let edition = try StudyEdition(catalog, build: build)
         try file.withDatabase { db in
-            // Pre-TestFlight databases have no edition boundary. Start empty without decoding them.
+            // Never turn an unsupported or interrupted installation into an empty history.
             let obsolete = try withStatement(db, sql: "SELECT count(*) FROM pragma_table_info('events') WHERE name = 'boundary'") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_ROW, database: db)
                 return sqlite3_column_int(statement, 0) == 0
             }
-            if obsolete {
-                try check(sqlite3_exec(db, """
-                    DROP TABLE events;
-                    DROP TABLE IF EXISTS current_plan;
-                    DROP TABLE IF EXISTS study_checkpoint;
-                    DROP TABLE IF EXISTS repeat_exposure;
-                    \(file.schema);
-                    """, nil, nil, nil), expected: SQLITE_OK, database: db)
-            }
+            if obsolete { throw SQLiteFile.Failure.unsupportedSchema(1) }
             try check(sqlite3_exec(db, """
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
                 CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
@@ -1075,9 +1067,9 @@ enum StudyEvent: Codable {
     private func saveCheckpoint(_ state: Checkpoint, through event: Int64) {
         do {
             let (core, memory, durations) = try Self.checkpointWork(
-                { try JSONEncoder().encode(state.core) },
-                { try JSONEncoder().encode(state.memory) },
-                { try JSONEncoder().encode(state.durations) }
+                { try Self.checkpointSegment(state.core) },
+                { try Self.checkpointSegment(state.memory) },
+                { try Self.checkpointSegment(state.durations) }
             )
             // One write and one digest keep the independently encoded rows tied to the same event.
             let digest = Self.checkpointDigest(event: event, segments: [core, memory, durations])
@@ -1241,6 +1233,19 @@ enum StudyEvent: Codable {
         return hash.finalize()
     }
 
+    // Small sessions don't save even one SQLite page. The digest covers the
+    // stored bytes and is checked before decompressing this local-only cache.
+    private static func checkpointSegment<T: Encodable>(_ value: T) throws -> Data {
+        let data = try JSONEncoder().encode(value)
+        guard data.count >= 32_768 else { return data }
+        return try (data as NSData).compressed(using: .lz4) as Data
+    }
+
+    private static func readCheckpoint<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let json = try data.first == 123 ? data : (data as NSData).decompressed(using: .lz4) as Data
+        return try JSONDecoder().decode(type, from: json)
+    }
+
     private func invalidateCheckpoint(_ db: OpaquePointer) throws {
         try check(sqlite3_exec(db, "DELETE FROM study_checkpoint", nil, nil, nil), expected: SQLITE_OK, database: db)
     }
@@ -1255,7 +1260,8 @@ enum StudyEvent: Codable {
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
                    examEnrollmentIDs: examEnrollmentIDs,
-                   excludedAnswers: excludedAnswers, seenCorrections: seenCorrections,
+                    excludedAnswers: Set(answers.suffix(2).map(\.presentationID).filter(excludedAnswers.contains)),
+                    seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
@@ -1292,9 +1298,9 @@ enum StudyEvent: Codable {
             guard let memoryData = data(2), let durationData = data(3),
                Self.checkpointDigest(event: event, segments: [core, memoryData, durationData]) == digest,
                let (saved, memory, durations) = try? Self.checkpointWork(
-                { try JSONDecoder().decode(CheckpointState.self, from: core) },
-                { try JSONDecoder().decode(MemoryModel.self, from: memoryData) },
-                { try JSONDecoder().decode(DurationModel.self, from: durationData) }
+                 { try Self.readCheckpoint(CheckpointState.self, from: core) },
+                 { try Self.readCheckpoint(MemoryModel.self, from: memoryData) },
+                 { try Self.readCheckpoint(DurationModel.self, from: durationData) }
                ),
                 saved.revision == 9, saved.zone == calendar.timeZone.identifier,
                 saved.retryGap == policy.retryGapWords else { return 0 }
@@ -2120,6 +2126,7 @@ enum StudyEvent: Codable {
             // Suspension is retroactive. Recover every answer and exposure before filtering by question ID.
             let full = try StudySession(catalog: catalog, url: file.fileURL, policy: policy, calendar: plan.calendar, build: build, now: now)
             answers = full.answers
+            excludedAnswers = full.excludedAnswers
             archivedAnswers = 0
             history = full.history
             restoredCheckpoint = false
