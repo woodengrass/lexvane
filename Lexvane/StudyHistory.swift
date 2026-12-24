@@ -593,16 +593,38 @@ struct StudyHistory {
         }
     }
 
-    /// Run inside the writer's transaction. Only replace contiguous, completed
-    /// questions; never move a lookup, edition marker or current plan in time.
-    static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?) throws {
-        let start = try withStatement(db, sql: "SELECT coalesce(max(id), 0) FROM events WHERE substr(data, 1, 1) = x'00'") { row in
-            try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
-            return sqlite3_column_int64(row, 0)
+    // Replay still needs to recognize presentations from the round as extra.
+    // Only the current round's order can be consulted for the next question.
+    static func retireExtraRounds(_ db: OpaquePointer, keepingLatest: Bool) throws {
+        let decoder = JSONDecoder()
+        let rounds = try withStatement(db, sql: """
+            SELECT id, data FROM events
+            WHERE substr(data, 1, 14) = CAST('{"extraRound":' AS BLOB)
+            ORDER BY id DESC LIMIT -1 OFFSET ?
+            """) { row in
+            try check(sqlite3_bind_int(row, 1, keepingLatest ? 1 : 0), expected: SQLITE_OK, database: db)
+            var rounds: [(Int64, StudyDay, Double)] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return rounds }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard let blob = sqlite3_column_blob(row, 1),
+                      case .extraRound(let day, _, let elapsed) = try decoder.decode(StudyEvent.self, from:
+                        Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 1)))) else { throw corrupt }
+                rounds.append((sqlite3_column_int64(row, 0), day, elapsed))
+            }
         }
-        // Repacking changes no facts. Keep the existing cache valid and
-        // never let a page span its replay boundary. The marker is visible
-        // only inside this write transaction; rollback removes it as well.
+        for (id, day, elapsed) in rounds {
+            let data = try JSONEncoder().encode(StudyEvent.retiredExtraRound(day, elapsed: elapsed))
+            guard case .retiredExtraRound(let saved, let spent) = try decoder.decode(StudyEvent.self, from: data),
+                  saved == day, spent == elapsed else { throw corrupt }
+            try replace(db, id: id, data: data)
+        }
+    }
+
+    // The marker is visible only inside the write transaction. Rollback
+    // removes it if any of the replacements fail.
+    static func preservingCheckpoint(_ db: OpaquePointer, _ body: (Int64?) throws -> Void) throws {
         let checkpoint = try withStatement(db, sql: """
             INSERT INTO compacting_history SELECT event FROM study_checkpoint WHERE id = 1
             RETURNING through
@@ -613,6 +635,26 @@ struct StudyHistory {
             let event = sqlite3_column_int64(row, 0)
             try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
             return event
+        }
+        try body(checkpoint)
+        if checkpoint != nil {
+            try check(sqlite3_exec(db, "DELETE FROM compacting_history", nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+    }
+
+    /// Run inside the writer's transaction. Only replace contiguous, completed
+    /// questions; never move a lookup, edition marker or current plan in time.
+    static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?) throws {
+        try preservingCheckpoint(db) { checkpoint in
+            try compact(db, keeping: recent, snapshot: snapshot, checkpoint: checkpoint)
+        }
+    }
+
+    private static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?,
+                                checkpoint: Int64?) throws {
+        let start = try withStatement(db, sql: "SELECT coalesce(max(id), 0) FROM events WHERE substr(data, 1, 1) = x'00'") { row in
+            try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+            return sqlite3_column_int64(row, 0)
         }
         let decoder = JSONDecoder()
         var history = try StudyHistory(senses: readSenses(db))
@@ -761,8 +803,5 @@ struct StudyHistory {
             try replace(db, id: id, data: JSONEncoder().encode(StudyEvent.shown(p)))
         }
         try history.saveSenses(db, from: saved)
-        if checkpoint != nil {
-            try check(sqlite3_exec(db, "DELETE FROM compacting_history", nil, nil, nil), expected: SQLITE_OK, database: db)
-        }
     }
 }

@@ -732,6 +732,7 @@ enum StudyEvent: Codable {
     case removeExam(UUID)
     case unenrolled([String], Date, clearsPlans: Bool? = nil)
     case extraRound(StudyDay, remaining: [String], elapsed: TimeInterval)
+    case retiredExtraRound(StudyDay, elapsed: TimeInterval)
     case insight(InsightEvent)
 }
 
@@ -977,6 +978,7 @@ enum StudyEvent: Codable {
                 CREATE TABLE IF NOT EXISTS study_vacuum_pending (id INTEGER PRIMARY KEY CHECK (id = 1));
                 CREATE INDEX IF NOT EXISTS study_pages ON events(id) WHERE substr(data, 1, 1) = x'00';
                 CREATE INDEX IF NOT EXISTS study_prompts ON events(id) WHERE substr(data, 1, 9) = CAST('{"shown":' AS BLOB);
+                CREATE INDEX IF NOT EXISTS study_extra_rounds ON events(id) WHERE substr(data, 1, 14) = CAST('{"extraRound":' AS BLOB);
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
                 CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS current_plan (id INTEGER PRIMARY KEY, event INTEGER NOT NULL, ranking BLOB NOT NULL);
@@ -1084,6 +1086,7 @@ enum StudyEvent: Codable {
                 try compact(db)
             }
             if converting {
+                try StudyHistory.retireExtraRounds(db, keepingLatest: true)
                 try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
                                       nil, nil, nil), expected: SQLITE_OK, database: db)
             }
@@ -2298,6 +2301,19 @@ enum StudyEvent: Codable {
                     try Self.bindAndInsert(event, original: eventEncoder.encode(event), statement: statement, db: db)
                 }
             }
+            if case .extraRound = event {
+                try StudyHistory.preservingCheckpoint(db) { _ in
+                    try StudyHistory.retireExtraRounds(db, keepingLatest: true)
+                }
+            } else if extraRound?.remaining.isEmpty == true, usesSeparateExtraQueue(presentation) {
+                switch event {
+                case .rated, .advanced:
+                    try StudyHistory.preservingCheckpoint(db) { _ in
+                        try StudyHistory.retireExtraRounds(db, keepingLatest: false)
+                    }
+                default: break
+                }
+            }
             if let revision {
                 // The rank and the plan that owns it commit together; the previous tail is obsolete.
                 try withStatement(db, sql: "INSERT OR REPLACE INTO current_plan VALUES (1, last_insert_rowid(), ?)") { statement in
@@ -2631,7 +2647,7 @@ enum StudyEvent: Codable {
             }
         case .cancelComparison(let day):
             remember(.cancelComparison(day))
-        case .extraRound: break
+        case .extraRound, .retiredExtraRound: break
         case .exam(let exam):
             applyExam(exam)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
@@ -2788,6 +2804,8 @@ enum StudyEvent: Codable {
             needsPlan = true
         case .extraRound(let day, let remaining, let elapsed):
             extraRound = ExtraRound(day: day, remaining: remaining, elapsed: elapsed)
+        case .retiredExtraRound(let day, let elapsed):
+            extraRound = ExtraRound(day: day, remaining: [], elapsed: elapsed)
         case .budget(_, let saved?, let count?), .todayBudget(_, let saved, let count?):
             setTarget(count, on: plan.localStart(saved))
         case .added(let ids, let day, let count, _):
