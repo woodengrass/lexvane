@@ -28,11 +28,12 @@ struct StudyBackup: Codable, Sendable {
 
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
-    static let version: UInt8 = 6
+    static let version: UInt8 = 7
     let catalogVersion: String
     var events: [Data] = []
     var exposures: [Exposure] = []
     var unavailableAtExport: [String] = []
+    var senses: [String]? = []
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -54,13 +55,14 @@ extension StudyBackup {
         let body = data.dropFirst(Self.signature.count)
         guard let version = body.first else { throw BackupFailure.damaged }
         guard version <= Self.version else { throw BackupFailure.newer }
-        guard version == Self.version else { throw BackupFailure.incompatible }
+        guard version == Self.version || version == 6 else { throw BackupFailure.incompatible }
         let digest = body.dropFirst().prefix(SHA256.byteCount)
         let payload = body.dropFirst(1 + SHA256.byteCount)
         guard digest.elementsEqual(SHA256.hash(data: payload)) else { throw BackupFailure.damaged }
         do { self = try JSONDecoder().decode(Self.self, from: payload) }
         catch { throw BackupFailure.damaged }
         guard !catalogVersion.isEmpty else { throw BackupFailure.incompatible }
+        guard version == 6 || senses != nil else { throw BackupFailure.damaged }
     }
 
     fileprivate func populate(_ db: OpaquePointer) throws {
@@ -71,9 +73,16 @@ extension StudyBackup {
             return date
         }
         var version: String?
+        do { try StudyHistory(senses: senses ?? []).saveSenses(db) }
+        catch { throw BackupFailure.replay }
         for data in events {
             let event: StudyEvent
-            do { event = try decoder.decode(StudyEvent.self, from: data) }
+            do {
+                guard let first = try StudyHistory.decode(data, senses: senses ?? [], decoder: decoder).first else {
+                    throw BackupFailure.replay
+                }
+                event = first
+            }
             catch { throw BackupFailure.replay }
             if case .edition(let edition, _) = event { version = edition.version }
             guard version != nil else { throw BackupFailure.replay }
@@ -192,6 +201,7 @@ struct StudyStore: Sendable {
     func export() throws -> Data {
         var snapshot = try StudySession.database(at: database).withDatabase { db in
             var backup = StudyBackup(catalogVersion: catalog.version)
+            backup.senses = try StudyHistory.readSenses(db)
             let rows = """
                 SELECT e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
                 WHERE e.expires IS NULL OR e.expires > unixepoch() ORDER BY e.id
@@ -205,7 +215,8 @@ struct StudyStore: Sendable {
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
                     if let ranking = sqlite3_column_blob(statement, 1) {
                         let order = Data(bytes: ranking, count: Int(sqlite3_column_bytes(statement, 1)))
-                        let event = try JSONDecoder().decode(StudyEvent.self, from: data)
+                        let events = try StudyHistory.decode(data, senses: backup.senses ?? [], decoder: JSONDecoder())
+                        guard events.count == 1, let event = events.first else { throw BackupFailure.damaged }
                         let encoder = JSONEncoder()
                         encoder.outputFormatting = [.sortedKeys]
                         backup.events.append(try encoder.encode(event.includingOrder(order)))
@@ -231,7 +242,9 @@ struct StudyStore: Sendable {
         }
         let decoder = JSONDecoder()
         var referenced = Set<String>()
-        for data in snapshot.events {
+        // History pages contain only completed questions, activity or a
+        // comparison. Membership edits always remain individual events.
+        for data in snapshot.events where !StudyHistory.packed(data) {
             referenced.formUnion(try decoder.decode(StudyEvent.self, from: data).enrollmentIDs)
         }
         snapshot.unavailableAtExport = referenced.subtracting(catalog.words.map(\.id)).subtracting(catalog.replacements.keys).sorted()
@@ -246,7 +259,8 @@ struct StudyStore: Sendable {
             var replay = BackupReplay(unavailable: Set(backup?.unavailableAtExport ?? []), sourceVersion: backup?.catalogVersion)
             let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
                                            populate: { try backup?.populate($0) },
-                                           validateReplay: { try replay.validate($0, $1, factsOnly: $2) }, build: build)
+                                           validateReplay: { try replay.validate($0, $1, factsOnly: $2) },
+                                           legacyBackup: backup != nil && backup?.senses == nil, build: build)
             return session
         } catch {
             try discardStaging()

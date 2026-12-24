@@ -64,7 +64,7 @@ check-vocabulary:
 	@mkdir -p .agent
 	@rm -f .agent/vocabulary-check.jsonl
 	xcrun swiftc -O -whole-module-optimization \
-		Lexvane/{Study,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast,BundledVocabulary}.swift \
+		Lexvane/{Study,StudyHistory,SQLiteProbeStore,DailyPlan,Exercise,Memory,Personalization,Duration,Planning,Exams,Insights,Forecast,BundledVocabulary}.swift \
 		tools/ContentKit/Sources/VocabularyFormat/VocabularyFormat.swift tools/VocabularyCheck/main.swift -o .agent/VocabularyCheck
 	@set -e; trap 'rm -f .agent/vocabulary-check.jsonl.tmp' EXIT; \
 	.agent/VocabularyCheck "$(VOCABULARY)" $(if $(BUNDLED_INDEX),"$(BUNDLED_INDEX)") > .agent/vocabulary-check.jsonl.tmp; \

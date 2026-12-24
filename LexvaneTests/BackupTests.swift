@@ -20,6 +20,66 @@ final class BackupTests: XCTestCase {
         StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
     }
 
+    func testHistoryConversionRollsBackAndRetriesWithTheOriginalQuestionAndPlan() throws {
+        let source = store("conversion")
+        try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
+        let file = SQLiteFile(fileURL: source.folder.appending(path: "practice.sqlite"),
+                              schema: "CREATE TABLE events(id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)")
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let ids = words.map(\.id)
+        let options = Array(words.prefix(4))
+        let exercise = Exercise(entry: words[0], mode: .choice, direction: .englishToChinese, options: options)
+        let questions = (0..<70).map { index in
+            Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                         date: date.addingTimeInterval(Double(index - 69) * 10), delaySeconds: 0, day: day)
+        }
+        var events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: "prior"), date),
+            .added(ids, day: day, target: 120, batch: .dictionary(day.start)),
+            .planned(day: day, order: Array(repeating: ids[0], count: questions.count) + Array(ids.dropFirst()), target: 120)
+        ]
+        for q in questions {
+            events.append(.shown(q))
+            if q.id == questions.last?.id { break }
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: q.date, scopeCount: ids.count,
+                                          eligible: true, reviewGap: nil, daysLeft: nil, budget: 900)
+            events.append(.recognized(q.id, optionID: words[1].id, choice: words[1].meaning, q.date, evidence: evidence))
+            events.append(.advanced(q.id, q.date, day: day))
+        }
+        try file.withDatabase { db in
+            for event in events { try StudySession.insert(event, into: db) }
+            try check(sqlite3_exec(db, """
+                CREATE TRIGGER interrupt BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        XCTAssertThrowsError(try source.open(history: .recent))
+        try file.withDatabase { db in
+            try withStatement(db, sql: "SELECT count(*) FROM events") { row in
+                try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+                XCTAssertEqual(Int(sqlite3_column_int(row, 0)), events.count)
+            }
+            try check(sqlite3_exec(db, "DROP TRIGGER interrupt", nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        let converted = try source.open(history: .recent)
+        let backup = try StudyBackup(data: source.export())
+        for session in [converted, try source.open(), try source.open(history: .recent), try store("copy").prepare(backup)] {
+            XCTAssertEqual(session.answerCount, 69)
+            XCTAssertEqual(session.presentation?.id, questions.last?.id)
+            XCTAssertEqual(session.presentation?.exercise, exercise)
+            XCTAssertEqual(session.answers.last?.option, words[1])
+            XCTAssertEqual(session.todayTarget, 120)
+            XCTAssertEqual(session.index, 69)
+            XCTAssertEqual(session.memory.practiceCounts[words[1].id], 69)
+        }
+        let correction = CatalogCorrection(fromVersion: source.catalog.version, withdrawnQuestions: [exercise.questionID],
+                                           affectedSenseIDs: [], explanation: "題目已撤回")
+        let revised = Catalog(words: Array(words.dropFirst(2)), version: "new", corrections: [correction])
+        let updated = try store("conversion", catalog: revised).open()
+        XCTAssertEqual(updated.excludedAnswers, Set(questions.dropLast().map(\.id)))
+        XCTAssertEqual(updated.answers.last?.exercise, exercise)
+    }
+
     // Export inlines the single live order. That order disappears at an edition boundary.
     private func records(_ backup: StudyBackup) throws -> [Data] {
         try backup.events.filter {

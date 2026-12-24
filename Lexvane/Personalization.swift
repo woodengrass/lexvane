@@ -189,6 +189,20 @@ struct RetentionPlan: Codable, Sendable {
     fileprivate var change = ScheduleChange()
     fileprivate var ratios: [String: Ratios] = [:]
 
+    // Storage codes are reversible. Unlike a catalog merge this must preserve
+    // every original key and the exact order on both sides of the comparison.
+    mutating func recode(_ transform: (String) throws -> String) throws {
+        fixed = try fixed.map(transform)
+        candidate = try candidate.map(transform)
+        var mapped: [String: Ratios] = [:]
+        for (id, value) in ratios {
+            guard try mapped.updateValue(value, forKey: transform(id)) == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        ratios = mapped
+    }
+
     mutating func resolveSenses(_ replacements: [String: String]) {
         func distinct(_ ids: [String]) -> [String] {
             var seen = Set<String>()

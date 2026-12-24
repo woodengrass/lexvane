@@ -1,0 +1,541 @@
+import Compression
+import Foundation
+import SQLite3
+
+/// The codes below name the *original* senses, including ones no longer
+/// shipped. Catalog replacements apply only when the learner model replays.
+struct StudyHistory {
+    private(set) var senses: [String]
+    private var codes: [String: Int]
+
+    init(senses: [String]) throws {
+        self.senses = senses
+        codes = [:]
+        for (i, id) in senses.enumerated() {
+            guard !id.isEmpty, codes.updateValue(i, forKey: id) == nil else { throw Self.corrupt }
+        }
+    }
+
+    static func readSenses(_ db: OpaquePointer) throws -> [String] {
+        try withStatement(db, sql: "SELECT id, name FROM study_senses ORDER BY id") { row in
+            var result: [String] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return result }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard sqlite3_column_int64(row, 0) == result.count, let value = sqlite3_column_text(row, 1) else {
+                    throw corrupt
+                }
+                result.append(String(decoding: UnsafeBufferPointer(start: value, count: Int(sqlite3_column_bytes(row, 1))), as: UTF8.self))
+            }
+        }
+    }
+
+    func saveSenses(_ db: OpaquePointer, from start: Int = 0) throws {
+        try withStatement(db, sql: "INSERT INTO study_senses(id, name) VALUES (?, ?)") { row in
+            for i in start..<senses.count {
+                try senses[i].withCString { text in
+                    defer { sqlite3_clear_bindings(row) }
+                    try check(sqlite3_bind_int64(row, 1, Int64(i)), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_bind_text64(row, 2, text, UInt64(senses[i].utf8.count), nil, UInt8(SQLITE_UTF8)),
+                              expected: SQLITE_OK, database: db)
+                    try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+                    try check(sqlite3_reset(row), expected: SQLITE_OK, database: db)
+                }
+            }
+        }
+    }
+
+    private mutating func code(_ id: String) -> Int {
+        if let code = codes[id] { return code }
+        let code = senses.count
+        codes[id] = code
+        senses.append(id)
+        return code
+    }
+
+    private static var corrupt: CocoaError { CocoaError(.fileReadCorruptFile) }
+    static func packed(_ data: Data) -> Bool { data.first == 0 }
+    private static let limit = 1_048_576
+
+    // Bound decompression before allocating: these pages can also arrive from Files.
+    private static func pack(_ bytes: Data) throws -> Data {
+        guard !bytes.isEmpty, bytes.count <= limit else { throw corrupt }
+        var result = Data(count: bytes.count + 256)
+        let n = result.withUnsafeMutableBytes { output in
+            bytes.withUnsafeBytes { input in
+                compression_encode_buffer(output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
+                                          input.baseAddress!.assumingMemoryBound(to: UInt8.self), input.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        var header = Writer()
+        header.byte(0)
+        header.int(bytes.count)
+        header.data.append(n > 0 && n < bytes.count ? result.prefix(n) : bytes)
+        return header.data
+    }
+
+    private static func unpack(_ data: Data) throws -> Data {
+        var header = Reader(data: data)
+        guard try header.byte() == 0 else { throw corrupt }
+        let size = try header.int()
+        let payload = data.dropFirst(header.offset)
+        guard (1...limit).contains(size), !payload.isEmpty, payload.count <= size else { throw corrupt }
+        if payload.count == size { return Data(payload) }
+        var bytes = Data(count: size + 1)
+        let n = bytes.withUnsafeMutableBytes { output in
+            payload.withUnsafeBytes { input in
+                compression_decode_buffer(output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
+                                          input.baseAddress!.assumingMemoryBound(to: UInt8.self), input.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard n == size else { throw corrupt }
+        bytes.removeLast()
+        return bytes
+    }
+
+    private struct Writer {
+        var data = Data()
+        var previousDay: StudyDay?
+
+        mutating func byte(_ value: UInt8) { data.append(value) }
+        mutating func int(_ value: Int) {
+            var n = UInt(bitPattern: value)
+            while n >= 128 {
+                byte(UInt8(truncatingIfNeeded: n) | 128)
+                n >>= 7
+            }
+            byte(UInt8(n))
+        }
+        mutating func number(_ value: Double) {
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+        }
+        mutating func date(_ value: Date) { number(value.timeIntervalSinceReferenceDate) }
+        mutating func flag(_ value: Bool?) { byte(value == nil ? 2 : value == true ? 1 : 0) }
+        mutating func day(_ day: StudyDay) {
+            flag(day != previousDay)
+            if day != previousDay {
+                date(day.start)
+                int(day.offset)
+                previousDay = day
+            }
+        }
+        mutating func text(_ value: String) {
+            int(value.utf8.count)
+            data.append(contentsOf: value.utf8)
+        }
+    }
+
+    private struct Reader {
+        let data: Data
+        var offset = 0
+        var previousDay: StudyDay?
+
+        mutating func byte() throws -> UInt8 {
+            guard offset < data.count else { throw corrupt }
+            defer { offset += 1 }
+            return data[offset]
+        }
+        mutating func int() throws -> Int {
+            var value = 0
+            for shift in stride(from: 0, to: 64, by: 7) {
+                let b = try byte()
+                if shift == 63 && b > 1 { throw corrupt }
+                value |= Int(b & 127) << shift
+                if b < 128 { return value }
+            }
+            throw corrupt
+        }
+        mutating func read<T>(_ type: T.Type) throws -> T {
+            let count = MemoryLayout<T>.size
+            guard data.count - offset >= count else { throw corrupt }
+            defer { offset += count }
+            return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
+        }
+        mutating func number() throws -> Double {
+            let value = Double(bitPattern: UInt64(littleEndian: try read(UInt64.self)))
+            guard value.isFinite else { throw corrupt }
+            return value
+        }
+        mutating func date() throws -> Date {
+            let value = Date(timeIntervalSinceReferenceDate: try number())
+            guard (Date.distantPast ... Date.distantFuture).contains(value) else { throw corrupt }
+            return value
+        }
+        mutating func flag() throws -> Bool? {
+            switch try byte() {
+            case 0: false
+            case 1: true
+            case 2: nil
+            default: throw corrupt
+            }
+        }
+        mutating func day() throws -> StudyDay {
+            if try flag() == true {
+                let day = try StudyDay(start: date(), offset: int())
+                guard (-86400...86400).contains(day.offset) else { throw corrupt }
+                previousDay = day
+            }
+            guard let previousDay else { throw corrupt }
+            return previousDay
+        }
+        mutating func text() throws -> String {
+            let n = try int()
+            guard (0...data.count - offset).contains(n),
+                  let value = String(data: data[offset..<(offset + n)], encoding: .utf8) else { throw corrupt }
+            offset += n
+            return value
+        }
+        mutating func item<T>(_ values: [T]) throws -> T {
+            let index = try int()
+            guard values.indices.contains(index) else { throw corrupt }
+            return values[index]
+        }
+    }
+
+    private enum Tag: UInt8 {
+        case shown = 1, slice, revealed, phase, recognized, rated, advanced, activity, resumedAnswer
+    }
+    private static let modes: [Exercise.Mode] = [.card, .choice, .delayed]
+    private static let displays: [DurationEstimate.Display] = [.answerOnly, .standard, .usage, .options]
+    private static let phases: [StudyPhase] = [.recall, .reading, .example, .waiting, .choosing, .feedback, .correction]
+
+    // Only complete attempts go here. The live prompt and both reportable
+    // answers stay verbatim. No answer is ever re-graded against a new label.
+    mutating func encode(_ events: [StudyEvent]) throws -> Data {
+        var w = Writer()
+        var version = ""
+        var question: Presentation?
+        for event in events {
+            switch event {
+            case .shown(let p):
+                let q = p.exercise
+                question = p
+                w.byte(Tag.shown.rawValue)
+                withUnsafeBytes(of: p.id.uuid) { w.data.append(contentsOf: $0) }
+                w.text(version == p.version ? "" : p.version)
+                version = p.version
+                w.date(p.date)
+                w.flag(p.day != nil)
+                if let day = p.day { w.day(day) }
+                w.int(code(q.entry.id))
+                w.int(Self.modes.firstIndex(of: q.mode)!)
+                w.flag(q.direction == .englishToChinese)
+                w.int(q.options.count)
+                for option in q.options { w.int(code(option.id)) }
+                w.int(p.delaySeconds)
+                w.int(p.delayExperimentVersion ?? 0)
+                w.flag(p.delayObservationClosed)
+                w.flag(p.extra)
+                w.flag(p.retry)
+                w.flag(p.reason?.contains("查詢") == true)
+                w.flag(p.duration != nil)
+                if let d = p.duration {
+                    w.flag(d.first)
+                    w.int(Self.displays.firstIndex(of: d.display)!)
+                    w.int(d.promptLength)
+                    w.int(d.answerLength)
+                    w.number(d.seed)
+                    w.number(d.seconds)
+                }
+            case .activity(let day, let seconds, let extra):
+                w.byte(Tag.activity.rawValue)
+                w.day(day)
+                w.number(seconds)
+                w.flag(extra)
+            case .slice(let s):
+                w.byte(Tag.slice.rawValue)
+                w.day(s.day)
+                w.int(Self.phases.firstIndex(of: s.phase)!)
+                w.number(s.seconds)
+                w.flag(s.uncertain)
+            case .revealed(_, let r):
+                w.byte(Tag.revealed.rawValue)
+                w.date(r.date)
+                w.flag(r.manual)
+            case .phase(_, let phase, let date):
+                w.byte(Tag.phase.rawValue)
+                w.int(Self.phases.firstIndex(of: phase)!)
+                w.date(date)
+            case .resumedAnswer(_, let date):
+                w.byte(Tag.resumedAnswer.rawValue)
+                w.date(date)
+            case .recognized(_, let option, _, let date, let e):
+                guard let question, let position = question.exercise.options.firstIndex(where: { $0.id == option }) else {
+                    throw Self.corrupt
+                }
+                w.byte(Tag.recognized.rawValue)
+                w.int(position)
+                w.date(date)
+                w.day(e.day)
+                w.flag(e.presentedAt != question.date)
+                if e.presentedAt != question.date { w.date(e.presentedAt) }
+                w.int(e.version)
+                w.int(e.scopeCount ?? -1)
+                w.flag(e.eligible)
+                switch e.reviewGap {
+                case nil: w.byte(0)
+                case .revealed: w.byte(1)
+                case .tooSoon: w.byte(2)
+                case .short: w.byte(3)
+                case .days(let days): w.byte(4); w.number(days)
+                }
+                w.int(e.daysLeft ?? -1)
+                w.number(e.budget)
+                w.flag(e.spacedAtPresentation)
+                w.flag(e.load != nil)
+                if let load = e.load { w.number(load) }
+                w.flag(e.independentDelayProbe)
+            case .rated(_, let familiar, let gap, let date, let day):
+                w.byte(Tag.rated.rawValue)
+                w.flag(familiar)
+                w.int(gap ?? 0)
+                w.date(date)
+                w.day(day)
+                question = nil
+            case .advanced(_, let date, let day):
+                w.byte(Tag.advanced.rawValue)
+                w.date(date)
+                w.day(day)
+                question = nil
+            default: throw Self.corrupt
+            }
+        }
+        return try Self.pack(w.data)
+    }
+
+    static func decode(_ data: Data, senses: [String], decoder: JSONDecoder) throws -> [StudyEvent] {
+        guard packed(data) else { return [try decoder.decode(StudyEvent.self, from: data)] }
+        let bytes = try unpack(data)
+        if bytes.first == 123 {
+            let event = try decoder.decode(StudyEvent.self, from: bytes)
+            return [try recodePlan(event) { key in
+                guard let index = Int(key), senses.indices.contains(index) else { throw corrupt }
+                return senses[index]
+            }]
+        }
+        var r = Reader(data: bytes)
+        var version = ""
+        var question: Presentation?
+        var result: [StudyEvent] = []
+        func word() throws -> StudyWord {
+            // Replay uses identity alone; a withdrawn or split sense may
+            // have no corresponding word in the installed dictionary.
+            StudyWord(id: try r.item(senses), word: "", aliases: [], partOfSpeech: "", meaning: "", example: "", translation: "")
+        }
+        while r.offset < bytes.count {
+            guard result.count < 4096, let tag = Tag(rawValue: try r.byte()) else { throw corrupt }
+            if tag == .activity {
+                result.append(try .activity(day: r.day(), seconds: r.number(), extra: r.flag() == true))
+                continue
+            }
+            if tag == .shown {
+                guard question == nil else { throw corrupt }
+                let id = UUID(uuid: try r.read(uuid_t.self))
+                let change = try r.text()
+                if !change.isEmpty { version = change }
+                let date = try r.date()
+                let day = try r.flag() == true ? try r.day() : nil
+                let entry = try word()
+                let mode = try r.item(modes)
+                let direction: Exercise.Direction = try r.flag() == true ? .englishToChinese : .chineseToEnglish
+                let count = try r.int()
+                guard (0...8).contains(count) else { throw corrupt }
+                let q = try Exercise(entry: entry, mode: mode, direction: direction, options: (0..<count).map { _ in try word() })
+                let delay = try r.int(), experiment = try r.int()
+                var p = Presentation(id: id, exercise: q, version: version, date: date, delaySeconds: delay,
+                                     delayExperimentVersion: experiment == 0 ? nil : experiment, day: day)
+                p.delayObservationClosed = try r.flag()
+                p.extra = try r.flag()
+                p.retry = try r.flag() == true
+                if try r.flag() == true { p.reason = "查詢" }
+                if try r.flag() == true {
+                    p.duration = try DurationEstimate(version: 2, entryID: entry.id, mode: mode, direction: direction,
+                                                      first: r.flag() == true, display: r.item(displays),
+                                                      promptLength: r.int(), answerLength: r.int(), exampleLength: 0,
+                                                      delay: delay, feedbackMS: 0, seed: r.number(), seconds: r.number(),
+                                                      remediationSeconds: 0)
+                }
+                result.append(.shown(p))
+                question = p
+                continue
+            }
+            guard let p = question else { throw corrupt }
+            switch tag {
+            case .slice:
+                result.append(try .slice(TimeSlice(id: p.id, day: r.day(), phase: r.item(phases),
+                                                   seconds: r.number(), uncertain: r.flag() == true)))
+            case .revealed:
+                result.append(try .revealed(p.id, Reveal(date: r.date(), manual: r.flag() == true)))
+            case .phase:
+                result.append(try .phase(p.id, r.item(phases), r.date()))
+            case .resumedAnswer:
+                result.append(try .resumedAnswer(p.id, r.date()))
+            case .recognized:
+                let option = try r.item(p.exercise.options)
+                let date = try r.date(), day = try r.day()
+                let presented = try r.flag() == true ? try r.date() : p.date
+                let version = try r.int(), scope = try r.int()
+                let eligible = try r.flag() == true
+                let gap: ReviewGap? = switch try r.byte() {
+                case 0: nil
+                case 1: .revealed
+                case 2: .tooSoon
+                case 3: .short
+                case 4: .days(try r.number())
+                default: throw corrupt
+                }
+                let daysLeft = try r.int()
+                let evidence = try ReviewEvidence(version: version, day: day, presentedAt: presented,
+                    scopeCount: scope == -1 ? nil : scope, eligible: eligible, reviewGap: gap,
+                    daysLeft: daysLeft == -1 ? nil : daysLeft, budget: r.number(), spacedAtPresentation: r.flag(),
+                    load: r.flag() == true ? r.number() : nil, independentDelayProbe: r.flag())
+                result.append(.recognized(p.id, optionID: option.id, choice: "", date, evidence: evidence))
+            case .rated:
+                let familiar = try r.flag() == true, gap = try r.int()
+                result.append(try .rated(p.id, familiar: familiar, gap: gap == 0 ? nil : gap, r.date(), day: r.day()))
+                question = nil
+            case .advanced:
+                result.append(try .advanced(p.id, r.date(), day: r.day()))
+                question = nil
+            case .shown, .activity: throw corrupt
+            }
+        }
+        guard question == nil else { throw corrupt }
+        return result
+    }
+
+    private static func recodePlan(_ event: StudyEvent, _ transform: (String) throws -> String) throws -> StudyEvent {
+        guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else {
+            throw corrupt
+        }
+        try comparison.recode(transform)
+        return .planned(day: day, order: nil, target: count, load: load, comparison: comparison, keepProgress: keep, open: open)
+    }
+
+    static func replace(_ db: OpaquePointer, id: Int64, data: Data) throws {
+        try withStatement(db, sql: "UPDATE events SET data = ? WHERE id = ?") { row in
+            try data.withUnsafeBytes { bytes in
+                defer { sqlite3_clear_bindings(row) }
+                try check(sqlite3_bind_blob64(row, 1, bytes.baseAddress, UInt64(bytes.count), nil), expected: SQLITE_OK, database: db)
+                try check(sqlite3_bind_int64(row, 2, id), expected: SQLITE_OK, database: db)
+                try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+            }
+        }
+    }
+
+    /// Run inside the writer's transaction. Only replace contiguous, completed
+    /// questions; never move a lookup, edition marker or current plan in time.
+    static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?) throws {
+        let start = try withStatement(db, sql: "SELECT coalesce(max(id), 0) FROM events WHERE substr(data, 1, 1) = x'00'") { row in
+            try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+            return sqlite3_column_int64(row, 0)
+        }
+        let decoder = JSONDecoder()
+        var history = try StudyHistory(senses: readSenses(db))
+        let saved = history.senses.count
+        var cursor = start
+        var group: [StudyEvent] = []
+        var first: Int64 = 0, last: Int64 = 0
+        var pending: [StudyEvent] = []
+        var pendingStart: Int64 = 0
+        var open: UUID?
+        var newest: (Int64, Presentation)?
+        var precedingSnapshot: MemorySnapshot?
+
+        func flush() throws {
+            guard !group.isEmpty else { return }
+            let data = try history.encode(group)
+            try replace(db, id: last, data: data)
+            try withStatement(db, sql: "DELETE FROM events WHERE id >= ? AND id < ?") { row in
+                try check(sqlite3_bind_int64(row, 1, first), expected: SQLITE_OK, database: db)
+                try check(sqlite3_bind_int64(row, 2, last), expected: SQLITE_OK, database: db)
+                try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+            }
+            group.removeAll(keepingCapacity: true)
+        }
+        func finish(_ id: Int64) throws {
+            if group.count + pending.count > 1024 { try flush() }
+            if group.isEmpty { first = pendingStart }
+            group.append(contentsOf: pending)
+            last = id
+            pending.removeAll(keepingCapacity: true)
+            open = nil
+        }
+        func barrier() throws {
+            try flush()
+            open = nil
+            pending.removeAll(keepingCapacity: true)
+        }
+        func consume(_ id: Int64, _ event: StudyEvent) throws {
+            if pending.count >= 1024 { try barrier() }
+            switch event {
+            case .activity:
+                if pending.isEmpty { pendingStart = id }
+                pending.append(event)
+                if open == nil { try finish(id) }
+            case .shown(let p):
+                if open != nil { try barrier() }
+                pendingStart = id
+                open = p.id
+                pending.append(event)
+            case .slice(let s) where s.id == open:
+                pending.append(event)
+            case .revealed(let key, _) where key == open, .phase(let key, _, _) where key == open,
+                 .recognized(let key, _, _, _, _) where key == open, .resumedAnswer(let key, _) where key == open:
+                pending.append(event)
+            case .rated(let key, _, _, _, _) where key == open, .advanced(let key, _, _) where key == open:
+                pending.append(event)
+                try finish(id)
+            case .planned(_, nil, _, nil, _, .some, _, _):
+                try barrier()
+                let numbered = try recodePlan(event) { String(history.code($0)) }
+                let json = try JSONEncoder().encode(numbered)
+                if json.count <= limit { try replace(db, id: id, data: pack(json)) }
+            default:
+                try barrier()
+            }
+        }
+        // Hold back the newest prompt, even a finished card: it owns the
+        // reserved UUID for the next question and the live snapshot chain.
+        var tail: [(Int64, StudyEvent)] = []
+        while true {
+            let rows = try withStatement(db, sql: "SELECT id, data FROM events WHERE id > ? ORDER BY id LIMIT 1024") { row in
+                try check(sqlite3_bind_int64(row, 1, cursor), expected: SQLITE_OK, database: db)
+                var rows: [(Int64, StudyEvent)] = []
+                while true {
+                    let status = sqlite3_step(row)
+                    if status == SQLITE_DONE { return rows }
+                    try check(status, expected: SQLITE_ROW, database: db)
+                    guard let bytes = sqlite3_column_blob(row, 1) else { throw corrupt }
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))
+                    rows.append((sqlite3_column_int64(row, 0), try decoder.decode(StudyEvent.self, from: data)))
+                }
+            }
+            guard let end = rows.last else { break }
+            cursor = end.0
+            for (id, event) in rows {
+                if case .shown(let p) = event {
+                    if let (_, prior) = newest, !recent.contains(prior.id) {
+                        for (key, value) in tail { try consume(key, value) }
+                    } else {
+                        try barrier()
+                    }
+                    tail.removeAll(keepingCapacity: true)
+                    newest = (id, p)
+                    if p.inheritsSnapshot != true { precedingSnapshot = p.snapshot }
+                }
+                if newest == nil { try consume(id, event) }
+                else { tail.append((id, event)) }
+            }
+        }
+        try flush()
+        if let (id, original) = newest, original.inheritsSnapshot == true {
+            var p = original
+            p.snapshot = snapshot ?? precedingSnapshot
+            p.inheritsSnapshot = nil
+            try replace(db, id: id, data: JSONEncoder().encode(StudyEvent.shown(p)))
+        }
+        try history.saveSenses(db, from: saved)
+    }
+}
