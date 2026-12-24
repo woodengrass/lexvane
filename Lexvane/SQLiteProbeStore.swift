@@ -51,6 +51,7 @@ struct SQLiteFile {
 
     let fileURL: URL
     let schema: String
+    private let pageSize: Int?
     var retired = false {
         didSet { if retired { endPractice() } }
     }
@@ -65,9 +66,10 @@ struct SQLiteFile {
     }
     private var practice: Connection?
 
-    init(fileURL: URL, schema: String) {
+    init(fileURL: URL, schema: String, pageSize: Int? = nil) {
         self.fileURL = fileURL
         self.schema = schema
+        self.pageSize = pageSize
     }
 
     mutating func beginPractice() throws {
@@ -112,6 +114,8 @@ struct SQLiteFile {
         }
         let connection = Connection(database)
         try check(result, expected: SQLITE_OK, database: database)
+        // Set before the first transaction. See Lexvane/study-storage-pages.adr.md
+        if let pageSize { try execute(database, sql: "PRAGMA page_size=\(pageSize)") }
         return connection
     }
 
@@ -140,7 +144,12 @@ struct SQLiteFile {
     }
 
     func vacuum() throws {
-        try withConnection { try execute($0, sql: "VACUUM") }
+        try withConnection { db in
+            if let pageSize {
+                try execute(db, sql: "PRAGMA journal_mode=DELETE; PRAGMA page_size=\(pageSize)")
+            }
+            try execute(db, sql: "VACUUM")
+        }
     }
 
     func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {

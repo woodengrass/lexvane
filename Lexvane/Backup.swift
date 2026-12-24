@@ -266,6 +266,10 @@ struct StudyStore: Sendable {
                                            populate: { try backup?.populate($0) },
                                            validateReplay: { try replay.validate($0, $1, factsOnly: $2) },
                                            legacyBackup: backup != nil && backup?.senses == nil, build: build)
+            guard session.presentation?.exercise.entry.word.isEmpty != true,
+                  session.answers.suffix(2).allSatisfy({ !$0.exercise.entry.word.isEmpty }) else {
+                throw BackupFailure.replay
+            }
             return session
         } catch {
             try discardStaging()

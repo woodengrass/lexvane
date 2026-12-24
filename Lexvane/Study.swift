@@ -928,7 +928,8 @@ enum StudyEvent: Codable {
     enum AnswerHistory { case full, recent }
 
     static func database(at url: URL) -> SQLiteFile {
-        SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)")
+        SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)",
+                   pageSize: 2048)
     }
 
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 3),
@@ -963,9 +964,17 @@ enum StudyEvent: Codable {
                 try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
                 return sqlite3_column_int(row, 0) != 0 || legacyBackup
             }
+            if converting {
+                try check(sqlite3_exec(db, """
+                    DROP TRIGGER IF EXISTS changed_study_event;
+                    DROP TRIGGER IF EXISTS removed_study_event;
+                    """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            }
             try check(sqlite3_exec(db, """
                 CREATE TABLE IF NOT EXISTS study_senses (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS compacting_history (through INTEGER PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS study_pages ON events(id) WHERE substr(data, 1, 1) = x'00';
+                CREATE INDEX IF NOT EXISTS study_prompts ON events(id) WHERE substr(data, 1, 9) = CAST('{"shown":' AS BLOB);
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
                 CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS current_plan (id INTEGER PRIMARY KEY, event INTEGER NOT NULL, ranking BLOB NOT NULL);
@@ -973,10 +982,12 @@ enum StudyEvent: Codable {
                 CREATE TABLE IF NOT EXISTS study_checkpoint (
                     id INTEGER PRIMARY KEY, event INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB
                 );
-                CREATE TRIGGER IF NOT EXISTS changed_study_event AFTER UPDATE ON events BEGIN
+                CREATE TRIGGER IF NOT EXISTS changed_study_event AFTER UPDATE ON events
+                WHEN NOT EXISTS (SELECT 1 FROM compacting_history) BEGIN
                     DELETE FROM study_checkpoint WHERE event >= min(OLD.id, NEW.id);
                 END;
-                CREATE TRIGGER IF NOT EXISTS removed_study_event AFTER DELETE ON events BEGIN
+                CREATE TRIGGER IF NOT EXISTS removed_study_event AFTER DELETE ON events
+                WHEN NOT EXISTS (SELECT 1 FROM compacting_history) BEGIN
                     DELETE FROM study_checkpoint WHERE event >= OLD.id;
                 END;
                 CREATE TRIGGER IF NOT EXISTS inserted_study_event AFTER INSERT ON events BEGIN

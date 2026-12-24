@@ -277,8 +277,8 @@ struct StudyHistory {
     private static let displays: [DurationEstimate.Display] = [.answerOnly, .standard, .usage, .options]
     private static let phases: [StudyPhase] = [.recall, .reading, .example, .waiting, .choosing, .feedback, .correction]
 
-    // Only complete attempts go here. The live prompt and both reportable
-    // answers stay verbatim. No answer is ever re-graded against a new label.
+    // Pages contain complete attempts, or just the prompt of an older
+    // interrupted attempt. The live prompt and reportable answers stay verbatim.
     mutating func encode(_ events: [StudyEvent]) throws -> Data {
         var w = Writer()
         var version = ""
@@ -491,7 +491,7 @@ struct StudyHistory {
             case .shown, .activity: throw corrupt
             }
         }
-        guard question == nil else { throw corrupt }
+        guard question == nil || result.count == 1 else { throw corrupt }
         return result
     }
 
@@ -534,9 +534,41 @@ struct StudyHistory {
             try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
             return sqlite3_column_int64(row, 0)
         }
+        // Repacking changes no facts. Keep the existing cache valid and
+        // never let a page span its replay boundary. The marker is visible
+        // only inside this write transaction; rollback removes it as well.
+        let checkpoint = try withStatement(db, sql: """
+            INSERT INTO compacting_history SELECT event FROM study_checkpoint WHERE id = 1
+            RETURNING through
+            """) { row -> Int64? in
+            let status = sqlite3_step(row)
+            if status == SQLITE_DONE { return nil }
+            try check(status, expected: SQLITE_ROW, database: db)
+            let event = sqlite3_column_int64(row, 0)
+            try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+            return event
+        }
         let decoder = JSONDecoder()
         var history = try StudyHistory(senses: readSenses(db))
         let saved = history.senses.count
+        // Cards can follow the last reportable choice for many sessions.
+        // Retire those isolated snapshots once newer choices displace them.
+        let displaced = try withStatement(db, sql: """
+            SELECT id, data FROM events WHERE id < ? AND substr(data, 1, 9) = CAST('{"shown":' AS BLOB)
+            """) { row in
+            try check(sqlite3_bind_int64(row, 1, start), expected: SQLITE_OK, database: db)
+            var displaced: [(Int64, Presentation)] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return displaced }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard let bytes = sqlite3_column_blob(row, 1),
+                      case .shown(let p) = try decoder.decode(StudyEvent.self, from:
+                        Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))) else { throw corrupt }
+                if !recent.contains(p.id) { displaced.append((sqlite3_column_int64(row, 0), p)) }
+            }
+        }
+        for (id, p) in displaced { try replace(db, id: id, data: history.encode([.shown(p)])) }
         var cursor = start
         var group: [StudyEvent] = []
         var first: Int64 = 0, last: Int64 = 0
@@ -567,6 +599,11 @@ struct StudyHistory {
         }
         func barrier() throws {
             try flush()
+            // Preserve the position of an intervening lookup, exam edit or
+            // suspension. The old prompt itself still needs only sense IDs.
+            if let first = pending.first, case .shown = first {
+                try replace(db, id: pendingStart, data: history.encode([first]))
+            }
             open = nil
             pending.removeAll(keepingCapacity: true)
         }
@@ -618,7 +655,10 @@ struct StudyHistory {
             for (id, event) in rows {
                 if case .shown(let p) = event {
                     if let (_, prior) = newest, !recent.contains(prior.id) {
-                        for (key, value) in tail { try consume(key, value) }
+                        for (key, value) in tail {
+                            try consume(key, value)
+                            if key == checkpoint { try barrier() }
+                        }
                     } else {
                         try barrier()
                     }
@@ -626,7 +666,10 @@ struct StudyHistory {
                     newest = (id, p)
                     if p.inheritsSnapshot != true { precedingSnapshot = p.snapshot }
                 }
-                if newest == nil { try consume(id, event) }
+                if newest == nil {
+                    try consume(id, event)
+                    if id == checkpoint { try barrier() }
+                }
                 else { tail.append((id, event)) }
             }
         }
@@ -638,5 +681,8 @@ struct StudyHistory {
             try replace(db, id: id, data: JSONEncoder().encode(StudyEvent.shown(p)))
         }
         try history.saveSenses(db, from: saved)
+        if checkpoint != nil {
+            try check(sqlite3_exec(db, "DELETE FROM compacting_history", nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
     }
 }
