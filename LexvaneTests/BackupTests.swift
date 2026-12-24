@@ -34,10 +34,14 @@ final class BackupTests: XCTestCase {
             Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
                          date: date.addingTimeInterval(Double(index - 69) * 10), delaySeconds: 0, day: day)
         }
+        let card = Presentation(id: UUID(), exercise: Exercise(entry: words[4], mode: .card, direction: .englishToChinese, options: []),
+                                version: source.catalog.version, date: date.addingTimeInterval(-700), delaySeconds: 0, day: day)
         var events: [StudyEvent] = [
             .edition(try StudyEdition(source.catalog, build: "prior"), date),
             .added(ids, day: day, target: 120, batch: .dictionary(day.start)),
-            .planned(day: day, order: Array(repeating: ids[0], count: questions.count) + Array(ids.dropFirst()), target: 120)
+            .planned(day: day, order: [words[4].id] + Array(repeating: ids[0], count: questions.count) + Array(ids.dropFirst()), target: 120),
+            .shown(card), .revealed(card.id, Reveal(date: card.date, manual: true)),
+            .rated(card.id, familiar: false, gap: 3, card.date, day: day)
         ]
         for q in questions {
             events.append(.shown(q))
@@ -69,7 +73,8 @@ final class BackupTests: XCTestCase {
             XCTAssertEqual(session.presentation?.exercise, exercise)
             XCTAssertEqual(session.answers.last?.option, words[1])
             XCTAssertEqual(session.todayTarget, 120)
-            XCTAssertEqual(session.index, 69)
+            XCTAssertEqual(session.index, 70)
+            XCTAssertEqual(session.queue.filter { $0.id == words[4].id }, [words[4], words[4], words[4]])
             XCTAssertEqual(session.memory.practiceCounts[words[1].id], 69)
         }
         let correction = CatalogCorrection(fromVersion: source.catalog.version, withdrawnQuestions: [exercise.questionID],
