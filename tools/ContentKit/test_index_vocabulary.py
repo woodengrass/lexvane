@@ -65,6 +65,16 @@ class PhraseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"missing editorial evidence: French \(adverb\)"):
             self.extract([], rows, options=options + ["--additional", "adverb", "French"])
 
+    def test_editorial_word_keeps_named_slang_senses_but_not_other_slang(self):
+        senses = [{"glosses": ["A slang sense."], "tags": ["slang"]}]
+        senses += [{"glosses": ["An obsolete sense."], "tags": ["obsolete"]}] * 5
+        senses += [{"glosses": ["Gain unauthorized access to a computer."], "tags": ["slang"]},
+                   {"glosses": ["Gain unauthorized access to an account."], "tags": ["slang"]}]
+        rows = [{"word": "filler", "pos": "noun", "senses": [{"glosses": ["Filler."]}]}] * 4138
+        rows.append({"word": "hack", "pos": "verb", "senses": senses})
+        entry = self.extract([], rows, additional={"hack": "verb"})["additional"]["hack"]
+        self.assertEqual({"S28:4139.7", "S28:4139.8"}, set(entry["evidence"]))
+
     def test_editorial_noun_uses_only_selected_pos_evidence_and_forms(self):
         data = self.extract(["light"], [
             {"word": "light", "pos": "noun", "senses": [{"glosses": ["Illumination."]}]},
