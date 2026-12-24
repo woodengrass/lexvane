@@ -156,6 +156,11 @@ struct StudyExamRevision: Codable, Sendable {
         return StudyExam(id: id, name: name, deadline: deadline, timeZoneID: timeZoneID, items: items, important: important)
     }
 
+    func resolving(in scopes: [UUID: [ExamItem]]) throws -> StudyExam {
+        guard let previous = scopes[id] else { throw CocoaError(.fileReadCorruptFile) }
+        return try applying(to: previous)
+    }
+
     static func smallerEncoding(of exam: StudyExam, previous: [ExamItem]?, than full: Data,
                                 encoder: JSONEncoder) throws -> Data? {
         guard let previous else { return nil }

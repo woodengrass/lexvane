@@ -618,8 +618,10 @@ struct StudyHistory {
         return data
     }
 
-    static func replace(_ db: OpaquePointer, id: Int64, data: Data) throws {
-        try withStatement(db, sql: "UPDATE events SET data = ? WHERE id = ?") { row in
+    static func replace(_ db: OpaquePointer, id: Int64, data: Data, retiringExtraRound: Bool = false) throws {
+        let sql = retiringExtraRound ? "UPDATE events SET data = ?, boundary = NULL WHERE id = ?"
+                                     : "UPDATE events SET data = ? WHERE id = ?"
+        try withStatement(db, sql: sql) { row in
             try data.withUnsafeBytes { bytes in
                 defer { sqlite3_clear_bindings(row) }
                 try check(sqlite3_bind_blob64(row, 1, bytes.baseAddress, UInt64(bytes.count), nil), expected: SQLITE_OK, database: db)
@@ -635,7 +637,7 @@ struct StudyHistory {
         let decoder = JSONDecoder()
         let rounds = try withStatement(db, sql: """
             SELECT id, data FROM events
-            WHERE substr(data, 1, 14) = CAST('{"extraRound":' AS BLOB)
+            WHERE boundary = 2
             ORDER BY id DESC LIMIT -1 OFFSET ?
             """) { row in
             try check(sqlite3_bind_int(row, 1, keepingLatest ? 1 : 0), expected: SQLITE_OK, database: db)
@@ -654,40 +656,50 @@ struct StudyHistory {
             let data = try JSONEncoder().encode(StudyEvent.retiredExtraRound(day, elapsed: elapsed))
             guard case .retiredExtraRound(let saved, let spent) = try decoder.decode(StudyEvent.self, from: data),
                   saved == day, spent == elapsed else { throw corrupt }
-            try replace(db, id: id, data: data)
+            try replace(db, id: id, data: data, retiringExtraRound: true)
         }
     }
 
-    static func compactExamEdits(_ db: OpaquePointer) throws {
+    // The writer already tags new rounds by type; legacy rows need the same
+    // tag so routine retirement can use an index without parsing the log.
+    static func rewriteLegacyEvents(_ db: OpaquePointer, compactExams: Bool) throws {
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         var scopes: [UUID: [ExamItem]] = [:]
         var replacements: [(Int64, Data)] = []
-        try withStatement(db, sql: """
-            SELECT id, data FROM events
-            WHERE substr(data, 1, 8) = CAST('{"exam":' AS BLOB)
-               OR substr(data, 1, 14) = CAST('{"removeExam":' AS BLOB)
-            ORDER BY id
-            """) { row in
+        var extraRounds: [Int64] = []
+        try withStatement(db, sql: "SELECT id, data FROM events ORDER BY id") { row in
             while true {
                 let status = sqlite3_step(row)
                 if status == SQLITE_DONE { break }
                 try check(status, expected: SQLITE_ROW, database: db)
                 guard let blob = sqlite3_column_blob(row, 1) else { throw corrupt }
                 let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 1)))
+                if packed(data) { continue } // Packed pages cannot contain exams or round markers.
                 switch try decoder.decode(StudyEvent.self, from: data) {
-                case .exam(let exam):
+                case .extraRound:
+                    extraRounds.append(sqlite3_column_int64(row, 0))
+                case .exam(let exam) where compactExams:
                     if let delta = try StudyExamRevision.smallerEncoding(of: exam, previous: scopes[exam.id], than: data,
                                                                          encoder: encoder) {
                         replacements.append((sqlite3_column_int64(row, 0), delta))
                     }
                     scopes[exam.id] = exam.items
-                case .removeExam(let id):
+                case .examRevision(let revision) where compactExams:
+                    scopes[revision.id] = try revision.resolving(in: scopes).items
+                case .removeExam(let id) where compactExams:
                     scopes.removeValue(forKey: id)
-                default: throw corrupt
+                default: break
                 }
             }
         }
         for (id, data) in replacements { try replace(db, id: id, data: data) }
+        try withStatement(db, sql: "UPDATE events SET boundary = 2 WHERE id = ? AND boundary IS NOT 2") { row in
+            for id in extraRounds {
+                try check(sqlite3_bind_int64(row, 1, id), expected: SQLITE_OK, database: db)
+                try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+                try check(sqlite3_reset(row), expected: SQLITE_OK, database: db)
+            }
+        }
     }
 
     // Only the latest marker is used to compare with the installed catalog.

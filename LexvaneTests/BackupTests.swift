@@ -31,11 +31,16 @@ final class BackupTests: XCTestCase {
         let events: [StudyEvent] = [
             .edition(try StudyEdition(source.catalog, build: "prior"), date), .exam(exam), intermediate, .exam(exam)
         ]
+        return (try writeLegacyHistory(events, in: source, leadingSpaceAt: 2), exam)
+    }
+
+    private func writeLegacyHistory(_ events: [StudyEvent], in source: StudyStore,
+                                    leadingSpaceAt index: Int? = nil) throws -> StudyBackup {
         let encoder = JSONEncoder()
         var backup = StudyBackup(catalogVersion: source.catalog.version)
         backup.senses = nil
         backup.events = try events.map { try encoder.encode($0) }
-        backup.events[2].insert(0x20, at: 0)
+        if let index { backup.events[index].insert(0x20, at: 0) }
         try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
         let file = StudySession.database(at: source.folder.appending(path: "practice.sqlite"))
         try file.withDatabase { db in
@@ -43,7 +48,7 @@ final class BackupTests: XCTestCase {
                 try StudySession.insert(event, original: data, into: db)
             }
         }
-        return (backup, exam)
+        return backup
     }
 
     func testLegacyExamEditWithLeadingSpaceIsTheNextRevisionBase() throws {
@@ -51,6 +56,11 @@ final class BackupTests: XCTestCase {
         let (_, exam) = try legacyExamHistory(source, deleting: false)
         _ = try source.open(history: .recent)
         XCTAssertEqual(try source.open().exams, [exam])
+        let rewritten = try StudyBackup(data: source.export())
+        XCTAssertTrue(try rewritten.events.contains {
+            if case .examRevision = try JSONDecoder().decode(StudyEvent.self, from: $0) { return true }
+            return false
+        })
     }
 
     func testLegacyExamDeletionWithLeadingSpaceClearsTheRevisionBase() throws {
@@ -67,6 +77,39 @@ final class BackupTests: XCTestCase {
         let prepared = try destination.prepare(backup)
         try destination.install(prepared, replacing: current)
         XCTAssertEqual(try destination.open().exams, [exam])
+    }
+
+    func testHistoryRewriteThatLosesTheReservedDrawKeepsTheOriginalHistory() throws {
+        let source = store("lost-draw")
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let word = words[0]
+        let card = Exercise(entry: word, mode: .card, direction: .englishToChinese, options: [])
+        let first = Presentation(id: UUID(), exercise: card, version: source.catalog.version,
+                                 date: date, delaySeconds: 0, nextPresentationID: UUID(), day: day)
+        // No new reservation in the last prompt: the first prompt still owns it.
+        let last = Presentation(id: UUID(), exercise: card, version: source.catalog.version,
+                                date: date, delaySeconds: 0, day: day)
+        let backup = try writeLegacyHistory([
+            .edition(try StudyEdition(source.catalog, build: "prior"), date),
+            .added([word.id], day: day, target: 2, batch: .dictionary(day.start)),
+            .planned(day: day, order: [word.id, word.id], target: 2),
+            .shown(first), .revealed(first.id, Reveal(date: date, manual: true)),
+            .rated(first.id, familiar: true, gap: nil, date, day: day), .shown(last)
+        ], in: source)
+
+        let opened = try source.open(history: .recent)
+        XCTAssertEqual(opened.presentation?.id, last.id)
+        XCTAssertEqual(try StudyBackup(data: source.export()).events, backup.events)
+
+        let destination = store("lost-draw-restore")
+        try destination.open().setDailyMinutes(25)
+        let original = try destination.export()
+        XCTAssertThrowsError(try destination.prepare(backup)) { error in
+            XCTAssertEqual(error as? BackupFailure, .replay)
+        }
+        XCTAssertEqual(try destination.export(), original)
+        XCTAssertEqual(try destination.open().dailyMinutes, 25)
     }
 
     func testLegacyHistoryKeepsAnAttemptThatCannotRoundTripThroughPacking() throws {

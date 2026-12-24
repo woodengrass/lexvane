@@ -555,7 +555,7 @@ struct Catalog {
     }
 }
 
-struct Presentation: Codable, Identifiable {
+struct Presentation: Codable, Equatable, Identifiable {
     static let fallbackReason = "，缺少可用選項或題目已暫停，改用單字卡"
     // The reveal itself can change which alternatives would be available now.
     var choiceUnavailable: Bool { exercise.mode == .card && reason?.hasSuffix(Self.fallbackReason) == true }
@@ -590,7 +590,7 @@ struct Reveal: Codable, Equatable {
 }
 
 // The history, timing and delay observations all refer to the same immutable submission.
-final class PracticeAnswer: Codable, Sendable {
+final class PracticeAnswer: Codable, Equatable, Sendable {
     let presentationID: UUID
     let exercise: Exercise
     let version: String
@@ -600,6 +600,19 @@ final class PracticeAnswer: Codable, Sendable {
     let date: Date
     let evidence: ReviewEvidence
     var correct: Bool { option.id == exercise.entry.id }
+
+    static func == (lhs: PracticeAnswer, rhs: PracticeAnswer) -> Bool {
+        lhs.sameHistory(as: rhs) && lhs.exercise == rhs.exercise && lhs.option == rhs.option && lhs.choice == rhs.choice
+    }
+
+    // Older answers no longer keep dictionary wording or the displayed label.
+    fileprivate func sameHistory(as other: PracticeAnswer) -> Bool {
+        presentationID == other.presentationID && version == other.version && reveal == other.reveal
+            && date == other.date && evidence == other.evidence && option.id == other.option.id
+            && exercise.entry.id == other.exercise.entry.id && exercise.mode == other.exercise.mode
+            && exercise.direction == other.exercise.direction
+            && exercise.options.elementsEqual(other.exercise.options, by: { $0.id == $1.id })
+    }
 
     init(_ shown: Presentation, reveal: Reveal, option: StudyWord, choice: String, date: Date, evidence: ReviewEvidence) {
         presentationID = shown.id
@@ -753,7 +766,7 @@ enum StudyEvent: Codable {
     private var additionSequence = 0
     private(set) var examEnrollmentIDs: Set<String> = []
     private let build: String
-    private struct Retry: Codable {
+    private struct Retry: Codable, Equatable {
         let direction: Exercise.Direction
         let gap: Int
     }
@@ -822,7 +835,7 @@ enum StudyEvent: Codable {
     private(set) var completed: [Date: Int] = [:]
     private var extraCompleted: [Date: Int] = [:]
     private var extraDay: Date?
-    private struct ExtraRound: Codable {
+    private struct ExtraRound: Codable, Equatable {
         let day: StudyDay
         var remaining: [String]
         let elapsed: TimeInterval
@@ -889,11 +902,12 @@ enum StudyEvent: Codable {
     private var nextPresentationID = UUID()
     private var lastSnapshot: MemorySnapshot?
     private var lastCompaction = 0
+    private var packingHistory = true
     private var revealInfo: Reveal?
     var revealed: Bool { revealInfo != nil }
     private var firstPresentation = false
     private var familiarSince: [String: Int] = [:]
-    struct Mistake: Codable, Sendable {
+    struct Mistake: Codable, Equatable, Sendable {
         var last: Int
         var consecutive: Int
     }
@@ -930,6 +944,7 @@ enum StudyEvent: Codable {
     var correctFeedbackMilliseconds: Int { policy.correctFeedbackMilliseconds }
 
     enum AnswerHistory { case full, recent }
+    enum BackupHistory { case legacy, packed }
 
     static func database(at url: URL) -> SQLiteFile {
         SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)",
@@ -938,7 +953,7 @@ enum StudyEvent: Codable {
 
     init(catalog: Catalog, url: URL, policy: PracticePolicy = PracticePolicy(choiceCount: 4, choiceDelaySeconds: 3),
          calendar: Calendar? = nil, history: AnswerHistory = .full, populate: ((OpaquePointer) throws -> Void)? = nil,
-         validateReplay: ((StudySession, StudyEvent, Bool) throws -> Void)? = nil, legacyBackup: Bool = false,
+         validateReplay: ((StudySession, StudyEvent, Bool) throws -> Void)? = nil, backupHistory: BackupHistory? = nil,
          build: String = StudyEdition.currentBuild, now: @escaping () -> Date = Date.init) throws {
         followsSystemCalendar = calendar == nil
         let calendar = calendar ?? .current
@@ -955,6 +970,8 @@ enum StudyEvent: Codable {
         var checkpoint: (id: Int64, state: Checkpoint)?
         var needsVacuum = false
         let edition = try StudyEdition(catalog, build: build)
+        let initialPresentationID = nextPresentationID
+        let restoringBackup = backupHistory != nil
         try file.withDatabase { db in
             // Never turn an unsupported or interrupted installation into an empty history.
             let obsolete = try withStatement(db, sql: "SELECT count(*) FROM pragma_table_info('events') WHERE name = 'boundary'") { statement in
@@ -962,13 +979,14 @@ enum StudyEvent: Codable {
                 return sqlite3_column_int(statement, 0) == 0
             }
             if obsolete { throw SQLiteFile.Failure.unsupportedSchema(1) }
-            let converting = try withStatement(db, sql: """
-                SELECT EXISTS(SELECT 1 FROM events) AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_senses')
+            let (legacyStorage, oldRoundIndex) = try withStatement(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM events) AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'study_senses'),
+                       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'study_extra_rounds')
                 """) { row in
                 try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
-                return sqlite3_column_int(row, 0) != 0 || legacyBackup
+                return (sqlite3_column_int(row, 0) != 0, sqlite3_column_int(row, 1) != 0)
             }
-            if converting {
+            if legacyStorage {
                 try check(sqlite3_exec(db, """
                     DROP TRIGGER IF EXISTS changed_study_event;
                     DROP TRIGGER IF EXISTS removed_study_event;
@@ -980,7 +998,7 @@ enum StudyEvent: Codable {
                 CREATE TABLE IF NOT EXISTS study_vacuum_pending (id INTEGER PRIMARY KEY CHECK (id = 1));
                 CREATE TABLE IF NOT EXISTS study_compaction (id INTEGER PRIMARY KEY CHECK (id = 1), event INTEGER, step INTEGER);
                 CREATE TABLE IF NOT EXISTS study_deferred_attempts (first INTEGER PRIMARY KEY, last INTEGER);
-                CREATE INDEX IF NOT EXISTS study_extra_rounds ON events(id) WHERE substr(data, 1, 14) = CAST('{"extraRound":' AS BLOB);
+                CREATE INDEX IF NOT EXISTS extra_round_events ON events(id) WHERE boundary = 2;
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
                 CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS current_plan (id INTEGER PRIMARY KEY, event INTEGER NOT NULL, ranking BLOB NOT NULL);
@@ -1000,70 +1018,30 @@ enum StudyEvent: Codable {
                     DELETE FROM study_checkpoint WHERE event >= NEW.id;
                 END;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            lastCompaction = try StudyHistory.compactionPosition(db).step
+            // A negative step records that a prior conversion kept the raw rows.
+            let converting = legacyStorage || backupHistory == .legacy || lastCompaction < 0
             try populate?(db)
             try check(sqlite3_exec(db, "DELETE FROM repeat_exposure WHERE latest <= unixepoch() - 90 * 86400",
                                    nil, nil, nil), expected: SQLITE_OK, database: db)
             try withStatement(db, sql: "DELETE FROM events WHERE expires <= unixepoch()") { statement in
                 try check(sqlite3_step(statement), expected: SQLITE_DONE, database: db)
             }
-            let previous = try withStatement(db, sql: "SELECT id, data FROM events WHERE boundary = 1 ORDER BY id DESC LIMIT 1") { row -> (id: Int64, edition: StudyEdition, date: Date)? in
-                let result = sqlite3_step(row)
-                if result == SQLITE_DONE { return nil }
-                try check(result, expected: SQLITE_ROW, database: db)
-                guard let bytes = sqlite3_column_blob(row, 1),
-                      case .edition(let written, let date) = try JSONDecoder().decode(StudyEvent.self, from:
-                        Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))) else { throw CocoaError(.fileReadCorruptFile) }
-                return (sqlite3_column_int64(row, 0), written, date)
-            }
+            let previous = try Self.latestEdition(db)
             // A storage-only upgrade must not discard the current cursor or
             // an unfinished prompt merely because the app build changed.
             if converting { try invalidateCheckpoint(db) }
-            let boundary: Int64?
-            if converting, let previous, previous.edition.version == edition.version,
-               previous.edition.digest == edition.digest, previous.edition.corrections == edition.corrections {
-                boundary = previous.id
-                try StudyHistory.replace(db, id: previous.id, data: JSONEncoder().encode(StudyEvent.edition(edition, previous.date)))
-            } else {
-                boundary = previous.flatMap { $0.edition == edition ? $0.id : nil }
-            }
+            let keepingEdition = converting && previous?.edition.version == edition.version
+                && previous?.edition.digest == edition.digest && previous?.edition.corrections == edition.corrections
+            let boundary = previous.flatMap { keepingEdition || $0.edition == edition ? $0.id : nil }
             if boundary == nil {
                 try invalidateCheckpoint(db)
                 try check(sqlite3_exec(db, "DELETE FROM current_plan", nil, nil, nil), expected: SQLITE_OK, database: db)
             }
-            let saved = if history == .recent, let boundary {
+            let saved = if !restoringBackup, !converting, history == .recent, let boundary {
                 try restoreCheckpoint(db, calendar: calendar, boundary: boundary)
             } else { Int64(0) }
-            var latest = saved
-            var senses: [String]?
-            try withStatement(db, sql: """
-                SELECT e.id, e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
-                WHERE e.id > ? ORDER BY e.id
-                """) { statement in
-                try check(sqlite3_bind_int64(statement, 1, saved), expected: SQLITE_OK, database: db)
-                var rows: [Data] = []
-                var size = 0
-                while true {
-                    let code = sqlite3_step(statement)
-                    if code == SQLITE_DONE { break }
-                    try check(code, expected: SQLITE_ROW, database: db)
-                    latest = sqlite3_column_int64(statement, 0)
-                    guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
-                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
-                    if senses == nil && StudyHistory.packed(data) { senses = try StudyHistory.readSenses(db) }
-                    rows.append(data)
-                    size += data.count
-                    // A single daily plan can be much larger than a typical answer.
-                    let ranking = sqlite3_column_blob(statement, 2).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 2))) }
-                    if latest == boundary || rows.count == 1024 || size >= 262_144 || ranking != nil {
-                        try replay(rows, factsOnly: boundary.map { latest <= $0 } ?? true,
-                                   validating: validateReplay, senses: senses ?? [], lastOrder: ranking)
-                        if latest == boundary { resolveEnrollment() }
-                        rows.removeAll(keepingCapacity: true)
-                        size = 0
-                    }
-                }
-                if !rows.isEmpty { try replay(rows, factsOnly: boundary == nil, validating: validateReplay, senses: senses ?? []) }
-            }
+            var latest = try readHistory(db, after: saved, boundary: boundary, validating: validateReplay)
             if boundary == nil {
                 let date = now()
                 // Persist the choices with the edition marker so future replay never reselects them.
@@ -1080,53 +1058,69 @@ enum StudyEvent: Codable {
                 let marker = StudyEvent.edition(edition, date)
                 try Self.insert(marker, into: db)
                 latest = sqlite3_last_insert_rowid(db)
-                if !converting, let previous, !previous.edition.corrections.isEmpty {
+                if !converting, !restoringBackup, let previous, !previous.edition.corrections.isEmpty {
                     try StudyHistory.retireEdition(db, id: previous.id, edition: previous.edition, date: previous.date)
                 }
                 readFact(marker)
                 resolveEnrollment()
             }
             guard !awaitingOrder else { throw CocoaError(.fileReadCorruptFile) }
-            lastCompaction = try StudyHistory.compactionPosition(db).step
-            if converting || (history == .recent && step - lastCompaction >= 32) {
-                try compact(db)
-                lastCompaction = step
-            }
-            if converting {
-                try StudyHistory.retireExtraRounds(db, keepingLatest: true)
-                try StudyHistory.compactExamEdits(db)
-                try StudyHistory.retireEditions(db)
-                try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
-                                      nil, nil, nil), expected: SQLITE_OK, database: db)
-            }
-            needsVacuum = try withStatement(db, sql: "SELECT EXISTS(SELECT 1 FROM study_vacuum_pending)") { row in
-                try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
-                return sqlite3_column_int(row, 0) != 0
-            }
             replaying = false
             for event in self.history { learn(event) }
             // Repeated lookups replay after answers and expire separately. Never bake them into a checkpoint.
             if history == .recent, latest != saved {
                 checkpoint = (latest, makeCheckpoint(calendar: calendar))
             }
-            var latestLookup = lastOpened
-            try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
-                while true {
-                    let code = sqlite3_step(statement)
-                    if code == SQLITE_DONE { break }
-                    try check(code, expected: SQLITE_ROW, database: db)
-                    let id = catalog.currentID(String(cString: sqlite3_column_text(statement, 0)))
-                    let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
-                    hasLookupHistory = true
-                    rememberExposure(id, at: date)
-                    if date > latestLookup[id, default: .distantPast] {
-                        if latestLookup[id] == nil, let word = entries[id] { self.recent.append(word) }
-                        latestLookup[id] = date
+            try readRepeatExposures(db)
+            if converting || restoringBackup {
+                try check(sqlite3_exec(db, "SAVEPOINT rewrite_history", nil, nil, nil), expected: SQLITE_OK, database: db)
+                if converting {
+                    if keepingEdition, let previous {
+                        try StudyHistory.replace(db, id: previous.id, data: JSONEncoder().encode(StudyEvent.edition(edition, previous.date)))
+                    }
+                    try compact(db)
+                    try StudyHistory.rewriteLegacyEvents(db, compactExams: true)
+                    try StudyHistory.retireExtraRounds(db, keepingLatest: true)
+                    try StudyHistory.retireEditions(db)
+                } else if boundary == nil, let previous, !previous.edition.corrections.isEmpty {
+                    try StudyHistory.retireEdition(db, id: previous.id, edition: previous.edition, date: previous.date)
+                }
+                do {
+                    try verifyRewrittenHistory(db, edition: edition, boundary: boundary ?? latest,
+                                               initialPresentationID: initialPresentationID)
+                } catch {
+                    if restoringBackup { throw BackupFailure.replay }
+                    // Leave the source rows authoritative and retry conversion on a later open.
+                    try check(sqlite3_exec(db, """
+                        ROLLBACK TO rewrite_history;
+                        INSERT OR REPLACE INTO study_compaction VALUES (1, 0, -1);
+                        """, nil, nil, nil), expected: SQLITE_OK, database: db)
+                    packingHistory = false
+                    Logger(subsystem: "app.lexvane", category: "study").warning("Original study history retained: \(error)")
+                }
+                if converting && packingHistory {
+                    lastCompaction = step
+                    try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
+                                           nil, nil, nil), expected: SQLITE_OK, database: db)
+                }
+                try check(sqlite3_exec(db, "RELEASE rewrite_history", nil, nil, nil), expected: SQLITE_OK, database: db)
+            } else if history == .recent && step - lastCompaction >= 32 {
+                try compact(db)
+                lastCompaction = step
+            }
+            // Databases written by earlier builds of this branch used a byte-prefix index.
+            if oldRoundIndex {
+                if !converting {
+                    try StudyHistory.preservingCheckpoint(db) { _ in
+                        try StudyHistory.rewriteLegacyEvents(db, compactExams: false)
                     }
                 }
+                try check(sqlite3_exec(db, "DROP INDEX study_extra_rounds", nil, nil, nil), expected: SQLITE_OK, database: db)
             }
-            // Repeated views affect navigation but never extend the 60-second prompt window.
-            recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
+            needsVacuum = try withStatement(db, sql: "SELECT EXISTS(SELECT 1 FROM study_vacuum_pending)") { row in
+                try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+                return sqlite3_column_int(row, 0) != 0
+            }
         }
         if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
         if needsVacuum {
@@ -1176,6 +1170,101 @@ enum StudyEvent: Codable {
         }
     }
 
+    private static func latestEdition(_ db: OpaquePointer) throws -> (id: Int64, edition: StudyEdition, date: Date)? {
+        try withStatement(db, sql: "SELECT id, data FROM events WHERE boundary = 1 ORDER BY id DESC LIMIT 1") { row in
+            let result = sqlite3_step(row)
+            if result == SQLITE_DONE { return nil }
+            try check(result, expected: SQLITE_ROW, database: db)
+            guard let bytes = sqlite3_column_blob(row, 1),
+                  case .edition(let written, let date) = try JSONDecoder().decode(StudyEvent.self, from:
+                    Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))) else { throw CocoaError(.fileReadCorruptFile) }
+            return (sqlite3_column_int64(row, 0), written, date)
+        }
+    }
+
+    @discardableResult
+    private func readHistory(_ db: OpaquePointer, after saved: Int64 = 0, boundary: Int64?,
+                             validating validate: ((StudySession, StudyEvent, Bool) throws -> Void)? = nil) throws -> Int64 {
+        var latest = saved
+        var senses: [String]?
+        try withStatement(db, sql: """
+            SELECT e.id, e.data, p.ranking FROM events e LEFT JOIN current_plan p ON p.event = e.id
+            WHERE e.id > ? ORDER BY e.id
+            """) { statement in
+            try check(sqlite3_bind_int64(statement, 1, saved), expected: SQLITE_OK, database: db)
+            var rows: [Data] = []
+            var size = 0
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                try check(code, expected: SQLITE_ROW, database: db)
+                latest = sqlite3_column_int64(statement, 0)
+                guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
+                if senses == nil && StudyHistory.packed(data) { senses = try StudyHistory.readSenses(db) }
+                rows.append(data)
+                size += data.count
+                // A single daily plan can be much larger than a typical answer.
+                let ranking = sqlite3_column_blob(statement, 2).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 2))) }
+                if latest == boundary || rows.count == 1024 || size >= 262_144 || ranking != nil {
+                    try replay(rows, factsOnly: boundary.map { latest <= $0 } ?? true,
+                               validating: validate, senses: senses ?? [], lastOrder: ranking)
+                    if latest == boundary { resolveEnrollment() }
+                    rows.removeAll(keepingCapacity: true)
+                    size = 0
+                }
+            }
+            if !rows.isEmpty { try replay(rows, factsOnly: boundary == nil, validating: validate, senses: senses ?? []) }
+        }
+        return latest
+    }
+
+    private func readRepeatExposures(_ db: OpaquePointer) throws {
+        var latestLookup = lastOpened
+        try withStatement(db, sql: "SELECT word, latest FROM repeat_exposure ORDER BY latest, rowid") { statement in
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                try check(code, expected: SQLITE_ROW, database: db)
+                let id = catalog.currentID(String(cString: sqlite3_column_text(statement, 0)))
+                let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
+                hasLookupHistory = true
+                rememberExposure(id, at: date)
+                if date > latestLookup[id, default: .distantPast] {
+                    if latestLookup[id] == nil, let word = entries[id] { recent.append(word) }
+                    latestLookup[id] = date
+                }
+            }
+        }
+        // Repeated views affect navigation but never extend the 60-second prompt window.
+        recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
+    }
+
+    private func verifyRewrittenHistory(_ db: OpaquePointer, edition: StudyEdition, boundary: Int64,
+                                        initialPresentationID: UUID) throws {
+        // Read through the writer's connection, so this sees uncommitted rows
+        // and cannot accidentally reuse the original session or its checkpoint.
+        guard let marker = try Self.latestEdition(db), marker.id == boundary, marker.edition == edition else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let copy = StudySession(catalog: catalog, entries: entries, file: file, policy: policy, build: build,
+                                plan: plan, date: now())
+        copy.nextPresentationID = initialPresentationID
+        for correction in catalog.corrections { copy.paused.formUnion(correction.withdrawnQuestions) }
+        try copy.readHistory(db, boundary: boundary)
+        copy.replaying = false
+        for event in copy.history { copy.learn(event) }
+        try copy.readRepeatExposures(db)
+
+        let expected = makeCheckpoint(calendar: plan.calendar, comparingReplay: true)
+        let rewritten = copy.makeCheckpoint(calendar: plan.calendar, comparingReplay: true)
+        guard !copy.awaitingOrder, copy.stoppedForToday == stoppedForToday, copy.nextExtra == nextExtra,
+              expected.core == rewritten.core, expected.memory == rewritten.memory,
+              expected.durations == rewritten.durations, excludedAnswers == copy.excludedAnswers,
+              answers.elementsEqual(copy.answers, by: { $0.sameHistory(as: $1) })
+        else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
     private func replay(_ rows: [Data], factsOnly: Bool,
                         validating validate: ((StudySession, StudyEvent, Bool) throws -> Void)?,
                         senses: [String], lastOrder: Data? = nil) throws {
@@ -1199,8 +1288,7 @@ enum StudyEvent: Codable {
                     event = try decoded.includingOrder(lastOrder)
                 }
                 if case .examRevision(let revision) = event {
-                    guard let previous = savedExamScopes[revision.id] else { throw CocoaError(.fileReadCorruptFile) }
-                    event = try .exam(revision.applying(to: previous))
+                    event = try .exam(revision.resolving(in: savedExamScopes))
                 }
                 try validate?(self, event, factsOnly)
                 if factsOnly {
@@ -1220,7 +1308,7 @@ enum StudyEvent: Codable {
     }
 
     // Derived data only. The event log remains authoritative across calendar, catalog and model changes.
-    private struct SavedBatch: Codable {
+    private struct SavedBatch: Codable, Equatable {
         let id: AdditionBatchID
         let sequences: [String: Int]
     }
@@ -1231,7 +1319,7 @@ enum StudyEvent: Codable {
         let durations: DurationModel
     }
 
-    private struct CheckpointState: Codable, Sendable {
+    private struct CheckpointState: Codable, Equatable, Sendable {
         let revision: Int
         let zone: String
         let retryGap: Int
@@ -1337,16 +1425,23 @@ enum StudyEvent: Codable {
         try check(sqlite3_exec(db, "DELETE FROM study_checkpoint", nil, nil, nil), expected: SQLITE_OK, database: db)
     }
 
-    private func makeCheckpoint(calendar: Calendar) -> Checkpoint {
+    private func makeCheckpoint(calendar: Calendar, comparingReplay: Bool = false) -> Checkpoint {
         var batches = [AdditionBatchID: [String: Int]]()
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
         let resolvedScopes = Dictionary(uniqueKeysWithValues: exams.map { ($0.id, $0.items) })
         let originalScopes = savedExamScopes.filter { resolvedScopes[$0.key] != $0.value }
+        var savedBatches = batches.map { SavedBatch(id: $0.key, sequences: $0.value) }
+        var savedPresentation = presentation
+        if comparingReplay {
+            savedBatches.sort { ($0.sequences.values.min() ?? 0) < ($1.sequences.values.min() ?? 0) }
+            // Replay has already resolved the inherited snapshot on the prompt.
+            if savedPresentation?.inheritsSnapshot == true { savedPresentation?.inheritsSnapshot = nil }
+        }
         let state = CheckpointState(revision: 11, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
                    queue: queue.map(\.id), index: index,
-                   activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
+                   activeEnrollment: enrolledWords.map(\.id), additions: savedBatches,
                    additionSequence: additionSequence,
                    examEnrollmentIDs: examEnrollmentIDs,
                    excludedAnswers: Set(answers.suffix(2).map(\.presentationID).filter(excludedAnswers.contains)),
@@ -1362,7 +1457,7 @@ enum StudyEvent: Codable {
                    recentWords: recentWords,
                    normalMinutes: normalMinutes, overrideDay: override?.day, overrideMinutes: override?.minutes,
                    targetDay: target?.day, targetCount: target?.count, phase: phase, lastInteraction: lastInteraction,
-                   slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: presentation,
+                   slices: slices, step: step, lastRegularStep: lastRegularStep, presentation: savedPresentation,
                    nextPresentationID: nextPresentationID,
                    lastSnapshot: lastSnapshot, reveal: revealInfo, firstPresentation: firstPresentation,
                    familiarSince: familiarSince, mistakes: mistakes)
@@ -1666,7 +1761,7 @@ enum StudyEvent: Codable {
         guard activityStart != nil else { return }
         try record(nil)
         activityStart = nil
-        if step - lastCompaction >= 32 {
+        if packingHistory && step - lastCompaction >= 32 {
             try file.withDatabase { try compact($0) }
             lastCompaction = step
         }
@@ -2309,7 +2404,7 @@ enum StudyEvent: Codable {
         if let revision { events.append(revision.event) }
         guard !events.isEmpty else { return }
         // Even an uninterrupted practice session keeps only a short raw tail.
-        let pack = if case .shown = event { step - lastCompaction >= 128 } else { false }
+        let pack = if case .shown = event { packingHistory && step - lastCompaction >= 128 } else { false }
         try file.withDatabase { db in
             if pack { try compact(db) }
             try file.withEventInsert(db) { statement in
@@ -2322,11 +2417,11 @@ enum StudyEvent: Codable {
                     try Self.bindAndInsert(event, original: delta ?? full, statement: statement, db: db)
                 }
             }
-            if case .extraRound = event {
+            if packingHistory, case .extraRound = event {
                 try StudyHistory.preservingCheckpoint(db) { _ in
                     try StudyHistory.retireExtraRounds(db, keepingLatest: true)
                 }
-            } else if extraRound?.remaining.isEmpty == true, usesSeparateExtraQueue(presentation) {
+            } else if packingHistory, extraRound?.remaining.isEmpty == true, usesSeparateExtraQueue(presentation) {
                 switch event {
                 case .rated, .advanced:
                     try StudyHistory.preservingCheckpoint(db) { _ in
@@ -2373,6 +2468,9 @@ enum StudyEvent: Codable {
         switch event {
         case .edition:
             try check(sqlite3_bind_int(statement, 3, 1), expected: SQLITE_OK, database: db)
+            expiry = nil
+        case .extraRound:
+            try check(sqlite3_bind_int(statement, 3, 2), expected: SQLITE_OK, database: db)
             expiry = nil
         case .opened(_, let date, _, _), .exposed(_, let date): expiry = date.timeIntervalSince1970 + 90 * 86400
         case .insight(let insight): expiry = insight.expires?.timeIntervalSince1970

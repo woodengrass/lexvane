@@ -37,7 +37,7 @@ struct DurationEstimate: Codable, Equatable, Sendable {
     let remediationSeconds: Double
 }
 
-struct DurationErrors: Codable, Sendable {
+struct DurationErrors: Codable, Equatable, Sendable {
     private(set) var count = 0
     private(set) var bias = 0.0 // Positive means overestimated.
     private(set) var mae = 0.0
@@ -52,7 +52,7 @@ struct DurationErrors: Codable, Sendable {
     }
 }
 
-struct DurationModel: Codable, Sendable {
+struct DurationModel: Codable, Equatable, Sendable {
     private(set) var errors = DurationErrors()
     private var minimumPace = 1.0
 
@@ -71,8 +71,8 @@ struct DurationModel: Codable, Sendable {
 
     // Planning sums estimates, so cache a robust mean instead of summing
     // upper quantiles. See Lexvane/mixed-duration-estimates.adr.md
-    private struct Window: Codable {
-        private struct Sample: Codable {
+    private struct Window: Codable, Equatable {
+        private struct Sample: Codable, Equatable {
             let value: Double
             let step: Int
         }
@@ -150,7 +150,7 @@ struct DurationModel: Codable, Sendable {
         }
     }
 
-    private struct Rate: Codable {
+    private struct Rate: Codable, Equatable {
         private var weight = 0.0
         private var total = 0.0
 
@@ -164,7 +164,7 @@ struct DurationModel: Codable, Sendable {
         }
     }
 
-    private struct Bucket: Codable {
+    private struct Bucket: Codable, Equatable {
         var pace = Window()
         var mistakes = Rate()
         var correction = Window()

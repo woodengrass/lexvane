@@ -12,7 +12,7 @@ struct MemorySnapshot: Codable, Equatable, Sendable {
 }
 
 // Estimate systematic recall error separately from validation of a new queue.
-struct ChoiceCalibration: Codable, Sendable {
+struct ChoiceCalibration: Codable, Equatable, Sendable {
     struct Result: Codable, Equatable, Sendable {
         let adjustment: Double
         let expires: Date
@@ -92,7 +92,7 @@ struct ScheduleChange: Codable, Equatable, Sendable {
     }
 }
 
-struct MemoryFit: Codable, Sendable {
+struct MemoryFit: Codable, Equatable, Sendable {
     struct Comparison: Codable, Equatable, Sendable {
         var reason = MemoryDecision.insufficientData
         var candidate = 0
@@ -282,7 +282,7 @@ struct RetentionPlan: Codable, Equatable, Sendable {
     }
 }
 
-struct DynamicRetention: Codable, Sendable {
+struct DynamicRetention: Codable, Equatable, Sendable {
     // A winning plan must be deployable for every direction. Keep the raw
     // interval changes in the comparison so a rejected policy is auditable.
     private static let maximumIntervalChange = 0.1
@@ -329,18 +329,18 @@ struct DynamicRetention: Codable, Sendable {
         var calibrated: Bool?
     }
 
-    private struct Activity: Codable, Sendable {
+    private struct Activity: Codable, Equatable, Sendable {
         let key: MemoryKey
         let seconds: Double
         let stability: Double
     }
 
-    private struct Prefix: Codable, Sendable {
+    private struct Prefix: Codable, Equatable, Sendable {
         var keys = Set<MemoryKey>()
         var metrics = Metrics()
     }
 
-    private struct Session: Codable, Sendable {
+    private struct Session: Codable, Equatable, Sendable {
         let plan: RetentionPlan
         let day: Date
         var activities: [String: Activity] = [:]
@@ -365,7 +365,7 @@ struct DynamicRetention: Codable, Sendable {
         }
     }
 
-    private struct FollowUp: Codable, Sendable {
+    private struct FollowUp: Codable, Equatable, Sendable {
         let day: Date
         let scope: Int
         let load: Double
@@ -526,11 +526,11 @@ struct DynamicRetention: Codable, Sendable {
     }
 }
 
-struct ChoiceDelayExperiment: Codable, Sendable {
+struct ChoiceDelayExperiment: Codable, Equatable, Sendable {
     static let version = 1
     private static let followUp: ClosedRange<TimeInterval> = 86400...(14 * 86400)
 
-    private struct Sample: Codable, Sendable {
+    private struct Sample: Codable, Equatable, Sendable {
         var count = 0
         var mean = 0.0
         var squaredDeviations = 0.0
@@ -545,7 +545,7 @@ struct ChoiceDelayExperiment: Codable, Sendable {
         var standardError: Double { sqrt(squaredDeviations / Double(count * (count - 1))) }
     }
 
-    private struct Group: Codable, Sendable {
+    private struct Group: Codable, Equatable, Sendable {
         var assigned = 0
         var seconds = Sample()
         var recall = Sample()
@@ -573,13 +573,13 @@ struct ChoiceDelayExperiment: Codable, Sendable {
         }
     }
 
-    private struct Pending: Codable, Sendable {
+    private struct Pending: Codable, Equatable, Sendable {
         let direction: Exercise.Direction
         let date: Date
         let delay: Int
     }
 
-    private struct Batch: Codable, Sendable {
+    private struct Batch: Codable, Equatable, Sendable {
         let start: Date
         var count = 0
         var groups: [Int: Group] = [:]
@@ -617,7 +617,7 @@ struct ChoiceDelayExperiment: Codable, Sendable {
 
     // Checkpoints without this validation must replay their original assignments:
     // the old winner alone cannot establish robustness to missing probes.
-    private struct Validation: Codable, Sendable {
+    private struct Validation: Codable, Equatable, Sendable {
         var candidate = 3
         var previousStart: Date?
         var confirmedAt: Date?

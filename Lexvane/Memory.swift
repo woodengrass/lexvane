@@ -4,7 +4,7 @@ import Foundation
 // https://github.com/open-spaced-repetition/fsrs-rs/tree/6088949b99d44f46f5328fd7289d209b9a842b68
 struct FSRS6: Sendable {
     enum Grade: Int { case again = 1, hard, good, easy }
-    struct State: Codable, Sendable {
+    struct State: Codable, Equatable, Sendable {
         let stability: Double
         let difficulty: Double
     }
@@ -134,10 +134,10 @@ enum ReviewGap: Codable, Sendable, Comparable {
     }
 }
 
-struct MemoryModel: Codable, Sendable {
+struct MemoryModel: Codable, Equatable, Sendable {
     // Only the disposable checkpoint contains the candidate vectors. Preserve
     // Double bits and model order without 45 keyed JSON objects per direction.
-    private struct ModelStates: Codable, Sendable {
+    private struct ModelStates: Codable, Equatable, Sendable {
         let values: [FSRS6.State]
         private var steps: Data?
 
@@ -213,7 +213,7 @@ struct MemoryModel: Codable, Sendable {
         }
     }
 
-    private struct Record: Codable, Sendable {
+    private struct Record: Codable, Equatable, Sendable {
         var states: ModelStates
         var at: Date
         var day: Date

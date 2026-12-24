@@ -282,7 +282,7 @@ struct StudyStore: Sendable {
             let session = try StudySession(catalog: catalog, url: staging.appending(path: "practice.sqlite"), policy: policy,
                                            populate: { try backup?.populate($0) },
                                            validateReplay: { try replay.validate($0, $1, factsOnly: $2) },
-                                           legacyBackup: backup != nil && backup?.senses == nil, build: build)
+                                           backupHistory: backup.map { $0.senses == nil ? .legacy : .packed }, build: build)
             guard session.presentation?.exercise.entry.word.isEmpty != true,
                   session.answers.suffix(2).allSatisfy({ !$0.exercise.entry.word.isEmpty }) else {
                 throw BackupFailure.replay
