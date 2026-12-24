@@ -945,6 +945,7 @@ enum StudyEvent: Codable {
 
     enum AnswerHistory { case full, recent }
     enum BackupHistory { case legacy, packed }
+    struct HistoryRewriteMismatch: Error {}
 
     static func database(at url: URL) -> SQLiteFile {
         SQLiteFile(fileURL: url, schema: "CREATE TABLE events (id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)",
@@ -1089,7 +1090,7 @@ enum StudyEvent: Codable {
                     try verifyRewrittenHistory(db, edition: edition, boundary: boundary ?? latest,
                                                initialPresentationID: initialPresentationID)
                 } catch {
-                    if restoringBackup { throw BackupFailure.replay }
+                    if restoringBackup { throw HistoryRewriteMismatch() }
                     // Leave the source rows authoritative and retry conversion on a later open.
                     try check(sqlite3_exec(db, """
                         ROLLBACK TO rewrite_history;

@@ -290,6 +290,7 @@ struct StudyStore: Sendable {
             return session
         } catch {
             try discardStaging()
+            if error is StudySession.HistoryRewriteMismatch { throw BackupFailure.replay }
             throw error
         }
     }
