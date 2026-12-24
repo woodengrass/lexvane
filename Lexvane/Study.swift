@@ -584,7 +584,7 @@ struct Presentation: Codable, Identifiable {
     var retry = false
 }
 
-struct Reveal: Codable {
+struct Reveal: Codable, Equatable {
     let date: Date
     let manual: Bool
 }
@@ -613,7 +613,7 @@ final class PracticeAnswer: Codable, Sendable {
     }
 }
 
-struct ReviewEvidence: Codable {
+struct ReviewEvidence: Codable, Equatable {
     let version: Int
     let day: StudyDay
     let presentedAt: Date

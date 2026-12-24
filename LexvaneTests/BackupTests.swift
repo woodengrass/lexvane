@@ -45,7 +45,7 @@ final class BackupTests: XCTestCase {
             try check(sqlite3_exec(db, """
                 DELETE FROM events; DROP TABLE study_senses;
                 """, nil, nil, nil), expected: SQLITE_OK, database: db)
-            for event in events { try StudySession.insert(event, into: db) }
+            for (event, data) in zip(events, legacy.events) { try StudySession.insert(event, original: data, into: db) }
         }
         _ = try source.open(history: .recent)
         XCTAssertEqual(try source.open().step, 2)

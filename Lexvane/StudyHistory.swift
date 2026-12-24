@@ -279,7 +279,7 @@ struct StudyHistory {
 
     // Pages contain complete attempts, or just the prompt of an older
     // interrupted attempt. The live prompt and reportable answers stay verbatim.
-    mutating func encode(_ events: [StudyEvent]) throws -> Data {
+    private mutating func encodePage(_ events: [StudyEvent]) throws -> Data {
         var w = Writer()
         var version = ""
         var question: Presentation?
@@ -379,6 +379,59 @@ struct StudyHistory {
             }
         }
         return try Self.pack(w.data)
+    }
+
+    mutating func encode(_ events: [StudyEvent]) throws -> Data {
+        let count = senses.count
+        do {
+            let data = try encodePage(events)
+            let decoded = try Self.decode(data, senses: senses, decoder: JSONDecoder())
+            guard decoded.count == events.count, zip(events, decoded).allSatisfy(Self.sameReplay) else {
+                throw Self.corrupt
+            }
+            return data
+        } catch {
+            for id in senses[count...] { codes.removeValue(forKey: id) }
+            senses.removeLast(senses.count - count)
+            throw error
+        }
+    }
+
+    // Old attempts drop text, report details and the snapshot used to draw
+    // the next question. Compare each field the historical replay consumes.
+    private static func sameReplay(_ source: StudyEvent, _ decoded: StudyEvent) -> Bool {
+        switch (source, decoded) {
+        case (.shown(let a), .shown(let b)):
+            return a.id == b.id && a.version == b.version && a.date == b.date && a.day == b.day
+                && a.exercise.entry.id == b.exercise.entry.id && a.exercise.mode == b.exercise.mode
+                && a.exercise.direction == b.exercise.direction
+                && a.exercise.options.elementsEqual(b.exercise.options, by: { $0.id == $1.id })
+                && a.delaySeconds == b.delaySeconds && a.delayExperimentVersion == b.delayExperimentVersion
+                && a.delayObservationClosed == b.delayObservationClosed && a.extra == b.extra && a.retry == b.retry
+                && (a.reason?.contains("查詢") == true) == (b.reason?.contains("查詢") == true)
+                && sameDuration(a.duration, b.duration)
+        case (.activity(let a, let s, let e), .activity(let b, let t, let f)):
+            return a == b && s == t && e == f
+        case (.slice(let a), .slice(let b)): return a == b
+        case (.revealed(let i, let a), .revealed(let j, let b)): return i == j && a == b
+        case (.phase(let i, let a, let x), .phase(let j, let b, let y)): return i == j && a == b && x == y
+        case (.resumedAnswer(let i, let a), .resumedAnswer(let j, let b)): return i == j && a == b
+        case (.recognized(let i, let a, _, let x, let e), .recognized(let j, let b, _, let y, let f)):
+            return i == j && a == b && x == y && e == f
+        case (.rated(let i, let a, let g, let x, let d), .rated(let j, let b, let h, let y, let e)):
+            return i == j && a == b && g == h && x == y && d == e
+        case (.advanced(let i, let a, let d), .advanced(let j, let b, let e)):
+            return i == j && a == b && d == e
+        default: return false
+        }
+    }
+
+    private static func sameDuration(_ source: DurationEstimate?, _ decoded: DurationEstimate?) -> Bool {
+        guard let source, let decoded else { return source == decoded }
+        return source.entryID == decoded.entryID && source.mode == decoded.mode && source.direction == decoded.direction
+            && source.first == decoded.first && source.display == decoded.display
+            && source.promptLength == decoded.promptLength && source.answerLength == decoded.answerLength
+            && source.seed == decoded.seed && source.seconds == decoded.seconds
     }
 
     static func decode(_ data: Data, senses: [String], decoder: JSONDecoder) throws -> [StudyEvent] {
@@ -496,6 +549,14 @@ struct StudyHistory {
     }
 
     private mutating func encodePlan(_ event: StudyEvent) throws -> Data? {
+        let count = senses.count
+        if let data = try? encodePlanPage(event) { return data }
+        for id in senses[count...] { codes.removeValue(forKey: id) }
+        senses.removeLast(senses.count - count)
+        return nil
+    }
+
+    private mutating func encodePlanPage(_ event: StudyEvent) throws -> Data? {
         guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else { return nil }
         let (fixed, candidate, ratios) = comparison.takeOrders()
         var seen = Set<String>()
@@ -513,7 +574,12 @@ struct StudyHistory {
         let header = StudyEvent.planned(day: day, order: nil, target: count, load: load,
                                         comparison: comparison, keepProgress: keep, open: open)
         w.data.append(try JSONEncoder().encode(header))
-        return w.data.count <= Self.limit ? try Self.pack(w.data) : nil
+        let data = try Self.pack(w.data)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let decoded = try Self.decode(data, senses: senses, decoder: JSONDecoder()).first,
+              try encoder.encode(decoded) == encoder.encode(event) else { throw Self.corrupt }
+        return data
     }
 
     static func replace(_ db: OpaquePointer, id: Int64, data: Data) throws {
@@ -568,32 +634,46 @@ struct StudyHistory {
                 if !recent.contains(p.id) { displaced.append((sqlite3_column_int64(row, 0), p)) }
             }
         }
-        for (id, p) in displaced { try replace(db, id: id, data: history.encode([.shown(p)])) }
+        for (id, p) in displaced {
+            if let data = try? history.encode([.shown(p)]) { try replace(db, id: id, data: data) }
+        }
         var cursor = start
-        var group: [StudyEvent] = []
-        var first: Int64 = 0, last: Int64 = 0
+        var group: [(first: Int64, last: Int64, events: [StudyEvent])] = []
+        var eventCount = 0
         var pending: [StudyEvent] = []
         var pendingStart: Int64 = 0
         var open: UUID?
         var newest: (Int64, Presentation)?
         var precedingSnapshot: MemorySnapshot?
 
-        func flush() throws {
-            guard !group.isEmpty else { return }
-            let data = try history.encode(group)
-            try replace(db, id: last, data: data)
+        func write(_ attempts: Range<Int>) throws {
+            guard !attempts.isEmpty else { return }
+            guard let data = try? history.encode(group[attempts].flatMap(\.events)) else {
+                // Split at attempt boundaries. An unrepresentable attempt
+                // stays in its original rows; its neighbors can still pack.
+                if attempts.count > 1 {
+                    let middle = attempts.lowerBound + attempts.count / 2
+                    try write(attempts.lowerBound..<middle)
+                    try write(middle..<attempts.upperBound)
+                }
+                return
+            }
+            try replace(db, id: group[attempts.upperBound - 1].last, data: data)
             try withStatement(db, sql: "DELETE FROM events WHERE id >= ? AND id < ?") { row in
-                try check(sqlite3_bind_int64(row, 1, first), expected: SQLITE_OK, database: db)
-                try check(sqlite3_bind_int64(row, 2, last), expected: SQLITE_OK, database: db)
+                try check(sqlite3_bind_int64(row, 1, group[attempts.lowerBound].first), expected: SQLITE_OK, database: db)
+                try check(sqlite3_bind_int64(row, 2, group[attempts.upperBound - 1].last), expected: SQLITE_OK, database: db)
                 try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
             }
+        }
+        func flush() throws {
+            try write(group.indices)
             group.removeAll(keepingCapacity: true)
+            eventCount = 0
         }
         func finish(_ id: Int64) throws {
-            if group.count + pending.count > 1024 { try flush() }
-            if group.isEmpty { first = pendingStart }
-            group.append(contentsOf: pending)
-            last = id
+            if eventCount + pending.count > 1024 { try flush() }
+            group.append((pendingStart, id, pending))
+            eventCount += pending.count
             pending.removeAll(keepingCapacity: true)
             open = nil
         }
@@ -601,8 +681,8 @@ struct StudyHistory {
             try flush()
             // Preserve the position of an intervening lookup, exam edit or
             // suspension. The old prompt itself still needs only sense IDs.
-            if let first = pending.first, case .shown = first {
-                try replace(db, id: pendingStart, data: history.encode([first]))
+            if let first = pending.first, case .shown = first, let data = try? history.encode([first]) {
+                try replace(db, id: pendingStart, data: data)
             }
             open = nil
             pending.removeAll(keepingCapacity: true)
