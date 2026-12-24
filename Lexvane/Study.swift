@@ -948,6 +948,7 @@ enum StudyEvent: Codable {
             paused.formUnion(correction.withdrawnQuestions)
         }
         var checkpoint: (id: Int64, state: Checkpoint)?
+        var converted = false
         let edition = try StudyEdition(catalog, build: build)
         try file.withDatabase { db in
             // Never turn an unsupported or interrupted installation into an empty history.
@@ -1069,6 +1070,7 @@ enum StudyEvent: Codable {
             if converting || (history == .recent && latest != saved && step >= 32) {
                 try compact(db)
             }
+            converted = converting
             lastCompaction = step
             replaying = false
             for event in self.history { learn(event) }
@@ -1096,6 +1098,12 @@ enum StudyEvent: Codable {
             recent.sort { latestLookup[$0.id, default: .distantPast] > latestLookup[$1.id, default: .distantPast] }
         }
         if let checkpoint { saveCheckpoint(checkpoint.state, through: checkpoint.id) }
+        if converted {
+            // VACUUM cannot run inside the migration transaction. Once the
+            // new history is durable, failure here only leaves reusable pages.
+            do { try file.vacuum() }
+            catch { Logger(subsystem: "app.lexvane", category: "study").warning("Unused pages retained: \(error)") }
+        }
     }
 
     // The session is already restored. Only the optional acceleration of the next launch can fail here.

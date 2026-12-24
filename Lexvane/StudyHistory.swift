@@ -31,26 +31,22 @@ enum StudyCheckpoint {
         let chunks = try parallel(groups) { group in
             let encoder = JSONEncoder()
             encoder.userInfo[compact] = true
-            return try encoder.encode(group)
+            return try (encoder.encode(group) as NSData).compressed(using: .zlib) as Data
         }
-        var data = try JSONEncoder().encode(core)
-        for chunk in chunks {
-            data.append(10)
-            data.append(chunk)
-        }
-        return Data([0]) + (try (data as NSData).compressed(using: .zlib) as Data)
+        let header = try (JSONEncoder().encode(core) as NSData).compressed(using: .zlib) as Data
+        return try PropertyListEncoder().encode([header] + chunks)
     }
 
     static func decode<Model: Codable, Key: Codable & Hashable & Sendable, Value: Codable & Sendable>(
         _ stored: Data, splitting field: WritableKeyPath<Model, [Key: Value]>
     ) throws -> Model {
-        if stored.first != 0 { return try JSONDecoder().decode(Model.self, from: stored) }
-        let data = try (stored.dropFirst() as NSData).decompressed(using: .zlib) as Data
-        let parts = data.split(separator: 10)
+        if stored.first == 123 { return try JSONDecoder().decode(Model.self, from: stored) }
+        let parts = try PropertyListDecoder().decode([Data].self, from: stored)
         guard parts.count >= 2 else { throw CocoaError(.fileReadCorruptFile) }
-        var result = try JSONDecoder().decode(Model.self, from: parts[0])
+        let header = try (parts[0] as NSData).decompressed(using: .zlib) as Data
+        var result = try JSONDecoder().decode(Model.self, from: header)
         let chunks = try parallel(Array(parts.dropFirst())) { part in
-            try JSONDecoder().decode([Key: Value].self, from: part)
+            try JSONDecoder().decode([Key: Value].self, from: (part as NSData).decompressed(using: .zlib) as Data)
         }
         var members = [Key: Value](minimumCapacity: chunks.reduce(0) { $0 + $1.count })
         for chunk in chunks {
@@ -156,6 +152,7 @@ struct StudyHistory {
     private struct Writer {
         var data = Data()
         var previousDay: StudyDay?
+        var clock: Date?
 
         mutating func byte(_ value: UInt8) { data.append(value) }
         mutating func int(_ value: Int) {
@@ -169,12 +166,22 @@ struct StudyHistory {
         mutating func number(_ value: Double) {
             withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
         }
-        mutating func date(_ value: Date) { number(value.timeIntervalSinceReferenceDate) }
+        // A timing slice normally ends at the following tap. Save its
+        // timestamp separately only when the two instants actually differ.
+        mutating func date(_ value: Date) {
+            flag(clock != value)
+            if clock != value { number(value.timeIntervalSinceReferenceDate) }
+            clock = value
+        }
+        mutating func seconds(_ value: Double) {
+            number(value)
+            clock?.addTimeInterval(value)
+        }
         mutating func flag(_ value: Bool?) { byte(value == nil ? 2 : value == true ? 1 : 0) }
         mutating func day(_ day: StudyDay) {
             flag(day != previousDay)
             if day != previousDay {
-                date(day.start)
+                number(day.start.timeIntervalSinceReferenceDate)
                 int(day.offset)
                 previousDay = day
             }
@@ -189,6 +196,7 @@ struct StudyHistory {
         let data: Data
         var offset = 0
         var previousDay: StudyDay?
+        var clock: Date?
 
         mutating func byte() throws -> UInt8 {
             guard offset < data.count else { throw corrupt }
@@ -216,9 +224,19 @@ struct StudyHistory {
             guard value.isFinite else { throw corrupt }
             return value
         }
-        mutating func date() throws -> Date {
+        mutating func instant() throws -> Date {
             let value = Date(timeIntervalSinceReferenceDate: try number())
             guard (Date.distantPast ... Date.distantFuture).contains(value) else { throw corrupt }
+            return value
+        }
+        mutating func date() throws -> Date {
+            if try flag() == true { clock = try instant() }
+            guard let clock, (Date.distantPast ... Date.distantFuture).contains(clock) else { throw corrupt }
+            return clock
+        }
+        mutating func seconds() throws -> Double {
+            let value = try number()
+            clock?.addTimeInterval(value)
             return value
         }
         mutating func flag() throws -> Bool? {
@@ -231,7 +249,7 @@ struct StudyHistory {
         }
         mutating func day() throws -> StudyDay {
             if try flag() == true {
-                let day = try StudyDay(start: date(), offset: int())
+                let day = try StudyDay(start: instant(), offset: int())
                 guard (-86400...86400).contains(day.offset) else { throw corrupt }
                 previousDay = day
             }
@@ -300,13 +318,13 @@ struct StudyHistory {
             case .activity(let day, let seconds, let extra):
                 w.byte(Tag.activity.rawValue)
                 w.day(day)
-                w.number(seconds)
+                w.seconds(seconds)
                 w.flag(extra)
             case .slice(let s):
                 w.byte(Tag.slice.rawValue)
                 w.day(s.day)
                 w.int(Self.phases.firstIndex(of: s.phase)!)
-                w.number(s.seconds)
+                w.seconds(s.seconds)
                 w.flag(s.uncertain)
             case .revealed(_, let r):
                 w.byte(Tag.revealed.rawValue)
@@ -328,7 +346,7 @@ struct StudyHistory {
                 w.date(date)
                 w.day(e.day)
                 w.flag(e.presentedAt != question.date)
-                if e.presentedAt != question.date { w.date(e.presentedAt) }
+                if e.presentedAt != question.date { w.number(e.presentedAt.timeIntervalSinceReferenceDate) }
                 w.int(e.version)
                 w.int(e.scopeCount ?? -1)
                 w.flag(e.eligible)
@@ -398,7 +416,7 @@ struct StudyHistory {
         while r.offset < bytes.count {
             guard result.count < 4096, let tag = Tag(rawValue: try r.byte()) else { throw corrupt }
             if tag == .activity {
-                result.append(try .activity(day: r.day(), seconds: r.number(), extra: r.flag() == true))
+                result.append(try .activity(day: r.day(), seconds: r.seconds(), extra: r.flag() == true))
                 continue
             }
             if tag == .shown {
@@ -436,7 +454,7 @@ struct StudyHistory {
             switch tag {
             case .slice:
                 result.append(try .slice(TimeSlice(id: p.id, day: r.day(), phase: r.item(phases),
-                                                   seconds: r.number(), uncertain: r.flag() == true)))
+                                                   seconds: r.seconds(), uncertain: r.flag() == true)))
             case .revealed:
                 result.append(try .revealed(p.id, Reveal(date: r.date(), manual: r.flag() == true)))
             case .phase:
@@ -446,7 +464,7 @@ struct StudyHistory {
             case .recognized:
                 let option = try r.item(p.exercise.options)
                 let date = try r.date(), day = try r.day()
-                let presented = try r.flag() == true ? try r.date() : p.date
+                let presented = try r.flag() == true ? try r.instant() : p.date
                 let version = try r.int(), scope = try r.int()
                 let eligible = try r.flag() == true
                 let gap: ReviewGap? = switch try r.byte() {

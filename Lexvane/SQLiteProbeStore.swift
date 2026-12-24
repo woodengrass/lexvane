@@ -139,6 +139,10 @@ struct SQLiteFile {
         }
     }
 
+    func vacuum() throws {
+        try withConnection { try execute($0, sql: "VACUUM") }
+    }
+
     func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try withConnection { database in
             try execute(database, sql: "BEGIN IMMEDIATE")
