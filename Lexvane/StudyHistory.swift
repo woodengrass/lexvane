@@ -112,7 +112,8 @@ struct StudyHistory {
         }
     }
 
-    private mutating func code(_ id: String) -> Int {
+    private mutating func code(_ id: String) throws -> Int {
+        guard !id.isEmpty else { throw Self.corrupt }
         if let code = codes[id] { return code }
         let code = senses.count
         codes[id] = code
@@ -316,11 +317,11 @@ struct StudyHistory {
                 w.date(p.date)
                 w.flag(p.day != nil)
                 if let day = p.day { w.day(day) }
-                w.int(code(q.entry.id))
+                w.int(try code(q.entry.id))
                 w.int(Self.modes.firstIndex(of: q.mode)!)
                 w.flag(q.direction == .englishToChinese)
                 w.int(q.options.count)
-                for option in q.options { w.int(code(option.id)) }
+                for option in q.options { w.int(try code(option.id)) }
                 w.int(p.delaySeconds)
                 w.int(p.delayExperimentVersion ?? 0)
                 w.flag(p.delayObservationClosed)
@@ -364,7 +365,7 @@ struct StudyHistory {
                     guard let position = question.exercise.options.firstIndex(where: { $0.id == option }) else { throw Self.corrupt }
                     w.int(position)
                 } else {
-                    w.int(code(option))
+                    w.int(try code(option))
                 }
                 w.date(date)
                 w.day(e.day)
@@ -591,7 +592,8 @@ struct StudyHistory {
     }
 
     private mutating func encodePlanPage(_ event: StudyEvent) throws -> Data? {
-        guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else { return nil }
+        guard case .planned(let day, nil, let count, nil, let load, let original?, let keep, let open) = event else { return nil }
+        var comparison = original
         let (fixed, candidate, ratios) = comparison.takeOrders()
         var seen = Set<String>()
         let ids = (fixed + candidate).filter { seen.insert($0).inserted }
@@ -601,7 +603,7 @@ struct StudyHistory {
         w.byte(0)
         for order in [fixed, candidate] {
             w.int(order.count)
-            for id in order { w.int(code(id)) }
+            for id in order { w.int(try code(id)) }
         }
         for id in ids { w.number(ratios[id]!.forward) }
         for id in ids { w.number(ratios[id]!.reverse) }
@@ -609,10 +611,10 @@ struct StudyHistory {
                                         comparison: comparison, keepProgress: keep, open: open)
         w.data.append(try JSONEncoder().encode(header))
         let data = try Self.pack(w.data)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        guard let decoded = try Self.decode(data, senses: senses, decoder: JSONDecoder()).first,
-              try encoder.encode(decoded) == encoder.encode(event) else { throw Self.corrupt }
+        guard case .planned(let saved, nil, let target, nil, let replayLoad, let restored, let keepProgress, let prompt) =
+                try Self.decode(data, senses: senses, decoder: JSONDecoder()).first,
+              saved == day, target == count, replayLoad == load, restored == original, keepProgress == keep, prompt == open
+        else { throw Self.corrupt }
         return data
     }
 
@@ -686,6 +688,34 @@ struct StudyHistory {
             }
         }
         for (id, data) in replacements { try replace(db, id: id, data: data) }
+    }
+
+    // Only the latest marker is used to compare with the installed catalog.
+    // Older markers still close the original presentation at the same time.
+    static func retireEdition(_ db: OpaquePointer, id: Int64, edition: StudyEdition, date: Date) throws {
+        var retired = edition
+        retired.corrections = []
+        let data = try JSONEncoder().encode(StudyEvent.edition(retired, date))
+        try replace(db, id: id, data: data)
+    }
+
+    static func retireEditions(_ db: OpaquePointer) throws {
+        let decoder = JSONDecoder()
+        let editions = try withStatement(db, sql: """
+            SELECT id, data FROM events WHERE boundary = 1 ORDER BY id DESC LIMIT -1 OFFSET 1
+            """) { row in
+            var editions: [(Int64, StudyEdition, Date)] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return editions }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard let blob = sqlite3_column_blob(row, 1),
+                      case .edition(let edition, let date) = try decoder.decode(StudyEvent.self, from:
+                        Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 1)))) else { throw corrupt }
+                if !edition.corrections.isEmpty { editions.append((sqlite3_column_int64(row, 0), edition, date)) }
+            }
+        }
+        for (id, edition, date) in editions { try retireEdition(db, id: id, edition: edition, date: date) }
     }
 
     // The marker is visible only inside the write transaction. Rollback

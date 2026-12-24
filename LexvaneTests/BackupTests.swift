@@ -21,23 +21,37 @@ final class BackupTests: XCTestCase {
     }
 
     func testLegacyHistoryKeepsAnAttemptThatCannotRoundTripThroughPacking() throws {
-        let source = store("odd-day")
+        let options = words + (0..<9).map { help("legacy-option-\($0)", "n.") }
+        let catalog = Catalog(words: options, version: "legacy-options")
+        let source = store("odd-day", catalog: catalog)
         let session = try source.open()
         let date = Date.now
         let day = DailyPlan(calendar: .current).savedDay(containing: date)
         let oddDay = StudyDay(start: day.start, offset: 86401)
         let entry = words[0]
         let exercise = Exercise(entry: entry, mode: .card, direction: .englishToChinese, options: [])
+        let choice = Exercise(entry: entry, mode: .choice, direction: .englishToChinese, options: options)
+        let recentChoice = Exercise(entry: entry, mode: .choice, direction: .englishToChinese, options: Array(words.prefix(4)))
+        func card(_ saved: StudyDay, _ time: Date) -> [StudyEvent] {
+            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                                 date: time, delaySeconds: 0, day: saved)
+            return [.shown(p), .revealed(p.id, Reveal(date: time, manual: true)),
+                    .rated(p.id, familiar: true, gap: nil, time, day: saved)]
+        }
+        func answer(_ exercise: Exercise) -> [StudyEvent] {
+            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                                 date: date, delaySeconds: 0, day: day)
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: options.count,
+                                          eligible: true, reviewGap: nil, daysLeft: nil, budget: 600)
+            return [.shown(p), .recognized(p.id, optionID: entry.id, choice: entry.meaning, date, evidence: evidence),
+                    .advanced(p.id, date, day: day)]
+        }
         let events: [StudyEvent] = [
             .edition(try StudyEdition(source.catalog, build: StudyEdition.currentBuild), date),
-            .added([entry.id], day: day, target: 2, batch: .dictionary(day.start)),
-            .planned(day: day, order: [entry.id, entry.id], target: 2)
-        ] + [oddDay, day].flatMap { saved -> [StudyEvent] in
-            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
-                                 date: date, delaySeconds: 0, day: saved)
-            return [.shown(p), .revealed(p.id, Reveal(date: date, manual: true)),
-                    .rated(p.id, familiar: true, gap: nil, date, day: saved)]
-        }
+            .added([entry.id], day: day, target: 6, batch: .dictionary(day.start)),
+            .planned(day: day, order: Array(repeating: entry.id, count: 6), target: 6)
+        ] + card(oddDay, date) + card(day, .distantFuture.addingTimeInterval(1)) + answer(choice)
+            + card(day, date) + answer(recentChoice) + answer(recentChoice)
         var legacy = StudyBackup(catalogVersion: source.catalog.version)
         legacy.senses = nil
         legacy.events = try events.map { try JSONEncoder().encode($0) }
@@ -48,14 +62,20 @@ final class BackupTests: XCTestCase {
             for (event, data) in zip(events, legacy.events) { try StudySession.insert(event, original: data, into: db) }
         }
         _ = try source.open(history: .recent)
-        XCTAssertEqual(try source.open().step, 2)
-        XCTAssertTrue(try StudyBackup(data: source.export()).events.contains(legacy.events[3]))
-
-        let destination = store("restore-odd-day")
-        let current = try destination.open()
-        let prepared = try destination.prepare(legacy)
-        try destination.install(prepared, replacing: current)
-        XCTAssertEqual(try destination.open().step, 2)
+        let reopened = try source.open()
+        XCTAssertEqual(reopened.step, 6)
+        XCTAssertEqual(reopened.answers.first?.exercise, choice)
+        let exported = try StudyBackup(data: source.export())
+        for index in [3, 6, 9] { XCTAssertTrue(exported.events.contains(legacy.events[index])) }
+        XCTAssertFalse(exported.events.contains(legacy.events[12]))
+        for (index, backup) in [legacy, exported].enumerated() {
+            let destination = store("restore-odd-day-\(index)", catalog: catalog)
+            let current = try destination.open()
+            let prepared = try destination.prepare(backup)
+            try destination.install(prepared, replacing: current)
+            XCTAssertEqual(try destination.open().step, 6)
+            XCTAssertEqual(try destination.open().answers.first?.exercise, choice)
+        }
     }
 
     func testHistoryConversionRollsBackAndRetriesWithTheOriginalQuestionAndPlan() throws {
@@ -123,7 +143,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(updated.answers.last?.exercise, exercise)
     }
 
-    // Export inlines the single live order. That order disappears at an edition boundary.
+    // Plans may be retired at an edition boundary.
     private func records(_ backup: StudyBackup) throws -> [Data] {
         try backup.events.filter {
             if case .planned = try JSONDecoder().decode(StudyEvent.self, from: $0) { return false }

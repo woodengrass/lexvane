@@ -178,7 +178,7 @@ struct MemoryFit: Codable, Sendable {
     }
 }
 
-struct RetentionPlan: Codable, Sendable {
+struct RetentionPlan: Codable, Equatable, Sendable {
     let at: Date
     let budget: Double
     private(set) var fixed: [String] = []
@@ -216,7 +216,7 @@ struct RetentionPlan: Codable, Sendable {
         }
     }
 
-    struct Ratios: Codable, Sendable {
+    struct Ratios: Codable, Equatable, Sendable {
         let forward: Double
         let reverse: Double
     }

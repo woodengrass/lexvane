@@ -628,7 +628,7 @@ struct ReviewEvidence: Codable, Equatable {
 }
 
 // Only the live plan keeps its full order.
-private struct PlanOrder: Codable {
+struct PlanOrder: Codable, Sendable {
     let ids: [String]
     var reasons: [String: String]
 
@@ -675,7 +675,7 @@ struct StudyEdition: Codable, Equatable {
     let build: String
     let version: String
     let digest: String
-    let corrections: [CatalogCorrection]
+    var corrections: [CatalogCorrection]
 
     static let currentBuild: String = {
         let bundle = Bundle.main
@@ -1080,18 +1080,22 @@ enum StudyEvent: Codable {
                 let marker = StudyEvent.edition(edition, date)
                 try Self.insert(marker, into: db)
                 latest = sqlite3_last_insert_rowid(db)
+                if !converting, let previous, !previous.edition.corrections.isEmpty {
+                    try StudyHistory.retireEdition(db, id: previous.id, edition: previous.edition, date: previous.date)
+                }
                 readFact(marker)
                 resolveEnrollment()
             }
             guard !awaitingOrder else { throw CocoaError(.fileReadCorruptFile) }
             lastCompaction = try StudyHistory.compactionPosition(db).step
-            if converting || validateReplay != nil || (history == .recent && step - lastCompaction >= 32) {
+            if converting || (history == .recent && step - lastCompaction >= 32) {
                 try compact(db)
                 lastCompaction = step
             }
             if converting {
                 try StudyHistory.retireExtraRounds(db, keepingLatest: true)
                 try StudyHistory.compactExamEdits(db)
+                try StudyHistory.retireEditions(db)
                 try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
                                       nil, nil, nil), expected: SQLITE_OK, database: db)
             }
@@ -1250,7 +1254,7 @@ enum StudyEvent: Codable {
         let feedback: Bool
         let paused: Set<Exercise.QuestionID>
         let exams: [StudyExam]
-        let savedExamScopes: [UUID: [ExamItem]]
+        let originalExamScopes: [UUID: [ExamItem]]
         let insights: StudyInsights
         let delayExperiment: ChoiceDelayExperiment
         let plannedDay: Date?
@@ -1338,6 +1342,8 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
+        let resolvedScopes = Dictionary(uniqueKeysWithValues: exams.map { ($0.id, $0.items) })
+        let originalScopes = savedExamScopes.filter { resolvedScopes[$0.key] != $0.value }
         let state = CheckpointState(revision: 11, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
                    queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
@@ -1349,7 +1355,7 @@ enum StudyEvent: Codable {
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
                    answers: Array(answers.suffix(2)), feedback: feedback != nil, paused: paused,
-                   exams: exams, savedExamScopes: savedExamScopes, insights: insights, delayExperiment: delayExperiment,
+                   exams: exams, originalExamScopes: originalScopes, insights: insights, delayExperiment: delayExperiment,
                    plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
                    reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
                    completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, extraRound: extraRound,
@@ -1414,7 +1420,8 @@ enum StudyEvent: Codable {
             self.durations = durations
             delayExperiment = saved.delayExperiment
             exams = saved.exams
-            savedExamScopes = saved.savedExamScopes
+            savedExamScopes = Dictionary(uniqueKeysWithValues: exams.map { ($0.id, $0.items) })
+            savedExamScopes.merge(saved.originalExamScopes) { _, original in original }
             insights = saved.insights
             plannedDay = saved.plannedDay
             comparisonDay = saved.comparisonDay

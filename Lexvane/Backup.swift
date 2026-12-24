@@ -27,6 +27,11 @@ struct StudyBackup: Codable, Sendable {
         let latest: Double
     }
 
+    struct LivePlan: Codable, Sendable {
+        let index: Int
+        let ranking: PlanOrder
+    }
+
     static let signature = Data("Lexvane Backup\n".utf8)
     static let maximumSize = 256 * 1024 * 1024
     static let version: UInt8 = 7
@@ -35,6 +40,7 @@ struct StudyBackup: Codable, Sendable {
     var exposures: [Exposure] = []
     var unavailableAtExport: [String] = []
     var senses: [String]? = []
+    var livePlan: LivePlan?
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -74,14 +80,17 @@ extension StudyBackup {
     fileprivate func populate(_ db: OpaquePointer) throws {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
-            let date = Date(timeIntervalSinceReferenceDate: try decoder.singleValueContainer().decode(Double.self))
-            guard (.distantPast ... Date.distantFuture).contains(date) else { throw BackupFailure.replay }
-            return date
+            let seconds = try decoder.singleValueContainer().decode(Double.self)
+            // Raw legacy rows can fall just outside the compact codec's
+            // range. Still reject instants outside the calendar's usable range.
+            guard abs(seconds) <= 1_000_000_000_000 else { throw BackupFailure.replay }
+            return Date(timeIntervalSinceReferenceDate: seconds)
         }
         var version: String?
+        if let livePlan, !events.indices.contains(livePlan.index) { throw BackupFailure.replay }
         do { try StudyHistory(senses: senses ?? []).saveSenses(db) }
         catch { throw BackupFailure.replay }
-        for data in events {
+        for (index, data) in events.enumerated() {
             let event: StudyEvent
             do {
                 guard let first = try StudyHistory.decode(data, senses: senses ?? [], decoder: decoder).first else {
@@ -93,6 +102,18 @@ extension StudyBackup {
             if case .edition(let edition, _) = event { version = edition.version }
             guard version != nil else { throw BackupFailure.replay }
             try StudySession.insert(event, original: data, into: db)
+            if let livePlan, livePlan.index == index {
+                let order = try livePlan.ranking.encoded()
+                _ = try event.includingOrder(order)
+                try withStatement(db, sql: "INSERT INTO current_plan VALUES (1, last_insert_rowid(), ?)") { row in
+                    try order.withUnsafeBytes { bytes in
+                        defer { sqlite3_clear_bindings(row) }
+                        try check(sqlite3_bind_blob64(row, 1, bytes.baseAddress, UInt64(bytes.count), nil),
+                                  expected: SQLITE_OK, database: db)
+                        try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+                    }
+                }
+            }
         }
         guard version == catalogVersion else { throw BackupFailure.incompatible }
         try withStatement(db, sql: "INSERT INTO repeat_exposure (word, latest) VALUES (?, ?)") { statement in
@@ -151,7 +172,7 @@ private struct BackupReplay {
             }
             if question.mode == .card { try require(question.options.isEmpty) }
             else {
-                try require((2...8).contains(question.options.count) && question.options.contains(question.entry)
+                try require(question.options.count >= 2 && question.options.contains(question.entry)
                             && Set(question.options.map(\.id)).count == question.options.count)
             }
             if let duration = item.duration {
@@ -221,14 +242,9 @@ struct StudyStore: Sendable {
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
                     if let ranking = sqlite3_column_blob(statement, 1) {
                         let order = Data(bytes: ranking, count: Int(sqlite3_column_bytes(statement, 1)))
-                        let events = try StudyHistory.decode(data, senses: backup.senses ?? [], decoder: JSONDecoder())
-                        guard events.count == 1, let event = events.first else { throw BackupFailure.damaged }
-                        let encoder = JSONEncoder()
-                        encoder.outputFormatting = [.sortedKeys]
-                        backup.events.append(try encoder.encode(event.includingOrder(order)))
-                    } else {
-                        backup.events.append(data)
+                        backup.livePlan = try .init(index: backup.events.count, ranking: PlanOrder.decode(order))
                     }
+                    backup.events.append(data)
                 }
             }
             let repeats = """
