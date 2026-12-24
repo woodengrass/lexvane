@@ -1,5 +1,5 @@
 {
-  "caseDistinctHeadwords": {"IT": "it", "PIN": "pin", "STEM": "stem", "WHO": "who"},
+  "caseDistinctHeadwords": {"China": "china", "IT": "it", "March": "march", "May": "may", "PIN": "pin", "STEM": "stem", "WHO": "who"},
   "additionalForms": {
     "be": {"am": "verb"},
     "dry": {"dryer": "adjective"},
@@ -13,6 +13,7 @@
     "many": {"more": "adjective", "most": "adjective"},
     "mean": {"meaning": "verb", "means": "verb"},
     "meet": {"meeting": "verb"},
+    "Monday": {"Mon": "noun", "Mon.": "noun"},
     "much": {"more": "adjective", "most": "adjective"},
     "person": {"people": "noun"},
     "rise": {"rose": "verb"},
@@ -40,6 +41,7 @@
     "dressing": {"word": "dress", "part": "動詞"},
     "drier": {"word": "dry", "part": "形容詞"},
     "found": {"word": "find", "part": "動詞"},
+    "Latin": {"word": "Latin", "meaning": "拉丁文、拉丁語"},
     "learned": {"word": "learn"},
     "learnt": {"word": "learn"},
     "lower": {"word": "low", "meaning": "低的、少的（數值、程度或含量）"},
@@ -48,6 +50,7 @@
     "refreshments": {"word": "refreshment", "meaning": "茶點、點心和飲料（通常用複數）"},
     "saw": {"word": "see"},
     "thought": {"word": "think"},
+    "us": {"word": "we", "meaning": "我們（受格）"},
     "used": {"word": "use"}
   }
 }
