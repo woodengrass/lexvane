@@ -656,6 +656,38 @@ struct StudyHistory {
         }
     }
 
+    static func compactExamEdits(_ db: OpaquePointer) throws {
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        var scopes: [UUID: [ExamItem]] = [:]
+        var replacements: [(Int64, Data)] = []
+        try withStatement(db, sql: """
+            SELECT id, data FROM events
+            WHERE substr(data, 1, 8) = CAST('{"exam":' AS BLOB)
+               OR substr(data, 1, 14) = CAST('{"removeExam":' AS BLOB)
+            ORDER BY id
+            """) { row in
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { break }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard let blob = sqlite3_column_blob(row, 1) else { throw corrupt }
+                let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 1)))
+                switch try decoder.decode(StudyEvent.self, from: data) {
+                case .exam(let exam):
+                    if let delta = try StudyExamRevision.smallerEncoding(of: exam, previous: scopes[exam.id], than: data,
+                                                                         encoder: encoder) {
+                        replacements.append((sqlite3_column_int64(row, 0), delta))
+                    }
+                    scopes[exam.id] = exam.items
+                case .removeExam(let id):
+                    scopes.removeValue(forKey: id)
+                default: throw corrupt
+                }
+            }
+        }
+        for (id, data) in replacements { try replace(db, id: id, data: data) }
+    }
+
     // The marker is visible only inside the write transaction. Rollback
     // removes it if any of the replacements fail.
     static func preservingCheckpoint(_ db: OpaquePointer, _ body: (Int64?) throws -> Void) throws {

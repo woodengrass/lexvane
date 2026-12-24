@@ -728,6 +728,7 @@ enum StudyEvent: Codable {
     case phase(UUID, StudyPhase, Date)
     case slice(TimeSlice)
     case exam(StudyExam)
+    case examRevision(StudyExamRevision)
     case connectExamTerms(UUID, [ExamTermConnection])
     case removeExam(UUID)
     case unenrolled([String], Date, clearsPlans: Bool? = nil)
@@ -806,6 +807,7 @@ enum StudyEvent: Codable {
     var durations = DurationModel()
     private(set) var delayExperiment = ChoiceDelayExperiment()
     var exams: [StudyExam] = []
+    private var savedExamScopes: [UUID: [ExamItem]] = [:]
     private var activeExams: (from: Date, until: Date, deadlines: [String: Date], missing: Int)?
     var insights = StudyInsights()
     private var plannedDay: Date?
@@ -1089,6 +1091,7 @@ enum StudyEvent: Codable {
             }
             if converting {
                 try StudyHistory.retireExtraRounds(db, keepingLatest: true)
+                try StudyHistory.compactExamEdits(db)
                 try check(sqlite3_exec(db, "INSERT OR IGNORE INTO study_vacuum_pending VALUES (1)",
                                       nil, nil, nil), expected: SQLITE_OK, database: db)
             }
@@ -1191,6 +1194,10 @@ enum StudyEvent: Codable {
                 if !factsOnly, let lastOrder, chunk.index == count - 1, offset == events.count - 1 {
                     event = try decoded.includingOrder(lastOrder)
                 }
+                if case .examRevision(let revision) = event {
+                    guard let previous = savedExamScopes[revision.id] else { throw CocoaError(.fileReadCorruptFile) }
+                    event = try .exam(revision.applying(to: previous))
+                }
                 try validate?(self, event, factsOnly)
                 if factsOnly {
                     readFact(event)
@@ -1243,6 +1250,7 @@ enum StudyEvent: Codable {
         let feedback: Bool
         let paused: Set<Exercise.QuestionID>
         let exams: [StudyExam]
+        let savedExamScopes: [UUID: [ExamItem]]
         let insights: StudyInsights
         let delayExperiment: ChoiceDelayExperiment
         let plannedDay: Date?
@@ -1330,7 +1338,7 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
-        let state = CheckpointState(revision: 10, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
+        let state = CheckpointState(revision: 11, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
                    queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
@@ -1341,7 +1349,7 @@ enum StudyEvent: Codable {
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
                    answers: Array(answers.suffix(2)), feedback: feedback != nil, paused: paused,
-                   exams: exams, insights: insights, delayExperiment: delayExperiment,
+                   exams: exams, savedExamScopes: savedExamScopes, insights: insights, delayExperiment: delayExperiment,
                    plannedDay: plannedDay, comparisonDay: comparisonDay, needsPlan: needsPlan,
                    reasons: reasons, reviewLoad: reviewLoad, elapsed: elapsed, extraElapsed: extraElapsed,
                    completed: completed, extraCompleted: extraCompleted, extraDay: extraDay, extraRound: extraRound,
@@ -1377,7 +1385,7 @@ enum StudyEvent: Codable {
                 { try MemoryModel.restored(from: memoryData) },
                 { try DurationModel.restored(from: durationData) }
                ),
-                saved.revision == 10, saved.zone == calendar.timeZone.identifier,
+                saved.revision == 11, saved.zone == calendar.timeZone.identifier,
                 saved.retryGap == policy.retryGapWords else { return 0 }
             enroll(saved.activeEnrollment)
             for batch in saved.additions {
@@ -1406,6 +1414,7 @@ enum StudyEvent: Codable {
             self.durations = durations
             delayExperiment = saved.delayExperiment
             exams = saved.exams
+            savedExamScopes = saved.savedExamScopes
             insights = saved.insights
             plannedDay = saved.plannedDay
             comparisonDay = saved.comparisonDay
@@ -2299,7 +2308,11 @@ enum StudyEvent: Codable {
             try file.withEventInsert(db) { statement in
                 for event in events {
                     if case .suspended = event { try invalidateCheckpoint(db) }
-                    try Self.bindAndInsert(event, original: eventEncoder.encode(event), statement: statement, db: db)
+                    let full = try eventEncoder.encode(event)
+                    let delta = if case .exam(let exam) = event {
+                        try StudyExamRevision.smallerEncoding(of: exam, previous: savedExamScopes[exam.id], than: full, encoder: eventEncoder)
+                    } else { nil as Data? }
+                    try Self.bindAndInsert(event, original: delta ?? full, statement: statement, db: db)
                 }
             }
             if case .extraRound = event {
@@ -2648,8 +2661,9 @@ enum StudyEvent: Codable {
             }
         case .cancelComparison(let day):
             remember(.cancelComparison(day))
-        case .extraRound, .retiredExtraRound: break
+        case .extraRound, .retiredExtraRound, .examRevision: break
         case .exam(let exam):
+            savedExamScopes[exam.id] = exam.items
             applyExam(exam)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
         case .connectExamTerms(let id, let connections):
@@ -2658,6 +2672,7 @@ enum StudyEvent: Codable {
                 examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
             }
         case .removeExam(let id):
+            savedExamScopes.removeValue(forKey: id)
             applyExamRemoval(id)
             examEnrollmentIDs = Set(exams.flatMap { $0.items.compactMap(\.wordID) })
         case .added(let ids, _, _, let group):

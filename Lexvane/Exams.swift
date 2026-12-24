@@ -107,6 +107,66 @@ struct ExamProgress {
     }
 }
 
+// Diff against the last explicitly saved scope, before dictionary updates
+// resolve its IDs. This base is the same in current and historical replay.
+struct StudyExamRevision: Codable, Sendable {
+    let id: UUID
+    let name: String
+    let deadline: Date
+    let timeZoneID: String
+    let important: Bool?
+    let removed: [Int]
+    let inserted: [Insertion]
+
+    struct Insertion: Codable, Sendable {
+        let offset: Int
+        let item: ExamItem
+    }
+
+    init(_ exam: StudyExam, from previous: [ExamItem]) {
+        id = exam.id
+        name = exam.name
+        deadline = exam.deadline
+        timeZoneID = exam.timeZoneID
+        important = exam.important
+        let changes = exam.items.difference(from: previous)
+        removed = changes.removals.compactMap {
+            if case .remove(let offset, _, _) = $0 { return offset }
+            return nil
+        }
+        inserted = changes.insertions.compactMap {
+            if case .insert(let offset, let item, _) = $0 { return Insertion(offset: offset, item: item) }
+            return nil
+        }
+    }
+
+    func applying(to previous: [ExamItem]) throws -> StudyExam {
+        guard removed.allSatisfy(previous.indices.contains),
+              removed.count <= previous.count else { throw CocoaError(.fileReadCorruptFile) }
+        let newCount = previous.count - removed.count + inserted.count
+        guard inserted.allSatisfy({ (0..<newCount).contains($0.offset) }) else { throw CocoaError(.fileReadCorruptFile) }
+        let removals: [CollectionDifference<ExamItem>.Change] = removed.map {
+            .remove(offset: $0, element: previous[$0], associatedWith: nil)
+        }
+        let additions: [CollectionDifference<ExamItem>.Change] = inserted.map {
+            .insert(offset: $0.offset, element: $0.item, associatedWith: nil)
+        }
+        guard let changes = CollectionDifference(removals + additions),
+              let items = previous.applying(changes) else { throw CocoaError(.fileReadCorruptFile) }
+        return StudyExam(id: id, name: name, deadline: deadline, timeZoneID: timeZoneID, items: items, important: important)
+    }
+
+    static func smallerEncoding(of exam: StudyExam, previous: [ExamItem]?, than full: Data,
+                                encoder: JSONEncoder) throws -> Data? {
+        guard let previous else { return nil }
+        let data = try encoder.encode(StudyEvent.examRevision(StudyExamRevision(exam, from: previous)))
+        guard data.count < full.count else { return nil }
+        guard case .examRevision(let revision) = try JSONDecoder().decode(StudyEvent.self, from: data),
+              try revision.applying(to: previous) == exam else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+}
+
 struct ExamScope {
     struct Draft {
         let rows: [Catalog.ImportRow]

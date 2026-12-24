@@ -12,6 +12,7 @@ private extension StudyEvent {
         switch self {
         case .added(let ids, _, _, _): ids
         case .exam(let exam): exam.items.compactMap(\.wordID)
+        case .examRevision(let revision): revision.inserted.compactMap(\.item.wordID)
         case .connectExamTerms(_, let connections): connections.compactMap(\.wordID)
         default: []
         }
