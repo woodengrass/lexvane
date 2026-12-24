@@ -1,6 +1,65 @@
 import Compression
 import Foundation
 import SQLite3
+import Synchronization
+
+// These are disposable, digest-checked local caches. Split only the large
+// per-sense dictionaries so opening one is not gated by a single decoder.
+enum StudyCheckpoint {
+    static let compact = CodingUserInfoKey(rawValue: "studyCheckpoint")!
+
+    private static func parallel<T: Sendable, U: Sendable>(
+        _ parts: [T], _ work: @Sendable (T) throws -> U
+    ) throws -> [U] {
+        let results = Mutex<[Int: Result<U, Error>]>([:])
+        DispatchQueue.concurrentPerform(iterations: parts.count) { i in
+            let result = Result { try work(parts[i]) }
+            results.withLock { $0[i] = result }
+        }
+        return try results.withLock { values in try parts.indices.map { try values[$0]!.get() } }
+    }
+
+    static func encode<Model: Codable, Key: Codable & Hashable & Sendable, Value: Codable & Sendable>(
+        _ model: Model, splitting field: WritableKeyPath<Model, [Key: Value]>
+    ) throws -> Data {
+        let members = model[keyPath: field]
+        if members.count < 256 { return try JSONEncoder().encode(model) }
+        var core = model
+        core[keyPath: field] = [:]
+        var groups = Array(repeating: [Key: Value](), count: min(16, members.count / 256))
+        for (i, pair) in members.enumerated() { groups[i % groups.count][pair.key] = pair.value }
+        let chunks = try parallel(groups) { group in
+            let encoder = JSONEncoder()
+            encoder.userInfo[compact] = true
+            return try encoder.encode(group)
+        }
+        var data = try JSONEncoder().encode(core)
+        for chunk in chunks {
+            data.append(10)
+            data.append(chunk)
+        }
+        return Data([0]) + (try (data as NSData).compressed(using: .zlib) as Data)
+    }
+
+    static func decode<Model: Codable, Key: Codable & Hashable & Sendable, Value: Codable & Sendable>(
+        _ stored: Data, splitting field: WritableKeyPath<Model, [Key: Value]>
+    ) throws -> Model {
+        if stored.first != 0 { return try JSONDecoder().decode(Model.self, from: stored) }
+        let data = try (stored.dropFirst() as NSData).decompressed(using: .zlib) as Data
+        let parts = data.split(separator: 10)
+        guard parts.count >= 2 else { throw CocoaError(.fileReadCorruptFile) }
+        var result = try JSONDecoder().decode(Model.self, from: parts[0])
+        let chunks = try parallel(Array(parts.dropFirst())) { part in
+            try JSONDecoder().decode([Key: Value].self, from: part)
+        }
+        var members = [Key: Value](minimumCapacity: chunks.reduce(0) { $0 + $1.count })
+        for chunk in chunks {
+            try members.merge(chunk) { _, _ in throw CocoaError(.fileReadCorruptFile) }
+        }
+        result[keyPath: field] = members
+        return result
+    }
+}
 
 /// The codes below name the *original* senses, including ones no longer
 /// shipped. Catalog replacements apply only when the learner model replays.
@@ -59,7 +118,7 @@ struct StudyHistory {
     private static let limit = 1_048_576
 
     // Bound decompression before allocating: these pages can also arrive from Files.
-    private static func pack(_ bytes: Data) throws -> Data {
+    static func pack(_ bytes: Data, limit: Int = limit) throws -> Data {
         guard !bytes.isEmpty, bytes.count <= limit else { throw corrupt }
         var result = Data(count: bytes.count + 256)
         let n = result.withUnsafeMutableBytes { output in
@@ -75,7 +134,7 @@ struct StudyHistory {
         return header.data
     }
 
-    private static func unpack(_ data: Data) throws -> Data {
+    static func unpack(_ data: Data, limit: Int = limit) throws -> Data {
         var header = Reader(data: data)
         guard try header.byte() == 0 else { throw corrupt }
         let size = try header.int()
@@ -307,14 +366,27 @@ struct StudyHistory {
     static func decode(_ data: Data, senses: [String], decoder: JSONDecoder) throws -> [StudyEvent] {
         guard packed(data) else { return [try decoder.decode(StudyEvent.self, from: data)] }
         let bytes = try unpack(data)
-        if bytes.first == 123 {
-            let event = try decoder.decode(StudyEvent.self, from: bytes)
-            return [try recodePlan(event) { key in
-                guard let index = Int(key), senses.indices.contains(index) else { throw corrupt }
-                return senses[index]
-            }]
-        }
         var r = Reader(data: bytes)
+        if bytes.first == 0 {
+            _ = try r.byte()
+            func order() throws -> [String] {
+                let n = try r.int()
+                guard (0...min(bytes.count - r.offset, senses.count)).contains(n) else { throw corrupt }
+                return try (0..<n).map { _ in try r.item(senses) }
+            }
+            let fixed = try order(), candidate = try order()
+            var seen = Set<String>()
+            let ids = (fixed + candidate).filter { seen.insert($0).inserted }
+            let forward = try ids.map { _ in try r.number() }
+            var ratios: [String: RetentionPlan.Ratios] = [:]
+            for (id, value) in zip(ids, forward) { ratios[id] = try .init(forward: value, reverse: r.number()) }
+            let event = try decoder.decode(StudyEvent.self, from: bytes.dropFirst(r.offset))
+            guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else {
+                throw corrupt
+            }
+            comparison.restoreOrders(fixed: fixed, candidate: candidate, ratios: ratios)
+            return [.planned(day: day, order: nil, target: count, load: load, comparison: comparison, keepProgress: keep, open: open)]
+        }
         var version = ""
         var question: Presentation?
         var result: [StudyEvent] = []
@@ -405,12 +477,25 @@ struct StudyHistory {
         return result
     }
 
-    private static func recodePlan(_ event: StudyEvent, _ transform: (String) throws -> String) throws -> StudyEvent {
-        guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else {
-            throw corrupt
+    private mutating func encodePlan(_ event: StudyEvent) throws -> Data? {
+        guard case .planned(let day, nil, let count, nil, let load, var comparison?, let keep, let open) = event else { return nil }
+        let (fixed, candidate, ratios) = comparison.takeOrders()
+        var seen = Set<String>()
+        let ids = (fixed + candidate).filter { seen.insert($0).inserted }
+        guard ids.count == ratios.count, ids.allSatisfy({ ratios[$0] != nil }),
+              fixed.count <= ids.count, candidate.count <= ids.count else { return nil }
+        var w = Writer()
+        w.byte(0)
+        for order in [fixed, candidate] {
+            w.int(order.count)
+            for id in order { w.int(code(id)) }
         }
-        try comparison.recode(transform)
-        return .planned(day: day, order: nil, target: count, load: load, comparison: comparison, keepProgress: keep, open: open)
+        for id in ids { w.number(ratios[id]!.forward) }
+        for id in ids { w.number(ratios[id]!.reverse) }
+        let header = StudyEvent.planned(day: day, order: nil, target: count, load: load,
+                                        comparison: comparison, keepProgress: keep, open: open)
+        w.data.append(try JSONEncoder().encode(header))
+        return w.data.count <= Self.limit ? try Self.pack(w.data) : nil
     }
 
     static func replace(_ db: OpaquePointer, id: Int64, data: Data) throws {
@@ -489,9 +574,7 @@ struct StudyHistory {
                 try finish(id)
             case .planned(_, nil, _, nil, _, .some, _, _):
                 try barrier()
-                let numbered = try recodePlan(event) { String(history.code($0)) }
-                let json = try JSONEncoder().encode(numbered)
-                if json.count <= limit { try replace(db, id: id, data: pack(json)) }
+                if let data = try history.encodePlan(event) { try replace(db, id: id, data: data) }
             default:
                 try barrier()
             }

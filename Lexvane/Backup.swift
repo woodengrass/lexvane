@@ -38,7 +38,9 @@ struct StudyBackup: Codable, Sendable {
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let payload = try encoder.encode(self)
+        let json = try encoder.encode(self)
+        guard json.count <= Self.maximumSize else { throw BackupFailure.tooLarge }
+        let payload = try StudyHistory.pack(json, limit: Self.maximumSize)
         var data = Self.signature
         data.append(Self.version)
         data.append(contentsOf: SHA256.hash(data: payload))
@@ -59,7 +61,10 @@ extension StudyBackup {
         let digest = body.dropFirst().prefix(SHA256.byteCount)
         let payload = body.dropFirst(1 + SHA256.byteCount)
         guard digest.elementsEqual(SHA256.hash(data: payload)) else { throw BackupFailure.damaged }
-        do { self = try JSONDecoder().decode(Self.self, from: payload) }
+        do {
+            let json = try version == 6 ? payload : StudyHistory.unpack(Data(payload), limit: Self.maximumSize)
+            self = try JSONDecoder().decode(Self.self, from: json)
+        }
         catch { throw BackupFailure.damaged }
         guard !catalogVersion.isEmpty else { throw BackupFailure.incompatible }
         guard version == 6 || senses != nil else { throw BackupFailure.damaged }

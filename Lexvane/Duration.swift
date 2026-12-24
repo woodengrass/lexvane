@@ -173,6 +173,8 @@ struct DurationModel: Codable, Sendable {
     }
 
     private var buckets: [Group: Bucket] = [:]
+    func checkpoint() throws -> Data { try StudyCheckpoint.encode(self, splitting: \.buckets) }
+    static func restored(from data: Data) throws -> Self { try StudyCheckpoint.decode(data, splitting: \.buckets) }
 
     private func groups(_ mode: Exercise.Mode, _ direction: Exercise.Direction, _ display: DurationEstimate.Display,
                         _ first: Bool, _ prompt: Int, _ answer: Int, _ id: String) -> [Group] {

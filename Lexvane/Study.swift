@@ -631,6 +631,16 @@ struct ReviewEvidence: Codable {
 private struct PlanOrder: Codable {
     let ids: [String]
     var reasons: [String: String]
+
+    func encoded() throws -> Data {
+        let raw = try JSONEncoder().encode(self)
+        return Data([0]) + (try (raw as NSData).compressed(using: .lz4) as Data)
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        let json = try data.first == 0 ? (data.dropFirst() as NSData).decompressed(using: .lz4) as Data : data
+        return try JSONDecoder().decode(Self.self, from: json)
+    }
 }
 
 extension StudyEvent {
@@ -639,7 +649,7 @@ extension StudyEvent {
         guard case .planned(let day, nil, let target, nil, let load, let comparison, let keep?, let open) = self else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let order = try JSONDecoder().decode(PlanOrder.self, from: data)
+        let order = try PlanOrder.decode(data)
         return .planned(day: day, order: order.ids, target: target, reasons: order.reasons,
                         load: load, comparison: comparison, keepProgress: keep, open: open)
     }
@@ -1093,8 +1103,8 @@ enum StudyEvent: Codable {
         do {
             let (core, memory, durations) = try Self.checkpointWork(
                 { try Self.checkpointSegment(state.core) },
-                { try Self.checkpointSegment(state.memory) },
-                { try Self.checkpointSegment(state.durations) }
+                { try state.memory.checkpoint() },
+                { try state.durations.checkpoint() }
             )
             // One write and one digest keep the independently encoded rows tied to the same event.
             let digest = Self.checkpointDigest(event: event, segments: [core, memory, durations])
@@ -1282,13 +1292,13 @@ enum StudyEvent: Codable {
         for (id, membership) in additions {
             batches[membership.batch, default: [:]][id] = membership.sequence
         }
-        let state = CheckpointState(revision: 9, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
+        let state = CheckpointState(revision: 10, zone: calendar.timeZone.identifier, retryGap: policy.retryGapWords,
                    queue: queue.map(\.id), index: index,
                    activeEnrollment: enrolledWords.map(\.id), additions: batches.map { SavedBatch(id: $0.key, sequences: $0.value) },
                    additionSequence: additionSequence,
                    examEnrollmentIDs: examEnrollmentIDs,
-                    excludedAnswers: Set(answers.suffix(2).map(\.presentationID).filter(excludedAnswers.contains)),
-                    seenCorrections: seenCorrections,
+                   excludedAnswers: Set(answers.suffix(2).map(\.presentationID).filter(excludedAnswers.contains)),
+                   seenCorrections: seenCorrections,
                    pendingCorrections: pendingCorrections, hasLookupHistory: hasLookupHistory,
                    retries: retries, priority: priority, nextPriority: nextPriority,
                    recent: recent.map(\.id), lastOpened: lastOpened, answerCount: answerCount,
@@ -1325,11 +1335,11 @@ enum StudyEvent: Codable {
             guard let memoryData = data(2), let durationData = data(3),
                Self.checkpointDigest(event: event, segments: [core, memoryData, durationData]) == digest,
                let (saved, memory, durations) = try? Self.checkpointWork(
-                 { try Self.readCheckpoint(CheckpointState.self, from: core) },
-                 { try Self.readCheckpoint(MemoryModel.self, from: memoryData) },
-                 { try Self.readCheckpoint(DurationModel.self, from: durationData) }
+                { try Self.readCheckpoint(CheckpointState.self, from: core) },
+                { try MemoryModel.restored(from: memoryData) },
+                { try DurationModel.restored(from: durationData) }
                ),
-                saved.revision == 9, saved.zone == calendar.timeZone.identifier,
+                saved.revision == 10, saved.zone == calendar.timeZone.identifier,
                 saved.retryGap == policy.retryGapWords else { return 0 }
             enroll(saved.activeEnrollment)
             for batch in saved.additions {
@@ -1774,7 +1784,7 @@ enum StudyEvent: Codable {
         let ranking = PlanOrder(ids: order, reasons: reasons)
         let event = StudyEvent.planned(day: plan.savedDay(day), order: nil, target: count, load: decisions.first?.load,
                                        comparison: comparison, keepProgress: keepProgress, open: keepProgress ? nil : open)
-        return Schedule(event: event, queue: ranked, reasons: reasons, ranking: try JSONEncoder().encode(ranking),
+        return Schedule(event: event, queue: ranked, reasons: reasons, ranking: try ranking.encoded(),
                         hasLookup: reasons.values.contains { $0.contains("查詢") },
                         newWordCosts: (policy.choiceDelaySeconds, reusable))
     }
@@ -1807,9 +1817,9 @@ enum StudyEvent: Codable {
                 if result == SQLITE_DONE { break }
                 try check(result, expected: SQLITE_ROW, database: db)
                 guard let bytes = sqlite3_column_blob(statement, 1) else { throw CocoaError(.fileReadCorruptFile) }
-                var order = try decoder.decode(PlanOrder.self, from: Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1))))
+                var order = try PlanOrder.decode(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1))))
                 order.reasons = order.reasons.mapValues { $0.contains("查詢") ? "一般複習" : $0 }
-                rankings.append((sqlite3_column_int64(statement, 0), try encoder.encode(order)))
+                rankings.append((sqlite3_column_int64(statement, 0), try order.encoded()))
             }
         }
         // Preserve a break in an unfinished trial without keeping the lookup or its date.
