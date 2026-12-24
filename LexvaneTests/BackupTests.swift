@@ -20,6 +20,44 @@ final class BackupTests: XCTestCase {
         StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
     }
 
+    func testLegacyHistoryKeepsAnAttemptThatCannotRoundTripThroughPacking() throws {
+        let source = store("odd-day")
+        let session = try source.open()
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let oddDay = StudyDay(start: day.start, offset: 86401)
+        let entry = words[0]
+        let exercise = Exercise(entry: entry, mode: .card, direction: .englishToChinese, options: [])
+        let events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: StudyEdition.currentBuild), date),
+            .added([entry.id], day: day, target: 2, batch: .dictionary(day.start)),
+            .planned(day: day, order: [entry.id, entry.id], target: 2)
+        ] + [oddDay, day].flatMap { saved -> [StudyEvent] in
+            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                                 date: date, delaySeconds: 0, day: saved)
+            return [.shown(p), .revealed(p.id, Reveal(date: date, manual: true)),
+                    .rated(p.id, familiar: true, gap: nil, date, day: saved)]
+        }
+        var legacy = StudyBackup(catalogVersion: source.catalog.version)
+        legacy.senses = nil
+        legacy.events = try events.map { try JSONEncoder().encode($0) }
+        try session.file.withDatabase { db in
+            try check(sqlite3_exec(db, """
+                DELETE FROM events; DROP TABLE study_senses;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            for event in events { try StudySession.insert(event, into: db) }
+        }
+        _ = try source.open(history: .recent)
+        XCTAssertEqual(try source.open().step, 2)
+        XCTAssertTrue(try StudyBackup(data: source.export()).events.contains(legacy.events[3]))
+
+        let destination = store("restore-odd-day")
+        let current = try destination.open()
+        let prepared = try destination.prepare(legacy)
+        try destination.install(prepared, replacing: current)
+        XCTAssertEqual(try destination.open().step, 2)
+    }
+
     func testHistoryConversionRollsBackAndRetriesWithTheOriginalQuestionAndPlan() throws {
         let source = store("conversion")
         try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
