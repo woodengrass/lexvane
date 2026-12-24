@@ -837,22 +837,24 @@ final class LexvaneTests: XCTestCase {
         }
         let words = groups.flatMap { $0 }
         let catalog = Catalog(words: words, version: "test")
+        let weekdays = groups[0]
+        let unseen = weekdays[3]
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         var memory = MemoryModel()
-        for word in words { memory.expose(word.id, at: date) }
+        for word in words where word != unseen { memory.expose(word.id, at: date) }
         let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(words.map(\.id)),
                                              exams: [], memory: memory, at: date)
-        let weekdays = groups[0]
-        var newLearner = MemoryModel()
-        for word in weekdays.dropLast() { newLearner.expose(word.id, at: date) }
+        let beforeExposure = candidates.snapshot(memory: memory, at: date)
+        memory.expose(unseen.id, at: date)
+        let afterExposure = candidates.snapshot(memory: memory, at: date)
         for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
             let firstCard = Exercise.make(entry: weekdays[0], words: words, step: 0, mode: .choice, direction: direction,
-                                          scope: candidates.snapshot(memory: newLearner, at: date))
+                                          scope: beforeExposure)
             XCTAssertEqual(firstCard.mode, .card, "Don't use unseen distractors for \(direction)")
             for group in groups {
                 let target = group[0]
                 let question = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
-                                             scope: candidates.snapshot(memory: memory, at: date))
+                                             scope: afterExposure)
                 XCTAssertEqual(Set(question.options.map(\.id)), Set(group.map(\.id)), "\(target.word) \(direction)")
                 let enrolled = [target] + words.filter { !group.contains($0) }
                 var sparseMemory = MemoryModel()
