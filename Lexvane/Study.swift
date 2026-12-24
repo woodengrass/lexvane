@@ -738,6 +738,7 @@ enum StudyEvent: Codable {
 @Observable final class StudySession {
     let catalog: Catalog
     @ObservationIgnored var file: SQLiteFile
+    private let eventEncoder = JSONEncoder()
     private let entries: [String: StudyWord]
     private(set) var enrolled: Set<String> = []
     private(set) var queue: [StudyWord] = []
@@ -2273,11 +2274,14 @@ enum StudyEvent: Codable {
         }
         if let revision { events.append(revision.event) }
         guard !events.isEmpty else { return }
+        // Even an uninterrupted practice session keeps only a short raw tail.
+        let pack = if case .shown = event { step - lastCompaction >= 128 } else { false }
         try file.withDatabase { db in
+            if pack { try compact(db) }
             try file.withEventInsert(db) { statement in
                 for event in events {
                     if case .suspended = event { try invalidateCheckpoint(db) }
-                    try Self.bindAndInsert(event, original: nil, statement: statement, db: db)
+                    try Self.bindAndInsert(event, original: eventEncoder.encode(event), statement: statement, db: db)
                 }
             }
             if let revision {
@@ -2292,6 +2296,7 @@ enum StudyEvent: Codable {
                 }
             }
         }
+        if pack { lastCompaction = step }
         events.forEach(apply)
         newWordCosts = revision?.newWordCosts
         generation += 1
