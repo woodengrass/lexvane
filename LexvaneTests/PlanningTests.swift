@@ -417,7 +417,7 @@ final class PlanningTests: XCTestCase {
 
     func testIntrinsicLettersThatRevealTheAnswerUseCardsInBothDirections() {
         let shirt = option("T-shirt", "T 恤")
-        let pool = [shirt, option("car", "汽車"), option("book", "書"), option("dog", "狗")]
+        let pool = [shirt, option("China", "中國"), option("Japan", "日本"), option("Korea", "韓國")]
         let catalog = Catalog(words: pool, version: "intrinsic letter")
         for direction in [Exercise.Direction.englishToChinese, .chineseToEnglish] {
             let saved = Exercise(entry: shirt, mode: .choice, direction: direction, options: pool)
@@ -428,7 +428,7 @@ final class PlanningTests: XCTestCase {
     }
 
     func testEnglishOptionsShareInitialAndLengthWhenPossible() {
-        let entry = option("Delta", "三角洲")
+        let entry = option("delta", "三角洲")
         let peers = ["dance", "debut", "delay", "depth", "diary", "doubt", "draft", "dream"]
         let others = ["cable", "camel", "cargo", "chair", "cloud", "day", "development"]
         let catalog = (others + peers).map { option($0, "義\($0)") } + [entry]

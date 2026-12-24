@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 enum ChoiceSpelling: Hashable {
-    case word, abbreviation, uppercaseAbbreviation
+    case word, capitalizedWord, abbreviation, capitalizedAbbreviation, uppercaseAbbreviation
 
     init(_ spelling: String) {
         // Unit symbols and time labels stay in lowercase even on their own.
@@ -10,8 +10,9 @@ enum ChoiceSpelling: Hashable {
             self = .abbreviation
             return
         }
+        let capitalized = spelling.first(where: \.isLetter)?.isUppercase == true
         guard !spelling.contains(where: \.isWhitespace) else {
-            self = .word
+            self = capitalized ? .capitalizedWord : .word
             return
         }
         let letters = spelling.filter { $0.isASCII && $0.isLetter }
@@ -19,13 +20,29 @@ enum ChoiceSpelling: Hashable {
         if !letters.isEmpty && letters.allSatisfy(\.isUppercase) && (letters.count >= 2 || hasDigit) {
             self = .uppercaseAbbreviation
         } else if letters.filter(\.isUppercase).count >= 2 || (letters.count >= 2 && spelling.hasSuffix(".")) {
-            self = .abbreviation
+            self = capitalized ? .capitalizedAbbreviation : .abbreviation
         } else {
-            self = .word
+            self = capitalized ? .capitalizedWord : .word
         }
     }
 
     private static let lowercaseAbbreviations: Set<String> = ["am", "pm", "km", "kg", "cm", "mm", "mph"]
+
+    var withoutInitialCase: Self {
+        switch self {
+        case .capitalizedWord: .word
+        case .capitalizedAbbreviation: .abbreviation
+        default: self
+        }
+    }
+
+    var capitalizedPeer: Self? {
+        switch self {
+        case .word: .capitalizedWord
+        case .abbreviation: .capitalizedAbbreviation
+        default: nil
+        }
+    }
 }
 
 struct ChoicePool: Hashable {
@@ -186,8 +203,34 @@ struct Exercise: Codable, Equatable {
         let exam = scope.flatMap { current in
             current.candidates.exams[entry.id]?.first { $0.deadline > current.date }?.index
         }
-        let index = exam ?? scope?.candidates.familiar ?? cache?.index(for: words) ?? OptionIndex(words)
-        guard let pool = index.byPool[entry.choicePool], pool.count >= choiceCount - 1 else { return nil }
+        let familiar = scope?.candidates.familiar ?? cache?.index(for: words) ?? OptionIndex(words)
+        let index = exam ?? familiar
+        let entryPool = entry.choicePool
+        if let capitalized = entryPool.spelling.capitalizedPeer,
+           familiar.byPool[ChoicePool(part: entryPool.part, spelling: capitalized)] != nil {
+            // Preserve the original lowercase draw whenever it already has no case clue.
+            let previousFamiliar = familiar.withoutInitialCase()
+            let previousExam = exam?.withoutInitialCase()
+            if let previous = draw(entry: entry, words: words, step: step, seed: seed, choiceCount: choiceCount,
+                                   direction: direction, index: previousExam ?? previousFamiliar,
+                                   familiar: previousFamiliar, exam: previousExam, scope: scope, personalize: personalize,
+                                   { _, target, indices, random -> Result? in
+                guard indices.allSatisfy({ index.options[$0].spelling == entryPool.spelling }) else { return nil }
+                return result(index, target, indices, &random)
+            }) {
+                return previous
+            }
+        }
+        return draw(entry: entry, words: words, step: step, seed: seed, choiceCount: choiceCount, direction: direction,
+                    index: index, familiar: familiar, exam: exam, scope: scope, personalize: personalize, result)
+    }
+
+    private static func draw<Result>(entry: StudyWord, words: [StudyWord], step: Int, seed: UInt64,
+                                     choiceCount: Int, direction: Direction, index: OptionIndex,
+                                     familiar: OptionIndex, exam: OptionIndex?, scope: Scope?, personalize: Bool,
+                                     _ result: (OptionIndex, Option, UnsafeBufferPointer<Int>, inout Generator) -> Result?)
+        -> Result? {
+        guard let pool = index.pool(for: entry), pool.count >= choiceCount - 1 else { return nil }
         let target: Option
         let related: ArraySlice<Int>
         let position = index.positions[entry.id]
@@ -218,9 +261,7 @@ struct Exercise: Codable, Equatable {
             func finish(_ count: Int) -> Result? {
                 if let scope, let row = catalogRow {
                     let practice = scope.practiceState(row, english: english)
-                    let complete = count == selected.count && selected.allSatisfy {
-                        scope.candidates.available($0, at: scope.date, exposures: scope.memory.exposures)
-                    }
+                    let complete = count == selected.count && selected.allSatisfy { scope.available($0, in: index) }
                     let safe = complete && selected.allSatisfy { scope.practiceState($0, english: english) == practice }
                         && scope.balanced(row, peers: selected)
                     if personalize || !safe,
@@ -229,8 +270,8 @@ struct Exercise: Codable, Equatable {
                         return preferred
                     }
                     if !safe {
-                        guard let group = scope.match(row, pool: pool, exam: exam, direction: direction, practice: practice,
-                                                      count: selected.count, random: &random) else { return nil }
+                        guard let group = scope.match(row, index: familiar, pool: pool, exam: exam, direction: direction,
+                                                      practice: practice, count: selected.count, random: &random) else { return nil }
                         for slot in selected.indices { selected[slot] = group[slot] }
                     }
                 } else if count != selected.count { return nil }
@@ -380,6 +421,14 @@ struct Exercise: Codable, Equatable {
         fileprivate let date: Date
         fileprivate let memory: MemoryModel
 
+        fileprivate func available(_ row: Int, in index: OptionIndex) -> Bool {
+            // Newly enrolled capitalized words enter the pool after the learner sees them.
+            if index.options[row].spelling == .capitalizedWord && memory.exposures[index.words[row].id] == nil {
+                return false
+            }
+            return candidates.available(row, at: date, exposures: memory.exposures)
+        }
+
         // A different sense may display the same word or gloss. A matching
         // peer must agree both on the actual sense and on the visible label.
         fileprivate enum PracticeState { case practiced, otherSense, fresh }
@@ -465,7 +514,7 @@ struct Exercise: Codable, Equatable {
                 return (0.05 * log2(rate), false, false)
             }
             guard let answer = familiarity(target) else { return nil }
-            let pool = index.byPool[index.words[target].choicePool]!
+            let pool = index.pool(for: index.words[target])!
             let english = direction == .chineseToEnglish
             func length(_ row: Int) -> Int {
                 english ? index.options[row].englishLength : index.options[row].chineseLength
@@ -483,7 +532,7 @@ struct Exercise: Codable, Equatable {
                 rows.swapAt(last, Int.random(in: 0...last, using: &draw))
                 let i = rows[last]
                 guard i != target, range.contains(length(i)),
-                      candidates.available(i, at: date, exposures: memory.exposures),
+                      available(i, in: index),
                       let peer = familiarity(i), peer.scored == answer.scored else { continue }
                 sample.append((i, peer.score, peer.awaitingScore))
                 // Bound sorting work even for the most common noun lengths.
@@ -557,14 +606,13 @@ struct Exercise: Codable, Equatable {
         // Search only when the usual rotation cannot supply a matching set.
         // At most one slot may come from outside the exam. The answer
         // must have a practice peer inside the exam even then.
-        fileprivate func match(_ row: Int, pool: OptionIndex.Pool, exam: OptionIndex?, direction: Direction, practice: PracticeState,
+        fileprivate func match(_ row: Int, index: OptionIndex, pool: OptionIndex.Pool, exam: OptionIndex?, direction: Direction, practice: PracticeState,
                                 count: Int, random: inout Generator) -> [Int]? {
-            let index = candidates.familiar
             let options = index.options
             let target = options[row]
             let english = direction == .chineseToEnglish
             let length = english ? target.englishLength : target.chineseLength
-            let all = index.byPool[index.words[row].choicePool]!
+            let all = index.pool(for: index.words[row])!
             let inside = exam == nil ? nil : Set(pool.rows)
             var matching = [Int](), other = [Int]()
             var initials = Set<Character?>()
@@ -574,7 +622,7 @@ struct Exercise: Codable, Equatable {
             let bands = english ? all.englishSenses : all.allChinese
             for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
                 for i in band.rows.shuffled(using: &random) {
-                    guard i != row, candidates.available(i, at: date, exposures: memory.exposures),
+                    guard i != row, available(i, in: index),
                           index.compatible(i, row, english: english) else { continue }
                     if count == 3 { experiences[i] = experience(i) }
                     if practiceState(i, english: english) == practice {
@@ -803,6 +851,29 @@ struct Exercise: Codable, Equatable {
         let positions: [String: Int]
         let neighbors: [Int]
         private let forms, senses: [String: [Int]]
+        private let matchingCase: Bool
+        private let subset: (base: OptionIndex, ids: Set<String>)?
+        private let original = Mutex<OptionIndex?>(nil)
+
+        private static func poolKey(_ word: StudyWord, matchingCase: Bool) -> ChoicePool {
+            let pool = word.choicePool
+            return matchingCase ? pool : ChoicePool(part: pool.part, spelling: pool.spelling.withoutInitialCase)
+        }
+
+        func pool(for entry: StudyWord) -> Pool? { byPool[Self.poolKey(entry, matchingCase: matchingCase)] }
+
+        func withoutInitialCase() -> OptionIndex {
+            original.withLock { stored in
+                if let stored { return stored }
+                let index = if let subset {
+                    OptionIndex(subset.base.withoutInitialCase(), ids: subset.ids)
+                } else {
+                    OptionIndex(words, matchingCase: false)
+                }
+                stored = index
+                return index
+            }
+        }
 
         // English labels don't reveal which sense was sampled.
         func spellingsOverlap(_ i: Int, _ j: Int) -> Bool {
@@ -965,6 +1036,8 @@ struct Exercise: Codable, Equatable {
         }
 
         init(_ base: OptionIndex, ids: Set<String>) {
+            matchingCase = base.matchingCase
+            subset = (base, ids)
             words = base.words
             options = base.options
             positions = base.positions
@@ -972,7 +1045,9 @@ struct Exercise: Codable, Equatable {
             forms = base.forms
             senses = base.senses
             let rows = ids.compactMap { base.positions[$0] }.sorted()
-            byPool = Self.pools(Dictionary(grouping: rows) { base.words[$0].choicePool }, options: base.options)
+            byPool = Self.pools(Dictionary(grouping: rows) {
+                Self.poolKey(base.words[$0], matchingCase: base.matchingCase)
+            }, options: base.options)
         }
 
         private static func pools(_ groups: [ChoicePool: [Int]], options: [Option]) -> [ChoicePool: Pool] {
@@ -1000,8 +1075,10 @@ struct Exercise: Codable, Equatable {
             return pools
         }
 
-        init(_ words: [StudyWord]) {
+        init(_ words: [StudyWord], matchingCase: Bool = true) {
             self.words = words
+            self.matchingCase = matchingCase
+            subset = nil
             var keys: [(forms: [String], senses: [String])] = []
             keys.reserveCapacity(words.count)
             var options: [Option] = []
@@ -1016,6 +1093,7 @@ struct Exercise: Codable, Equatable {
                 let key = Keys(word)
                 var option = key.option
                 option.id = i
+                if !matchingCase { option.spelling = option.spelling.withoutInitialCase }
                 keys.append((key.forms, key.senses))
                 options.append(option)
                 positions[word.id] = i
@@ -1027,7 +1105,7 @@ struct Exercise: Codable, Equatable {
             if positions.count != words.count {
                 for i in words.indices { options[i].id = positions[words[i].id]! }
             }
-            let groups = Dictionary(grouping: words.indices, by: { words[$0].choicePool })
+            let groups = Dictionary(grouping: words.indices) { Self.poolKey(words[$0], matchingCase: matchingCase) }
             for rows in groups.values {
                 for family in Dictionary(grouping: rows, by: { keys[$0].forms.first }).values where family.count > 1 {
                     for i in family { options[i].spellingSenses = family }
@@ -1127,7 +1205,7 @@ struct Exercise: Codable, Equatable {
         let initial: Character?
         let hasSemicolon: Bool
         let revealsAnswer: Bool
-        let spelling: ChoiceSpelling
+        var spelling: ChoiceSpelling
         let englishLength: Int
         let chineseLength: Int
 

@@ -854,11 +854,13 @@ final class LexvaneTests: XCTestCase {
                 let question = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
                                              scope: candidates.snapshot(memory: memory, at: date))
                 XCTAssertEqual(Set(question.options.map(\.id)), Set(group.map(\.id)), "\(target.word) \(direction)")
-                let others = words.filter { !group.contains($0) }
-                let sparse = Exercise.Candidates(catalog: catalog, enrolled: Set(([target] + others).map(\.id)),
-                                                 exams: [], memory: memory, at: date)
+                let enrolled = [target] + words.filter { !group.contains($0) }
+                var sparseMemory = MemoryModel()
+                for word in enrolled { sparseMemory.expose(word.id, at: date) }
+                let sparse = Exercise.Candidates(catalog: catalog, enrolled: Set(enrolled.map(\.id)),
+                                                 exams: [], memory: sparseMemory, at: date)
                 let fallback = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
-                                             scope: sparse.snapshot(memory: memory, at: date))
+                                              scope: sparse.snapshot(memory: sparseMemory, at: date))
                 XCTAssertEqual(fallback.mode, .card, "\(target.word) \(direction)")
             }
         }

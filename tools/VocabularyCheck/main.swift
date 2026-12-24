@@ -231,7 +231,11 @@ private func check(_ path: String) throws {
             if question.mode == .card {
                 let cause: String
                 if poolCounts[word.choicePool, default: 0] < count {
-                    cause = word.choicePool.spelling == .word ? "同詞性義項不足" : "同詞性縮寫義項不足"
+                    switch word.choicePool.spelling {
+                    case .word: cause = "同詞性義項不足"
+                    case .capitalizedWord: cause = "同詞性大寫開頭義項不足"
+                    default: cause = "同詞性同大小寫縮寫義項不足"
+                    }
                 } else if !paused.isEmpty, paused.contains(make(paused: []).questionID) {
                     cause = "本方向組合已撤題"
                 } else {
