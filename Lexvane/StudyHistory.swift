@@ -3,6 +3,17 @@ import Foundation
 import SQLite3
 import Synchronization
 
+private extension StudyEvent {
+    var attemptID: UUID? {
+        switch self {
+        case .slice(let slice): slice.id
+        case .revealed(let id, _), .phase(let id, _, _), .resumedAnswer(let id, _),
+             .recognized(let id, _, _, _, _), .rated(let id, _, _, _, _), .advanced(let id, _, _): id
+        default: nil
+        }
+    }
+}
+
 // These are disposable, digest-checked local caches. Split only the large
 // per-sense dictionaries so opening one is not gated by a single decoder.
 enum StudyCheckpoint {
@@ -271,7 +282,7 @@ struct StudyHistory {
     }
 
     private enum Tag: UInt8 {
-        case shown = 1, slice, revealed, phase, recognized, rated, advanced, activity, resumedAnswer
+        case shown = 1, slice, revealed, phase, recognized, rated, advanced, activity, resumedAnswer, reference
     }
     private static let modes: [Exercise.Mode] = [.card, .choice, .delayed]
     private static let displays: [DurationEstimate.Display] = [.answerOnly, .standard, .usage, .options]
@@ -283,11 +294,21 @@ struct StudyHistory {
         var w = Writer()
         var version = ""
         var question: Presentation?
+        var attempt: UUID?
         for event in events {
+            if let id = event.attemptID, id != attempt {
+                // A lookup, edit or checkpoint can split an attempt. Keep
+                // its remaining rows compact without moving that boundary.
+                w.byte(Tag.reference.rawValue)
+                withUnsafeBytes(of: id.uuid) { w.data.append(contentsOf: $0) }
+                question = nil
+                attempt = id
+            }
             switch event {
             case .shown(let p):
                 let q = p.exercise
                 question = p
+                attempt = p.id
                 w.byte(Tag.shown.rawValue)
                 withUnsafeBytes(of: p.id.uuid) { w.data.append(contentsOf: $0) }
                 w.text(version == p.version ? "" : p.version)
@@ -338,15 +359,17 @@ struct StudyHistory {
                 w.byte(Tag.resumedAnswer.rawValue)
                 w.date(date)
             case .recognized(_, let option, _, let date, let e):
-                guard let question, let position = question.exercise.options.firstIndex(where: { $0.id == option }) else {
-                    throw Self.corrupt
-                }
                 w.byte(Tag.recognized.rawValue)
-                w.int(position)
+                if let question {
+                    guard let position = question.exercise.options.firstIndex(where: { $0.id == option }) else { throw Self.corrupt }
+                    w.int(position)
+                } else {
+                    w.int(code(option))
+                }
                 w.date(date)
                 w.day(e.day)
-                w.flag(e.presentedAt != question.date)
-                if e.presentedAt != question.date { w.number(e.presentedAt.timeIntervalSinceReferenceDate) }
+                w.flag(e.presentedAt != question?.date)
+                if e.presentedAt != question?.date { w.number(e.presentedAt.timeIntervalSinceReferenceDate) }
                 w.int(e.version)
                 w.int(e.scopeCount ?? -1)
                 w.flag(e.eligible)
@@ -370,11 +393,13 @@ struct StudyHistory {
                 w.date(date)
                 w.day(day)
                 question = nil
+                attempt = nil
             case .advanced(_, let date, let day):
                 w.byte(Tag.advanced.rawValue)
                 w.date(date)
                 w.day(day)
                 question = nil
+                attempt = nil
             default: throw Self.corrupt
             }
         }
@@ -460,6 +485,7 @@ struct StudyHistory {
         }
         var version = ""
         var question: Presentation?
+        var attempt: UUID?
         var result: [StudyEvent] = []
         func word() throws -> StudyWord {
             // Replay uses identity alone; a withdrawn or split sense may
@@ -468,6 +494,11 @@ struct StudyHistory {
         }
         while r.offset < bytes.count {
             guard result.count < 4096, let tag = Tag(rawValue: try r.byte()) else { throw corrupt }
+            if tag == .reference {
+                attempt = UUID(uuid: try r.read(uuid_t.self))
+                question = nil
+                continue
+            }
             if tag == .activity {
                 result.append(try .activity(day: r.day(), seconds: r.seconds(), extra: r.flag() == true))
                 continue
@@ -501,23 +532,25 @@ struct StudyHistory {
                 }
                 result.append(.shown(p))
                 question = p
+                attempt = id
                 continue
             }
-            guard let p = question else { throw corrupt }
+            guard let id = attempt else { throw corrupt }
             switch tag {
             case .slice:
-                result.append(try .slice(TimeSlice(id: p.id, day: r.day(), phase: r.item(phases),
+                result.append(try .slice(TimeSlice(id: id, day: r.day(), phase: r.item(phases),
                                                    seconds: r.seconds(), uncertain: r.flag() == true)))
             case .revealed:
-                result.append(try .revealed(p.id, Reveal(date: r.date(), manual: r.flag() == true)))
+                result.append(try .revealed(id, Reveal(date: r.date(), manual: r.flag() == true)))
             case .phase:
-                result.append(try .phase(p.id, r.item(phases), r.date()))
+                result.append(try .phase(id, r.item(phases), r.date()))
             case .resumedAnswer:
-                result.append(try .resumedAnswer(p.id, r.date()))
+                result.append(try .resumedAnswer(id, r.date()))
             case .recognized:
-                let option = try r.item(p.exercise.options)
+                let option = try question.map { try r.item($0.exercise.options).id } ?? r.item(senses)
                 let date = try r.date(), day = try r.day()
-                let presented = try r.flag() == true ? try r.instant() : p.date
+                let presented = try r.flag() == true ? try r.instant() : question?.date
+                guard let presented else { throw corrupt }
                 let version = try r.int(), scope = try r.int()
                 let eligible = try r.flag() == true
                 let gap: ReviewGap? = switch try r.byte() {
@@ -533,18 +566,19 @@ struct StudyHistory {
                     scopeCount: scope == -1 ? nil : scope, eligible: eligible, reviewGap: gap,
                     daysLeft: daysLeft == -1 ? nil : daysLeft, budget: r.number(), spacedAtPresentation: r.flag(),
                     load: r.flag() == true ? r.number() : nil, independentDelayProbe: r.flag())
-                result.append(.recognized(p.id, optionID: option.id, choice: "", date, evidence: evidence))
+                result.append(.recognized(id, optionID: option, choice: "", date, evidence: evidence))
             case .rated:
                 let familiar = try r.flag() == true, gap = try r.int()
-                result.append(try .rated(p.id, familiar: familiar, gap: gap == 0 ? nil : gap, r.date(), day: r.day()))
+                result.append(try .rated(id, familiar: familiar, gap: gap == 0 ? nil : gap, r.date(), day: r.day()))
                 question = nil
+                attempt = nil
             case .advanced:
-                result.append(try .advanced(p.id, r.date(), day: r.day()))
+                result.append(try .advanced(id, r.date(), day: r.day()))
                 question = nil
-            case .shown, .activity: throw corrupt
+                attempt = nil
+            case .shown, .activity, .reference: throw corrupt
             }
         }
-        guard question == nil || result.count == 1 else { throw corrupt }
         return result
     }
 
@@ -644,46 +678,32 @@ struct StudyHistory {
 
     /// Run inside the writer's transaction. Only replace contiguous, completed
     /// questions; never move a lookup, edition marker or current plan in time.
-    static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?) throws {
+    static func compactionPosition(_ db: OpaquePointer) throws -> (event: Int64, step: Int) {
+        try withStatement(db, sql: "SELECT event, step FROM study_compaction WHERE id = 1") { row in
+            let status = sqlite3_step(row)
+            if status == SQLITE_DONE { return (0, 0) }
+            try check(status, expected: SQLITE_ROW, database: db)
+            return (sqlite3_column_int64(row, 0), Int(sqlite3_column_int64(row, 1)))
+        }
+    }
+
+    static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?, step: Int) throws {
         try preservingCheckpoint(db) { checkpoint in
-            try compact(db, keeping: recent, snapshot: snapshot, checkpoint: checkpoint)
+            try compact(db, keeping: recent, snapshot: snapshot, checkpoint: checkpoint, step: step)
         }
     }
 
     private static func compact(_ db: OpaquePointer, keeping recent: Set<UUID>, snapshot: MemorySnapshot?,
-                                checkpoint: Int64?) throws {
-        let start = try withStatement(db, sql: "SELECT coalesce(max(id), 0) FROM events WHERE substr(data, 1, 1) = x'00'") { row in
-            try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
-            return sqlite3_column_int64(row, 0)
-        }
+                                checkpoint: Int64?, step: Int) throws {
+        let start = try compactionPosition(db).event
         let decoder = JSONDecoder()
         var history = try StudyHistory(senses: readSenses(db))
         let saved = history.senses.count
-        // Cards can follow the last reportable choice for many sessions.
-        // Retire those isolated snapshots once newer choices displace them.
-        let displaced = try withStatement(db, sql: """
-            SELECT id, data FROM events WHERE id < ? AND substr(data, 1, 9) = CAST('{"shown":' AS BLOB)
-            """) { row in
-            try check(sqlite3_bind_int64(row, 1, start), expected: SQLITE_OK, database: db)
-            var displaced: [(Int64, Presentation)] = []
-            while true {
-                let status = sqlite3_step(row)
-                if status == SQLITE_DONE { return displaced }
-                try check(status, expected: SQLITE_ROW, database: db)
-                guard let bytes = sqlite3_column_blob(row, 1),
-                      case .shown(let p) = try decoder.decode(StudyEvent.self, from:
-                        Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))) else { throw corrupt }
-                if !recent.contains(p.id) { displaced.append((sqlite3_column_int64(row, 0), p)) }
-            }
-        }
-        for (id, p) in displaced {
-            if let data = try? history.encode([.shown(p)]) { try replace(db, id: id, data: data) }
-        }
-        var cursor = start
         var group: [(first: Int64, last: Int64, events: [StudyEvent])] = []
         var eventCount = 0
         var pending: [StudyEvent] = []
         var pendingStart: Int64 = 0
+        var pendingEnd: Int64 = 0
         var open: UUID?
         var newest: (Int64, Presentation)?
         var precedingSnapshot: MemorySnapshot?
@@ -720,82 +740,127 @@ struct StudyHistory {
             open = nil
         }
         func barrier() throws {
+            if !pending.isEmpty { try finish(pendingEnd) }
             try flush()
-            // Preserve the position of an intervening lookup, exam edit or
-            // suspension. The old prompt itself still needs only sense IDs.
-            if let first = pending.first, case .shown = first, let data = try? history.encode([first]) {
-                try replace(db, id: pendingStart, data: data)
-            }
-            open = nil
-            pending.removeAll(keepingCapacity: true)
         }
-        func consume(_ id: Int64, _ event: StudyEvent) throws {
+        func consume(_ id: Int64, _ raw: StudyEvent?) throws {
+            guard let event = raw else { try barrier(); return }
             if pending.count >= 1024 { try barrier() }
             switch event {
             case .activity:
                 if pending.isEmpty { pendingStart = id }
+                pendingEnd = id
                 pending.append(event)
                 if open == nil { try finish(id) }
             case .shown(let p):
                 if open != nil { try barrier() }
                 pendingStart = id
+                pendingEnd = id
                 open = p.id
                 pending.append(event)
-            case .slice(let s) where s.id == open:
-                pending.append(event)
-            case .revealed(let key, _) where key == open, .phase(let key, _, _) where key == open,
-                 .recognized(let key, _, _, _, _) where key == open, .resumedAnswer(let key, _) where key == open:
-                pending.append(event)
-            case .rated(let key, _, _, _, _) where key == open, .advanced(let key, _, _) where key == open:
-                pending.append(event)
-                try finish(id)
             case .planned(_, nil, _, nil, _, .some, _, _):
                 try barrier()
                 if let data = try history.encodePlan(event) { try replace(db, id: id, data: data) }
             default:
-                try barrier()
-            }
-        }
-        // Hold back the newest prompt, even a finished card: it owns the
-        // reserved UUID for the next question and the live snapshot chain.
-        var tail: [(Int64, StudyEvent)] = []
-        while true {
-            let rows = try withStatement(db, sql: "SELECT id, data FROM events WHERE id > ? ORDER BY id LIMIT 1024") { row in
-                try check(sqlite3_bind_int64(row, 1, cursor), expected: SQLITE_OK, database: db)
-                var rows: [(Int64, StudyEvent)] = []
-                while true {
-                    let status = sqlite3_step(row)
-                    if status == SQLITE_DONE { return rows }
-                    try check(status, expected: SQLITE_ROW, database: db)
-                    guard let bytes = sqlite3_column_blob(row, 1) else { throw corrupt }
-                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(row, 1)))
-                    rows.append((sqlite3_column_int64(row, 0), try decoder.decode(StudyEvent.self, from: data)))
+                if let attempt = event.attemptID {
+                    if open != attempt {
+                        try barrier()
+                        pendingStart = id
+                        open = attempt
+                    }
+                    pendingEnd = id
+                    pending.append(event)
+                    switch event {
+                    case .rated, .advanced: try finish(id)
+                    default: break
+                    }
+                } else {
+                    try barrier()
                 }
             }
-            guard let end = rows.last else { break }
-            cursor = end.0
-            for (id, event) in rows {
-                if case .shown(let p) = event {
-                    if let (_, prior) = newest, !recent.contains(prior.id) {
-                        for (key, value) in tail {
-                            try consume(key, value)
-                            if key == checkpoint { try barrier() }
+            if id == checkpoint { try barrier() }
+        }
+
+        func visit(after start: Int64, through end: Int64, _ body: (Int64, StudyEvent?) throws -> Void) throws {
+            var cursor = start
+            while cursor < end {
+                let rows = try withStatement(db, sql: """
+                    SELECT id, data FROM events WHERE id > ? AND id <= ? ORDER BY id LIMIT 1024
+                    """) { row in
+                    try check(sqlite3_bind_int64(row, 1, cursor), expected: SQLITE_OK, database: db)
+                    try check(sqlite3_bind_int64(row, 2, end), expected: SQLITE_OK, database: db)
+                    var rows: [(Int64, StudyEvent?)] = []
+                    while true {
+                        let status = sqlite3_step(row)
+                        if status == SQLITE_DONE { return rows }
+                        try check(status, expected: SQLITE_ROW, database: db)
+                        guard let blob = sqlite3_column_blob(row, 1) else { throw corrupt }
+                        let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 1)))
+                        let event = try packed(data) ? nil : decoder.decode(StudyEvent.self, from: data)
+                        rows.append((sqlite3_column_int64(row, 0), event))
+                    }
+                }
+                guard let last = rows.last else { break }
+                cursor = last.0
+                for (id, event) in rows { try body(id, event) }
+            }
+        }
+
+        // Revisit the entire attempt, including timing and submission, when
+        // the recent report window moves past it.
+        let displaced = try withStatement(db, sql: """
+            SELECT d.first, d.last, e.data FROM study_deferred_attempts d JOIN events e ON e.id = d.first
+            ORDER BY d.first
+            """) { row in
+            var ranges: [(Int64, Int64)] = []
+            while true {
+                let status = sqlite3_step(row)
+                if status == SQLITE_DONE { return ranges }
+                try check(status, expected: SQLITE_ROW, database: db)
+                guard let blob = sqlite3_column_blob(row, 2),
+                      case .shown(let shown) = try decoder.decode(StudyEvent.self, from:
+                        Data(bytes: blob, count: Int(sqlite3_column_bytes(row, 2)))) else { throw corrupt }
+                if !recent.contains(shown.id) {
+                    ranges.append((sqlite3_column_int64(row, 0), sqlite3_column_int64(row, 1)))
+                }
+            }
+        }
+        for (first, last) in displaced {
+            try visit(after: first - 1, through: last, consume)
+            try barrier()
+            try withStatement(db, sql: "DELETE FROM study_deferred_attempts WHERE first = ?") { row in
+                try check(sqlite3_bind_int64(row, 1, first), expected: SQLITE_OK, database: db)
+                try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+            }
+        }
+
+        // Hold back the newest raw prompt: it owns the next random draw
+        // and the live snapshot chain. A restored backup may mix packed
+        // pages and raw rows, so a packed page is also a boundary.
+        var tail: [(Int64, StudyEvent?)] = []
+        try visit(after: start, through: .max) { id, event in
+            let shown: Presentation? = if case .shown(let p) = event { p } else { nil }
+            if shown != nil || event == nil {
+                if let (first, prior) = newest, let last = tail.last?.0 {
+                    if recent.contains(prior.id) {
+                        try barrier()
+                        try withStatement(db, sql: "INSERT INTO study_deferred_attempts VALUES (?, ?)") { row in
+                            try check(sqlite3_bind_int64(row, 1, first), expected: SQLITE_OK, database: db)
+                            try check(sqlite3_bind_int64(row, 2, last), expected: SQLITE_OK, database: db)
+                            try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
                         }
                     } else {
-                        try barrier()
+                        for (key, value) in tail { try consume(key, value) }
                     }
-                    tail.removeAll(keepingCapacity: true)
-                    newest = (id, p)
-                    if p.inheritsSnapshot != true { precedingSnapshot = p.snapshot }
                 }
-                if newest == nil {
-                    try consume(id, event)
-                    if id == checkpoint { try barrier() }
-                }
-                else { tail.append((id, event)) }
+                tail.removeAll(keepingCapacity: true)
+                newest = shown.map { (id, $0) }
+                if let shown, shown.inheritsSnapshot != true { precedingSnapshot = shown.snapshot }
             }
+            if newest == nil { try consume(id, event) }
+            else { tail.append((id, event)) }
         }
-        try flush()
+        try barrier()
         if let (id, original) = newest, original.inheritsSnapshot == true {
             var p = original
             p.snapshot = snapshot ?? precedingSnapshot
@@ -803,5 +868,10 @@ struct StudyHistory {
             try replace(db, id: id, data: JSONEncoder().encode(StudyEvent.shown(p)))
         }
         try history.saveSenses(db, from: saved)
+        try withStatement(db, sql: "INSERT OR REPLACE INTO study_compaction VALUES (1, ?, ?)") { row in
+            try check(sqlite3_bind_int64(row, 1, newest.map { $0.0 - 1 } ?? start), expected: SQLITE_OK, database: db)
+            try check(sqlite3_bind_int64(row, 2, Int64(step)), expected: SQLITE_OK, database: db)
+            try check(sqlite3_step(row), expected: SQLITE_DONE, database: db)
+        }
     }
 }

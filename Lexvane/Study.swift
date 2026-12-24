@@ -976,8 +976,8 @@ enum StudyEvent: Codable {
                 CREATE TABLE IF NOT EXISTS study_senses (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS compacting_history (through INTEGER PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS study_vacuum_pending (id INTEGER PRIMARY KEY CHECK (id = 1));
-                CREATE INDEX IF NOT EXISTS study_pages ON events(id) WHERE substr(data, 1, 1) = x'00';
-                CREATE INDEX IF NOT EXISTS study_prompts ON events(id) WHERE substr(data, 1, 9) = CAST('{"shown":' AS BLOB);
+                CREATE TABLE IF NOT EXISTS study_compaction (id INTEGER PRIMARY KEY CHECK (id = 1), event INTEGER, step INTEGER);
+                CREATE TABLE IF NOT EXISTS study_deferred_attempts (first INTEGER PRIMARY KEY, last INTEGER);
                 CREATE INDEX IF NOT EXISTS study_extra_rounds ON events(id) WHERE substr(data, 1, 14) = CAST('{"extraRound":' AS BLOB);
                 CREATE INDEX IF NOT EXISTS editions ON events(id) WHERE boundary = 1;
                 CREATE TABLE IF NOT EXISTS repeat_exposure (word TEXT PRIMARY KEY, latest REAL NOT NULL);
@@ -1082,8 +1082,10 @@ enum StudyEvent: Codable {
                 resolveEnrollment()
             }
             guard !awaitingOrder else { throw CocoaError(.fileReadCorruptFile) }
-            if converting || (history == .recent && latest != saved && step >= 32) {
+            lastCompaction = try StudyHistory.compactionPosition(db).step
+            if converting || validateReplay != nil || (history == .recent && step - lastCompaction >= 32) {
                 try compact(db)
+                lastCompaction = step
             }
             if converting {
                 try StudyHistory.retireExtraRounds(db, keepingLatest: true)
@@ -1094,7 +1096,6 @@ enum StudyEvent: Codable {
                 try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
                 return sqlite3_column_int(row, 0) != 0
             }
-            lastCompaction = step
             replaying = false
             for event in self.history { learn(event) }
             // Repeated lookups replay after answers and expire separately. Never bake them into a checkpoint.
@@ -1656,7 +1657,7 @@ enum StudyEvent: Codable {
     }
 
     private func compact(_ db: OpaquePointer) throws {
-        try StudyHistory.compact(db, keeping: Set(answers.suffix(2).map(\.presentationID)), snapshot: lastSnapshot)
+        try StudyHistory.compact(db, keeping: Set(answers.suffix(2).map(\.presentationID)), snapshot: lastSnapshot, step: step)
     }
 
     func refreshTimeZone() {
