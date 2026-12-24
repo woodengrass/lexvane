@@ -20,7 +20,222 @@ final class BackupTests: XCTestCase {
         StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
     }
 
-    // Export inlines the single live order. That order disappears at an edition boundary.
+    private func legacyExamHistory(_ source: StudyStore, deleting: Bool) throws -> (StudyBackup, StudyExam) {
+        let date = Date.now
+        let items = words.map { ExamItem(term: $0.word, wordID: $0.id) }
+        let exam = StudyExam(id: UUID(), name: "Updated exam", deadline: date.addingTimeInterval(86_400),
+                             timeZoneID: "Asia/Taipei", items: items)
+        let edited = StudyExam(id: exam.id, name: "Intermediate exam", deadline: exam.deadline,
+                               timeZoneID: exam.timeZoneID, items: Array(items.dropLast()))
+        let intermediate: StudyEvent = deleting ? .removeExam(exam.id) : .exam(edited)
+        let events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: "prior"), date), .exam(exam), intermediate, .exam(exam)
+        ]
+        return (try writeLegacyHistory(events, in: source, leadingSpaceAt: 2), exam)
+    }
+
+    private func writeLegacyHistory(_ events: [StudyEvent], in source: StudyStore,
+                                    leadingSpaceAt index: Int? = nil) throws -> StudyBackup {
+        let encoder = JSONEncoder()
+        var backup = StudyBackup(catalogVersion: source.catalog.version)
+        backup.senses = nil
+        backup.events = try events.map { try encoder.encode($0) }
+        if let index { backup.events[index].insert(0x20, at: 0) }
+        try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
+        let file = StudySession.database(at: source.folder.appending(path: "practice.sqlite"))
+        try file.withDatabase { db in
+            for (event, data) in zip(events, backup.events) {
+                try StudySession.insert(event, original: data, into: db)
+            }
+        }
+        return backup
+    }
+
+    func testLegacyExamEditWithLeadingSpaceIsTheNextRevisionBase() throws {
+        let source = store("exam-edit")
+        let (_, exam) = try legacyExamHistory(source, deleting: false)
+        _ = try source.open(history: .recent)
+        XCTAssertEqual(try source.open().exams, [exam])
+        let rewritten = try StudyBackup(data: source.export())
+        XCTAssertTrue(try rewritten.events.contains {
+            if case .examRevision = try JSONDecoder().decode(StudyEvent.self, from: $0) { return true }
+            return false
+        })
+    }
+
+    func testLegacyExamDeletionWithLeadingSpaceClearsTheRevisionBase() throws {
+        let source = store("exam-delete")
+        let (_, exam) = try legacyExamHistory(source, deleting: true)
+        _ = try source.open(history: .recent)
+        XCTAssertEqual(try source.open().exams, [exam])
+    }
+
+    func testRestoredLegacyExamRecreationReplaysAfterInstall() throws {
+        let (backup, exam) = try legacyExamHistory(store("exam-source"), deleting: true)
+        let destination = store("exam-restore")
+        let current = try destination.open()
+        let prepared = try destination.prepare(backup)
+        try destination.install(prepared, replacing: current)
+        XCTAssertEqual(try destination.open().exams, [exam])
+    }
+
+    func testHistoryRewriteThatLosesTheReservedDrawKeepsTheOriginalHistory() throws {
+        let source = store("lost-draw")
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let word = words[0]
+        let card = Exercise(entry: word, mode: .card, direction: .englishToChinese, options: [])
+        let first = Presentation(id: UUID(), exercise: card, version: source.catalog.version,
+                                 date: date, delaySeconds: 0, nextPresentationID: UUID(), day: day)
+        // No new reservation in the last prompt: the first prompt still owns it.
+        let last = Presentation(id: UUID(), exercise: card, version: source.catalog.version,
+                                date: date, delaySeconds: 0, day: day)
+        let backup = try writeLegacyHistory([
+            .edition(try StudyEdition(source.catalog, build: "prior"), date),
+            .added([word.id], day: day, target: 2, batch: .dictionary(day.start)),
+            .planned(day: day, order: [word.id, word.id], target: 2),
+            .shown(first), .revealed(first.id, Reveal(date: date, manual: true)),
+            .rated(first.id, familiar: true, gap: nil, date, day: day), .shown(last)
+        ], in: source)
+
+        let opened = try source.open(history: .recent)
+        XCTAssertEqual(opened.presentation?.id, last.id)
+        XCTAssertEqual(try StudyBackup(data: source.export()).events, backup.events)
+
+        let destination = store("lost-draw-restore")
+        try destination.open().setDailyMinutes(25)
+        let original = try destination.export()
+        XCTAssertThrowsError(try destination.prepare(backup)) { error in
+            XCTAssertEqual(error as? BackupFailure, .replay)
+        }
+        XCTAssertEqual(try destination.export(), original)
+        XCTAssertEqual(try destination.open().dailyMinutes, 25)
+    }
+
+    func testLegacyHistoryKeepsAnAttemptThatCannotRoundTripThroughPacking() throws {
+        let options = words + (0..<9).map { help("legacy-option-\($0)", "n.") }
+        let catalog = Catalog(words: options, version: "legacy-options")
+        let source = store("odd-day", catalog: catalog)
+        let session = try source.open()
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let oddDay = StudyDay(start: day.start, offset: 86401)
+        let entry = words[0]
+        let exercise = Exercise(entry: entry, mode: .card, direction: .englishToChinese, options: [])
+        let choice = Exercise(entry: entry, mode: .choice, direction: .englishToChinese, options: options)
+        let recentChoice = Exercise(entry: entry, mode: .choice, direction: .englishToChinese, options: Array(words.prefix(4)))
+        func card(_ saved: StudyDay, _ time: Date) -> [StudyEvent] {
+            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                                 date: time, delaySeconds: 0, day: saved)
+            return [.shown(p), .revealed(p.id, Reveal(date: time, manual: true)),
+                    .rated(p.id, familiar: true, gap: nil, time, day: saved)]
+        }
+        func answer(_ exercise: Exercise) -> [StudyEvent] {
+            let p = Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                                 date: date, delaySeconds: 0, day: day)
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: date, scopeCount: options.count,
+                                          eligible: true, reviewGap: nil, daysLeft: nil, budget: 600)
+            return [.shown(p), .recognized(p.id, optionID: entry.id, choice: entry.meaning, date, evidence: evidence),
+                    .advanced(p.id, date, day: day)]
+        }
+        let events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: StudyEdition.currentBuild), date),
+            .added([entry.id], day: day, target: 6, batch: .dictionary(day.start)),
+            .planned(day: day, order: Array(repeating: entry.id, count: 6), target: 6)
+        ] + card(oddDay, date) + card(day, .distantFuture.addingTimeInterval(1)) + answer(choice)
+            + card(day, date) + answer(recentChoice) + answer(recentChoice)
+        var legacy = StudyBackup(catalogVersion: source.catalog.version)
+        legacy.senses = nil
+        legacy.events = try events.map { try JSONEncoder().encode($0) }
+        try session.file.withDatabase { db in
+            try check(sqlite3_exec(db, """
+                DELETE FROM events; DROP TABLE study_senses;
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+            for (event, data) in zip(events, legacy.events) { try StudySession.insert(event, original: data, into: db) }
+        }
+        _ = try source.open(history: .recent)
+        let reopened = try source.open()
+        XCTAssertEqual(reopened.step, 6)
+        XCTAssertEqual(reopened.answers.first?.exercise, choice)
+        let exported = try StudyBackup(data: source.export())
+        for index in [3, 6, 9] { XCTAssertTrue(exported.events.contains(legacy.events[index])) }
+        XCTAssertFalse(exported.events.contains(legacy.events[12]))
+        for (index, backup) in [legacy, exported].enumerated() {
+            let destination = store("restore-odd-day-\(index)", catalog: catalog)
+            let current = try destination.open()
+            let prepared = try destination.prepare(backup)
+            try destination.install(prepared, replacing: current)
+            XCTAssertEqual(try destination.open().step, 6)
+            XCTAssertEqual(try destination.open().answers.first?.exercise, choice)
+        }
+    }
+
+    func testHistoryConversionRollsBackAndRetriesWithTheOriginalQuestionAndPlan() throws {
+        let source = store("conversion")
+        try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
+        let file = SQLiteFile(fileURL: source.folder.appending(path: "practice.sqlite"),
+                              schema: "CREATE TABLE events(id INTEGER PRIMARY KEY, data BLOB NOT NULL, expires REAL, boundary INTEGER)")
+        let date = Date.now
+        let day = DailyPlan(calendar: .current).savedDay(containing: date)
+        let ids = words.map(\.id)
+        let options = Array(words.prefix(4))
+        let exercise = Exercise(entry: words[0], mode: .choice, direction: .englishToChinese, options: options)
+        let questions = (0..<70).map { index in
+            Presentation(id: UUID(), exercise: exercise, version: source.catalog.version,
+                         date: date.addingTimeInterval(Double(index - 69) * 10), delaySeconds: 0, day: day)
+        }
+        let card = Presentation(id: UUID(), exercise: Exercise(entry: words[4], mode: .card, direction: .englishToChinese, options: []),
+                                version: source.catalog.version, date: date.addingTimeInterval(-700), delaySeconds: 0, day: day)
+        var events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: "prior"), date),
+            .added(ids, day: day, target: 120, batch: .dictionary(day.start)),
+            .planned(day: day, order: [words[4].id] + Array(repeating: ids[0], count: questions.count) + Array(ids.dropFirst()), target: 120),
+            .shown(card), .revealed(card.id, Reveal(date: card.date, manual: true)),
+            .rated(card.id, familiar: false, gap: 3, card.date, day: day)
+        ]
+        for q in questions {
+            events.append(.shown(q))
+            if q.id == questions.last?.id { break }
+            let evidence = ReviewEvidence(version: 2, day: day, presentedAt: q.date, scopeCount: ids.count,
+                                          eligible: true, reviewGap: nil, daysLeft: nil, budget: 900)
+            events.append(.recognized(q.id, optionID: words[1].id, choice: words[1].meaning, q.date, evidence: evidence))
+            events.append(.advanced(q.id, q.date, day: day))
+        }
+        try file.withDatabase { db in
+            for event in events { try StudySession.insert(event, into: db) }
+            try check(sqlite3_exec(db, """
+                CREATE TRIGGER interrupt BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                """, nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        XCTAssertThrowsError(try source.open(history: .recent))
+        try file.withDatabase { db in
+            try withStatement(db, sql: "SELECT count(*) FROM events") { row in
+                try check(sqlite3_step(row), expected: SQLITE_ROW, database: db)
+                XCTAssertEqual(Int(sqlite3_column_int(row, 0)), events.count)
+            }
+            try check(sqlite3_exec(db, "DROP TRIGGER interrupt", nil, nil, nil), expected: SQLITE_OK, database: db)
+        }
+        let converted = try source.open(history: .recent)
+        let backup = try StudyBackup(data: source.export())
+        for session in [converted, try source.open(), try source.open(history: .recent), try store("copy").prepare(backup)] {
+            XCTAssertEqual(session.answerCount, 69)
+            XCTAssertEqual(session.presentation?.id, questions.last?.id)
+            XCTAssertEqual(session.presentation?.exercise, exercise)
+            XCTAssertEqual(session.answers.last?.option, words[1])
+            XCTAssertEqual(session.todayTarget, 120)
+            XCTAssertEqual(session.index, 70)
+            XCTAssertEqual(session.queue.filter { $0.id == words[4].id }, [words[4], words[4], words[4]])
+            XCTAssertEqual(session.memory.practiceCounts[words[1].id], 69)
+        }
+        let correction = CatalogCorrection(fromVersion: source.catalog.version, withdrawnQuestions: [exercise.questionID],
+                                           affectedSenseIDs: [], explanation: "題目已撤回")
+        let revised = Catalog(words: Array(words.dropFirst(2)), version: "new", corrections: [correction])
+        let updated = try store("conversion", catalog: revised).open()
+        XCTAssertEqual(updated.excludedAnswers, Set(questions.dropLast().map(\.id)))
+        XCTAssertEqual(updated.answers.last?.exercise, exercise)
+    }
+
+    // Plans may be retired at an edition boundary.
     private func records(_ backup: StudyBackup) throws -> [Data] {
         try backup.events.filter {
             if case .planned = try JSONDecoder().decode(StudyEvent.self, from: $0) { return false }

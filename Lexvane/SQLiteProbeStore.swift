@@ -51,12 +51,14 @@ struct SQLiteFile {
 
     let fileURL: URL
     let schema: String
+    private let pageSize: Int?
     var retired = false {
         didSet { if retired { endPractice() } }
     }
     private final class Connection {
         let handle: OpaquePointer
         var insert: OpaquePointer?
+        var schemaReady = false
         init(_ handle: OpaquePointer) { self.handle = handle }
         deinit {
             sqlite3_finalize(insert)
@@ -65,9 +67,10 @@ struct SQLiteFile {
     }
     private var practice: Connection?
 
-    init(fileURL: URL, schema: String) {
+    init(fileURL: URL, schema: String, pageSize: Int? = nil) {
         self.fileURL = fileURL
         self.schema = schema
+        self.pageSize = pageSize
     }
 
     mutating func beginPractice() throws {
@@ -76,6 +79,11 @@ struct SQLiteFile {
         // Keep each answer independently durable without rewriting the rollback
         // journal on every tap. Close before the study directory is replaced.
         try execute(connection.handle, sql: "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL")
+        if let pageSize {
+            // Keep the same ~4 MB automatic checkpoint interval as 1,000
+            // default SQLite pages when the study file uses smaller pages.
+            try execute(connection.handle, sql: "PRAGMA wal_autocheckpoint=\(4_096_000 / pageSize)")
+        }
         practice = connection
     }
 
@@ -112,6 +120,8 @@ struct SQLiteFile {
         }
         let connection = Connection(database)
         try check(result, expected: SQLITE_OK, database: database)
+        // Set before the first transaction. See Lexvane/study-storage-pages.adr.md
+        if let pageSize { try execute(database, sql: "PRAGMA page_size=\(pageSize)") }
         return connection
     }
 
@@ -139,25 +149,38 @@ struct SQLiteFile {
         }
     }
 
+    func vacuum() throws {
+        try withConnection { db in
+            if let pageSize {
+                try execute(db, sql: "PRAGMA journal_mode=DELETE; PRAGMA page_size=\(pageSize)")
+            }
+            try execute(db, sql: "VACUUM")
+        }
+    }
+
     func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         try withConnection { database in
             try execute(database, sql: "BEGIN IMMEDIATE")
-            let version = try withStatement(database, sql: "PRAGMA user_version") { statement in
-                try check(sqlite3_step(statement), expected: SQLITE_ROW, database: database)
-                return sqlite3_column_int64(statement, 0)
-            }
-            switch version {
-            case 0:
-                try execute(database, sql: schema)
-                try execute(database, sql: "PRAGMA user_version = 1")
-            case 1:
-                break
-            default:
-                throw Failure.unsupportedSchema(version)
-            }
+            // Replacing the database always retires the practice connection.
+            if practice?.schemaReady != true { try prepareSchema(database) }
             let value = try body(database)
             try execute(database, sql: "COMMIT")
+            practice?.schemaReady = true
             return value
+        }
+    }
+
+    private func prepareSchema(_ database: OpaquePointer) throws {
+        let version = try withStatement(database, sql: "PRAGMA user_version") { statement in
+            try check(sqlite3_step(statement), expected: SQLITE_ROW, database: database)
+            return sqlite3_column_int64(statement, 0)
+        }
+        switch version {
+        case 0:
+            try execute(database, sql: schema)
+            try execute(database, sql: "PRAGMA user_version = 1")
+        case 1: break
+        default: throw Failure.unsupportedSchema(version)
         }
     }
 

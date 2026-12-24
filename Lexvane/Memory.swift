@@ -4,7 +4,7 @@ import Foundation
 // https://github.com/open-spaced-repetition/fsrs-rs/tree/6088949b99d44f46f5328fd7289d209b9a842b68
 struct FSRS6: Sendable {
     enum Grade: Int { case again = 1, hard, good, easy }
-    struct State: Codable, Sendable {
+    struct State: Codable, Equatable, Sendable {
         let stability: Double
         let difficulty: Double
     }
@@ -134,34 +134,76 @@ enum ReviewGap: Codable, Sendable, Comparable {
     }
 }
 
-struct MemoryModel: Codable, Sendable {
+struct MemoryModel: Codable, Equatable, Sendable {
     // Only the disposable checkpoint contains the candidate vectors. Preserve
     // Double bits and model order without 45 keyed JSON objects per direction.
-    private struct ModelStates: Codable, Sendable {
+    private struct ModelStates: Codable, Equatable, Sendable {
         let values: [FSRS6.State]
+        private var steps: Data?
 
-        init(_ values: [FSRS6.State]) { self.values = values }
+        // For lightly practiced directions it takes much less space to
+        // reproduce the vector from the exact inputs of recognition(). Once
+        // that stops being cheap, freeze the 45 pairs instead. Never round a
+        // probability, interval, or fitted parameter to save space.
+        init(_ values: [FSRS6.State], previous: ModelStates?, elapsed: Double, days: Double,
+             correct: Bool, choices: Int, simulation: Bool) {
+            self.values = values
+            guard !simulation, (0...127).contains(choices) else { return }
+            if let previous { steps = previous.steps } else { steps = Data() }
+            guard var data = steps, data.count < 32 * 17 else { steps = nil; return }
+            data.append(UInt8(choices) | (correct ? 128 : 0))
+            withUnsafeBytes(of: elapsed.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: days.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+            steps = data
+        }
 
         subscript(index: Int) -> FSRS6.State { values[index] }
 
         func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            if let steps, encoder.userInfo[StudyCheckpoint.compact] != nil {
+                try container.encode(steps)
+                return
+            }
             var data = Data(capacity: values.count * 16)
             for state in values {
                 withUnsafeBytes(of: state.stability.bitPattern.littleEndian) { data.append(contentsOf: $0) }
                 withUnsafeBytes(of: state.difficulty.bitPattern.littleEndian) { data.append(contentsOf: $0) }
             }
-            var container = encoder.singleValueContainer()
             try container.encode(data)
         }
 
         init(from decoder: Decoder) throws {
             let data = try decoder.singleValueContainer().decode(Data.self)
-            guard data.count == FSRS6.models.count * 16 else { throw CocoaError(.fileReadCorruptFile) }
+            let models = FSRS6.models
+            if data.count != models.count * 16 {
+                guard !data.isEmpty, data.count <= 32 * 17, data.count.isMultiple(of: 17) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                steps = data
+            }
             values = try data.withUnsafeBytes { bytes in
                 func value(_ offset: Int) -> Double {
                     Double(bitPattern: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self)))
                 }
-                return try FSRS6.models.indices.map { i in
+                if bytes.count != models.count * 16 {
+                    var states: [FSRS6.State] = []
+                    states.reserveCapacity(models.count)
+                    for offset in stride(from: 0, to: bytes.count, by: 17) {
+                        let choices = bytes[offset] & 127
+                        let correct = bytes[offset] >= 128
+                        let chance = choices > 1 ? 1 / Double(choices) : 0
+                        let elapsed = value(offset + 1), days = value(offset + 9)
+                        for i in models.indices {
+                            let old = offset == 0 ? nil : states[i]
+                            let recall = old.flatMap { models[i].probability(stability: $0.stability, days: elapsed) }
+                            let next = models[i].recognition(old, correct: correct, days: days, recall: recall, chance: chance)
+                            if offset == 0 { states.append(next) } else { states[i] = next }
+                        }
+                    }
+                    return states
+                }
+                return try models.indices.map { i in
                     let stability = value(i * 16), difficulty = value(i * 16 + 8)
                     guard (0.001...36500).contains(stability), (1...10).contains(difficulty)
                     else { throw CocoaError(.fileReadCorruptFile) }
@@ -171,7 +213,7 @@ struct MemoryModel: Codable, Sendable {
         }
     }
 
-    private struct Record: Codable, Sendable {
+    private struct Record: Codable, Equatable, Sendable {
         var states: ModelStates
         var at: Date
         var day: Date
@@ -191,6 +233,8 @@ struct MemoryModel: Codable, Sendable {
     }
 
     private var records: [MemoryKey: Record] = [:]
+    func checkpoint() throws -> Data { try StudyCheckpoint.encode(self, splitting: \.records) }
+    static func restored(from data: Data) throws -> Self { try StudyCheckpoint.decode(data, splitting: \.records) }
     private(set) var exposures: [String: Date] = [:]
     // Reveals and submissions count as practice; dictionary lookups only update recency.
     private(set) var practiceCounts = [String: Int]()
@@ -322,8 +366,10 @@ struct MemoryModel: Codable, Sendable {
             else if i == states.count { states.append(next) }
             else { states[i] = next }
         }
-        var record = prior ?? Record(states: ModelStates(states), at: at, day: day, due: at)
-        record.states = ModelStates(states)
+        let updated = ModelStates(states, previous: prior?.states, elapsed: elapsed, days: days,
+                                  correct: correct, choices: choices, simulation: simulation)
+        var record = prior ?? Record(states: updated, at: at, day: day, due: at)
+        record.states = updated
         record.at = at
         record.day = day
         record.attemptsToday = sameDay ? record.attemptsToday + 1 : 1
