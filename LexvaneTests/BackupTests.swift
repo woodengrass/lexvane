@@ -20,6 +20,55 @@ final class BackupTests: XCTestCase {
         StudyWord(id: id, word: "help", aliases: [], partOfSpeech: part, meaning: "幫助", example: "", translation: "")
     }
 
+    private func legacyExamHistory(_ source: StudyStore, deleting: Bool) throws -> (StudyBackup, StudyExam) {
+        let date = Date.now
+        let items = words.map { ExamItem(term: $0.word, wordID: $0.id) }
+        let exam = StudyExam(id: UUID(), name: "Updated exam", deadline: date.addingTimeInterval(86_400),
+                             timeZoneID: "Asia/Taipei", items: items)
+        let edited = StudyExam(id: exam.id, name: "Intermediate exam", deadline: exam.deadline,
+                               timeZoneID: exam.timeZoneID, items: Array(items.dropLast()))
+        let intermediate: StudyEvent = deleting ? .removeExam(exam.id) : .exam(edited)
+        let events: [StudyEvent] = [
+            .edition(try StudyEdition(source.catalog, build: "prior"), date), .exam(exam), intermediate, .exam(exam)
+        ]
+        let encoder = JSONEncoder()
+        var backup = StudyBackup(catalogVersion: source.catalog.version)
+        backup.senses = nil
+        backup.events = try events.map { try encoder.encode($0) }
+        backup.events[2].insert(0x20, at: 0)
+        try FileManager.default.createDirectory(at: source.folder, withIntermediateDirectories: true)
+        let file = StudySession.database(at: source.folder.appending(path: "practice.sqlite"))
+        try file.withDatabase { db in
+            for (event, data) in zip(events, backup.events) {
+                try StudySession.insert(event, original: data, into: db)
+            }
+        }
+        return (backup, exam)
+    }
+
+    func testLegacyExamEditWithLeadingSpaceIsTheNextRevisionBase() throws {
+        let source = store("exam-edit")
+        let (_, exam) = try legacyExamHistory(source, deleting: false)
+        _ = try source.open(history: .recent)
+        XCTAssertEqual(try source.open().exams, [exam])
+    }
+
+    func testLegacyExamDeletionWithLeadingSpaceClearsTheRevisionBase() throws {
+        let source = store("exam-delete")
+        let (_, exam) = try legacyExamHistory(source, deleting: true)
+        _ = try source.open(history: .recent)
+        XCTAssertEqual(try source.open().exams, [exam])
+    }
+
+    func testRestoredLegacyExamRecreationReplaysAfterInstall() throws {
+        let (backup, exam) = try legacyExamHistory(store("exam-source"), deleting: true)
+        let destination = store("exam-restore")
+        let current = try destination.open()
+        let prepared = try destination.prepare(backup)
+        try destination.install(prepared, replacing: current)
+        XCTAssertEqual(try destination.open().exams, [exam])
+    }
+
     func testLegacyHistoryKeepsAnAttemptThatCannotRoundTripThroughPacking() throws {
         let options = words + (0..<9).map { help("legacy-option-\($0)", "n.") }
         let catalog = Catalog(words: options, version: "legacy-options")
