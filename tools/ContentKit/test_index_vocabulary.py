@@ -2,6 +2,8 @@ import gzip
 import json
 from contextlib import chdir
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 import zipfile
@@ -10,7 +12,7 @@ import index_vocabulary as index
 
 
 class PhraseEvidenceTests(unittest.TestCase):
-    def extract(self, words, rows, synsets=None, additional=None):
+    def extract(self, words, rows, synsets=None, additional=None, options=None):
         with TemporaryDirectory() as workspace, chdir(workspace):
             originals = Path("content/sources/originals")
             originals.mkdir(parents=True)
@@ -39,11 +41,29 @@ class PhraseEvidenceTests(unittest.TestCase):
                 for word in words:
                     print(json.dumps({"record_type": "original_item", "item": {
                         "term": word, "pos": "fixture-pos", "level": "1", "original_id": word}}), file=stream)
-            if additional is None:
+            if options is not None:
+                result = subprocess.run([sys.executable, index.__file__, *options], capture_output=True, text=True)
+                if result.returncode:
+                    raise ValueError(result.stderr.strip())
+            elif additional is None:
                 index.main()
             else:
                 index.main(additional)
             return json.loads((coverage / "lexical.json").read_text())
+
+    def test_editorial_headword_keeps_evidence_for_each_requested_pos(self):
+        rows = [
+            {"word": "French", "pos": "adj", "senses": [{"glosses": ["Of France."]}]},
+            {"word": "French", "pos": "name", "senses": [{"glosses": ["The language of France."]}]},
+            {"word": "French", "pos": "verb", "senses": [{"glosses": ["To trim a cut of meat."]}]},
+        ]
+        options = ["--additional", "adjective", "French", "--additional", "noun", "French"]
+        entry = self.extract([], rows, options=options)["additional"]["French"]
+        self.assertEqual("adjective/noun", entry["pos"])
+        self.assertEqual({"S28:1.1": "French · adj: Of France.",
+                          "S28:2.1": "French · name: The language of France."}, entry["evidence"])
+        with self.assertRaisesRegex(ValueError, r"missing editorial evidence: French \(adverb\)"):
+            self.extract([], rows, options=options + ["--additional", "adverb", "French"])
 
     def test_editorial_noun_uses_only_selected_pos_evidence_and_forms(self):
         data = self.extract(["light"], [
