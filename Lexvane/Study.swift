@@ -2394,7 +2394,7 @@ enum StudyEvent: Codable {
         let wasRetry = retries.removeValue(forKey: word.id) != nil
         guard !familiar, enrolled.contains(word.id) else { return }
         if !wasRetry, let gap {
-            placeRetry(word, retry: Retry(direction: exercise.direction, gap: gap), after: index)
+            placeRetry(word.id, retry: Retry(direction: exercise.direction, gap: gap), after: index)
         } else {
             nextPriority[word.id] = exercise.direction
         }
@@ -2406,7 +2406,10 @@ enum StudyEvent: Codable {
         return index + 1
     }
 
-    private func placeRetry(_ word: StudyWord, retry: Retry, after original: Int) {
+    private func placeRetry(_ id: String, retry: Retry, after original: Int) {
+        // The live queue needs a displayable word even when its original
+        // rating was replayed from a page containing only sense IDs.
+        guard let word = entries[id] else { return }
         var seen = Set<String>()
         for position in queue.indices.dropFirst(original + 1) {
             seen.insert(queue[position].id)
@@ -2429,7 +2432,7 @@ enum StudyEvent: Codable {
         for word in pending {
             guard let retry = retries[word.id],
                   let original = queue.prefix(index).lastIndex(where: { $0.id == word.id }) else { continue }
-            placeRetry(word, retry: retry, after: original)
+            placeRetry(word.id, retry: retry, after: original)
         }
     }
 
