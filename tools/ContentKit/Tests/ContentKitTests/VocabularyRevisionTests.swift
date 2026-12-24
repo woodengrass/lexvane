@@ -41,15 +41,18 @@ final class VocabularyRevisionTests: XCTestCase {
         let second: [String: Any] = ["lemma": "lumo", "pos": "noun", "forms": [], "variants": [], "reserved": ["glim"],
                                      "evidence": ["S28:2.2": "lumo · noun: a light"]]
         let noun: [String: Any] = ["lemma": "kindness", "pos": "noun", "forms": ["kindness: kindnesses (plural)"],
-                                    "variants": [], "reserved": [],
-                                    "evidence": ["S28:3.1": "kindness · noun: a kind act"]]
+                                     "variants": [], "reserved": [],
+                                     "evidence": ["S28:3.1": "kindness · noun: a kind act"]]
+        let language: [String: Any] = ["lemma": "French", "pos": "adjective/noun", "forms": [], "variants": [],
+                                       "reserved": [], "evidence": ["S28:5.1": "French · adj: of France",
+                                                                   "S28:6.1": "French · name: a language"]]
         let caseVariants = Dictionary(uniqueKeysWithValues: ["GLIM", "Glim"].map { word in
             (word, ["lemma": word, "pos": "noun", "forms": [], "variants": [], "reserved": [],
                     "evidence": ["S28:4.1": "\(word) · noun: a communications system"]] as [String: Any])
         })
         let index: [String: Any] = ["versions": ["S01": header.sourceVersion, "S28": try lexical.sourceVersionHash()],
                                       "coverageHash": try CKHash.sha256Hex(ofFileAt: map),
-                                      "additional": caseVariants.merging(["kindness": noun]) { first, _ in first },
+                                       "additional": caseVariants.merging(["kindness": noun, "French": language]) { first, _ in first },
                                      "entries": ["p1:l1": entry, "p1:l2": second], "phrases": ["glim": ["S28:2.1": "a glim · noun: a hint"]]]
         try JSONSerialization.data(withJSONObject: index).write(to: root.appendingPathComponent("coverage/local/lexical.json"))
         for path in ["policies/vocabulary.md", "policies/vocabulary-phrases.md", "policies/vocabulary-revision.md",
@@ -68,16 +71,17 @@ final class VocabularyRevisionTests: XCTestCase {
     private func submit(_ name: String, _ meanings: [String], verdict: String = "passed",
                         lemma: String = "glim", aliases: [String] = [],
                         ids: [String: String] = [:], reviewed: [String: String]? = nil, pos: String = "noun",
-                        supplementary: String? = nil, replaces: [String: [String]] = [:]) throws {
+                        supplementary: String? = nil, replaces: [String: [String]] = [:],
+                        partsByMeaning: [String: String] = [:]) throws {
         let dir = job(name)
         let refs = ["微光": "S28:1.1", "訊號": "S28:1.2", "火花": "S28:1.3", "暗示": "S28:1.4",
                     "微光（glim）": "S28:1.1", "Ｔ恤（ｇｌｉｍ）": "S28:1.1", "T 恤": "S28:1.1",
                      "給人暗示": "S28:2.1", "亮光": "S28:2.2", "一絲微光": "S28:1.1", "善行": "S28:3.1",
-                     "通訊系統": "S28:4.1"]
+                     "通訊系統": "S28:4.1", "法國的": "S28:5.1", "法語": "S28:6.1"]
         let senses: [[String: Any]] = meanings.map { meaning in
             let edited = name != "initial" && meaning == "微光"
             let example = edited ? "I saw a faint glim." : "There was a \(lemma)."
-            var sense: [String: Any] = ["meaning": meaning, "pos": pos,
+            var sense: [String: Any] = ["meaning": meaning, "pos": partsByMeaning[meaning] ?? pos,
                     "priority": meaning == supplementary ? "supplementary" : "foundational", "reason": "日常辨義",
                     "refs": [refs[meaning]!], "usage": ["collocations": [], "examples": [[
                         "english": example, "translation": "看見了\(meaning)。"]]]]
@@ -207,6 +211,36 @@ final class VocabularyRevisionTests: XCTestCase {
         XCTAssertThrowsError(try VocabularyBatch.run(command + ["--additional", "kindness"])) {
             XCTAssertEqual(($0 as? ContractFailure)?.reason, "unavailable_or_already_imported:kindness")
         }
+    }
+
+    func testEditorialArticleRequiresFoundationalSensesForAllRequestedParts() throws {
+        try setUpBatch()
+        try prepare("initial", revision: false)
+        try submit("initial", ["微光"])
+        let command = ["prepare", "--root", root.path, "--batch"]
+        try VocabularyBatch.run(command + ["language", "--additional", "French"])
+        let input = job("language").appendingPathComponent("input.json")
+        let before = try Data(contentsOf: input)
+        try VocabularyBatch.run(command + ["language", "--refresh"])
+        XCTAssertEqual(try Data(contentsOf: input), before)
+        let packet = try JobLedger.read(VocabularyBatch.Packet.self, at: input)
+        XCTAssertEqual(packet.entries.first?.pos, "adjective/noun")
+        let parts = ["法國的": "adjective", "法語": "noun"]
+        let meanings = ["法國的", "法語"]
+        XCTAssertThrowsError(try submit("language", meanings, lemma: "French", supplementary: "法語", partsByMeaning: parts)) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_editorial_pos:French")
+        }
+        XCTAssertThrowsError(try submit("language", meanings, lemma: "French", partsByMeaning: ["法國的": "adjective", "法語": "adverb"])) {
+            XCTAssertEqual(($0 as? ContractFailure)?.reason, "invalid_editorial_pos:French")
+        }
+        try submit("language", meanings, lemma: "French", partsByMeaning: parts)
+        let words = try pack().words.filter { $0.word == "French" }
+        XCTAssertEqual(words.map(\.partOfSpeech), ["形容詞", "名詞"])
+        let ids = Dictionary(uniqueKeysWithValues: words.map { ($0.meaning, $0.id) })
+        try VocabularyBatch.run(command + ["language-edit", "--revise", "--additional", "French"])
+        try VocabularyBatch.run(command + ["language-edit", "--refresh"])
+        try submit("language-edit", meanings, lemma: "French", ids: ids, partsByMeaning: parts)
+        XCTAssertEqual(try pack().words.filter { $0.word == "French" }.map(\.id), words.map(\.id))
     }
 
     func testImportHeadwordMatchingPublishedAliasKeepsBothEntriesSearchable() throws {

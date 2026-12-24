@@ -825,6 +825,49 @@ final class LexvaneTests: XCTestCase {
         }
     }
 
+    func testChoicesUseTheSameInitialCaseInBothDirections() {
+        let groups = [
+            [("Monday", "星期一"), ("Friday", "星期五"), ("Sunday", "星期日"), ("Tuesday", "星期二")],
+            [("motion", "動作"), ("fridge", "冰箱"), ("sandal", "涼鞋"), ("trumpet", "小號")],
+            [("Mr.", "先生"), ("Capt.", "上尉"), ("Dr.", "博士"), ("Prof.", "教授")],
+            [("am", "上午"), ("pm", "下午"), ("km", "公里"), ("cm", "公分")]
+        ].map { group in
+            group.map { StudyWord(id: $0.0, word: $0.0, aliases: [], partOfSpeech: "名詞",
+                                  meaning: $0.1, example: "", translation: "") }
+        }
+        let words = groups.flatMap { $0 }
+        let catalog = Catalog(words: words, version: "test")
+        let weekdays = groups[0]
+        let unseen = weekdays[3]
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        var memory = MemoryModel()
+        for word in words where word != unseen { memory.expose(word.id, at: date) }
+        let candidates = Exercise.Candidates(catalog: catalog, enrolled: Set(words.map(\.id)),
+                                             exams: [], memory: memory, at: date)
+        let beforeExposure = candidates.snapshot(memory: memory, at: date)
+        memory.expose(unseen.id, at: date)
+        let afterExposure = candidates.snapshot(memory: memory, at: date)
+        for direction in [Exercise.Direction.chineseToEnglish, .englishToChinese] {
+            let firstCard = Exercise.make(entry: weekdays[0], words: words, step: 0, mode: .choice, direction: direction,
+                                          scope: beforeExposure)
+            XCTAssertEqual(firstCard.mode, .card, "Don't use unseen distractors for \(direction)")
+            for group in groups {
+                let target = group[0]
+                let question = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                             scope: afterExposure)
+                XCTAssertEqual(Set(question.options.map(\.id)), Set(group.map(\.id)), "\(target.word) \(direction)")
+                let enrolled = [target] + words.filter { !group.contains($0) }
+                var sparseMemory = MemoryModel()
+                for word in enrolled { sparseMemory.expose(word.id, at: date) }
+                let sparse = Exercise.Candidates(catalog: catalog, enrolled: Set(enrolled.map(\.id)),
+                                                 exams: [], memory: sparseMemory, at: date)
+                let fallback = Exercise.make(entry: target, words: words, step: 0, mode: .choice, direction: direction,
+                                              scope: sparse.snapshot(memory: sparseMemory, at: date))
+                XCTAssertEqual(fallback.mode, .card, "\(target.word) \(direction)")
+            }
+        }
+    }
+
     func testConfiguredChoicesFallBackToUnscoredCardWhenInsufficient() throws {
         try withTemporaryDatabase { url in
             let words = Array(StudyWord.previewWords.prefix(3))

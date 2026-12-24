@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 enum ChoiceSpelling: Hashable {
-    case word, abbreviation, uppercaseAbbreviation
+    case word, capitalizedWord, abbreviation, capitalizedAbbreviation, uppercaseAbbreviation
 
     init(_ spelling: String) {
         // Unit symbols and time labels stay in lowercase even on their own.
@@ -10,8 +10,9 @@ enum ChoiceSpelling: Hashable {
             self = .abbreviation
             return
         }
+        let capitalized = spelling.first(where: \.isLetter)?.isUppercase == true
         guard !spelling.contains(where: \.isWhitespace) else {
-            self = .word
+            self = capitalized ? .capitalizedWord : .word
             return
         }
         let letters = spelling.filter { $0.isASCII && $0.isLetter }
@@ -19,9 +20,9 @@ enum ChoiceSpelling: Hashable {
         if !letters.isEmpty && letters.allSatisfy(\.isUppercase) && (letters.count >= 2 || hasDigit) {
             self = .uppercaseAbbreviation
         } else if letters.filter(\.isUppercase).count >= 2 || (letters.count >= 2 && spelling.hasSuffix(".")) {
-            self = .abbreviation
+            self = capitalized ? .capitalizedAbbreviation : .abbreviation
         } else {
-            self = .word
+            self = capitalized ? .capitalizedWord : .word
         }
     }
 
@@ -218,9 +219,7 @@ struct Exercise: Codable, Equatable {
             func finish(_ count: Int) -> Result? {
                 if let scope, let row = catalogRow {
                     let practice = scope.practiceState(row, english: english)
-                    let complete = count == selected.count && selected.allSatisfy {
-                        scope.candidates.available($0, at: scope.date, exposures: scope.memory.exposures)
-                    }
+                    let complete = count == selected.count && selected.allSatisfy(scope.available)
                     let safe = complete && selected.allSatisfy { scope.practiceState($0, english: english) == practice }
                         && scope.balanced(row, peers: selected)
                     if personalize || !safe,
@@ -380,6 +379,15 @@ struct Exercise: Codable, Equatable {
         fileprivate let date: Date
         fileprivate let memory: MemoryModel
 
+        fileprivate func available(_ row: Int) -> Bool {
+            let index = candidates.familiar
+            // Newly enrolled capitalized words enter the pool after the learner sees them.
+            if index.options[row].spelling == .capitalizedWord && memory.exposures[index.words[row].id] == nil {
+                return false
+            }
+            return candidates.available(row, at: date, exposures: memory.exposures)
+        }
+
         // A different sense may display the same word or gloss. A matching
         // peer must agree both on the actual sense and on the visible label.
         fileprivate enum PracticeState { case practiced, otherSense, fresh }
@@ -483,7 +491,7 @@ struct Exercise: Codable, Equatable {
                 rows.swapAt(last, Int.random(in: 0...last, using: &draw))
                 let i = rows[last]
                 guard i != target, range.contains(length(i)),
-                      candidates.available(i, at: date, exposures: memory.exposures),
+                      available(i),
                       let peer = familiarity(i), peer.scored == answer.scored else { continue }
                 sample.append((i, peer.score, peer.awaitingScore))
                 // Bound sorting work even for the most common noun lengths.
@@ -574,7 +582,7 @@ struct Exercise: Codable, Equatable {
             let bands = english ? all.englishSenses : all.allChinese
             for band in bands.sorted(by: { $0.priority(for: length) < $1.priority(for: length) }) {
                 for i in band.rows.shuffled(using: &random) {
-                    guard i != row, candidates.available(i, at: date, exposures: memory.exposures),
+                    guard i != row, available(i),
                           index.compatible(i, row, english: english) else { continue }
                     if count == 3 { experiences[i] = experience(i) }
                     if practiceState(i, english: english) == practice {
