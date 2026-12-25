@@ -1,7 +1,8 @@
 ## Project Commands
 
-- 本機完整檢查（含 UI）：`make check`（自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）；只跑 UI：`make check-debug-ui UDID=<UDID>`。
-- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`（一般 PR 與推送至 `main` 不跑 UI）；手動執行含 UI 的完整 CI：`gh workflow run ci.yml --ref <branch>`（須先將手動觸發設定合併至 `main`）。
+- 本機完整檢查（含 UI、Swift 與 Python 工具測試）：`make check`（macOS 自選 iOS 18+ iPhone 模擬器，可用 `make check UDID=<UDID>` 指定）；只跑 UI：`make check-debug-ui UDID=<UDID>`。
+- 等待 PR 檢查：`gh pr checks <number> --watch --fail-fast`（一般 PR 用一台 macOS 執行器，合併至 `main` 時可沿用同一棵樹的 PR macOS 檢查；兩者皆不跑 UI）；手動執行含 UI 的完整 CI：`gh workflow run ci.yml --ref <branch>`。
+- 檢查工具：`make check-swift-tools check-python-tools`（Ubuntu 與 macOS 皆可執行）；PDFKit 相依測試：`make check-pdf-tests`（僅 macOS）。
 - 設定開發者目錄：`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
 - 列出可用模擬器：`xcrun simctl list devices available`
 - 設定模擬器 UDID（可換可用 iPhone）：`export UDID=9435BA6D-674B-42F0-A060-AC1FB0A28B81`
@@ -43,6 +44,7 @@
 - 安裝回報服務開發工具：`npm --prefix services/reports ci --no-audit --no-fund`
 - 測試本機 Worker 與 D1：`make check-reports`（完整 `make check` 也會執行；首次使用先用 Node 24.22+ 安裝上列工具）
 - 驗證 GitHub Actions 鎖檔：`gh actions-lock --verify`
+- 檢查 CI 語法：`actionlint -ignore 'label "xcode-27" is unknown' -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/ci.yml`（actionlint 1.7.12 尚未辨識此代管映像及佇列選項）。
 - 啟動本機回報服務：`npm --prefix services/reports run dev -- --host 127.0.0.1`（同時初始化本機正式與 beta 兩個 D1；`http://127.0.0.1:8787/v1/reports` 就緒後 GET 回 405，Ctrl-C 停止）
 - 建置本機送件模擬器版：`xcodebuild -scheme Lexvane -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath .agent/reports-sim 'OTHER_SWIFT_FLAGS=$(inherited) -D LEXVANE_LOCAL_REPORTS' build`（一般 Debug 直送 beta；非 Debug 測試發行維持系統分享；正式送件僅限非 Debug 明確加 `-D LEXVANE_PRODUCTION_REPORTS`）
 - 模擬器搖晃：`xcrun simctl spawn "$UDID" notifyutil -p com.apple.UIKit.SimulatorShake`

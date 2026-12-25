@@ -19,10 +19,39 @@ defaults:
     shell: bash
 
 jobs:
-  check-app:
-    name: Lexvane app checks
-    runs-on: xcode-27
-    timeout-minutes: 30
+  plan:
+    name: Decide whether macOS checks can be reused
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse-macos: ${{ steps.reuse.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push' && !github.event.forced
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Look for successful PR checks on this tree
+        id: reuse
+        if: github.event_name == 'push' && !github.event.forced
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if timeout 60s bash .github/reuse-macos-check.sh; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No matching successful PR checks; run macOS checks."
+          fi
+
+  check-services:
+    name: Lexvane reports and site checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       reports: ${{ steps.changes.outputs.reports }}
     steps:
@@ -51,78 +80,96 @@ jobs:
         run: make check-reports
       - name: Check site
         run: make check-site
-      - name: Build Release app
-        run: make check-release-simulator
 
-  check-debug-unit:
-    name: Lexvane Debug unit tests
-    runs-on: xcode-27
-    timeout-minutes: 30
+  check-tools:
+    name: Lexvane Linux tools checks
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble@sha256:97b9d09f1e922ee794067ea8eec4874083c97d2d5027a6a409e398d82ebca016
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Install Make and Python
+        run: |
+          apt-get -qq update
+          apt-get -qq install -y --no-install-recommends make python3
+      - name: Test portable Swift packages and build tools
+        run: make check-swift-tools
+      - name: Test Python tools
+        run: make check-python-tools
+
+  check-macos:
+    name: Lexvane macOS checks
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.reuse-macos != 'true') }}
+    runs-on: xcode-27
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 100 || 45 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Test Debug app without UI tests
         run: make check-debug-unit
-
-  check-debug-ui:
-    name: Lexvane Debug UI tests
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
+      - name: Build Release app
+        run: make check-release-simulator
+      - name: Test PDFKit-dependent tools
+        run: make check-pdf-tests
       - name: Boot iPhone 17 simulator
+        if: github.event_name == 'workflow_dispatch'
         run: |
           UDID=$(xcrun simctl list devices available --json |
             jq -r '[.devices[][] | select(.name == "iPhone 17")][0].udid // empty')
           xcrun simctl bootstatus "${UDID:?No available iPhone 17 simulator}" -b
           echo "UDID=$UDID" >> "$GITHUB_ENV"
       - name: Test Debug app UI
+        if: github.event_name == 'workflow_dispatch'
         run: make check-debug-ui
-
-  check-tools:
-    name: Lexvane tools checks
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test Swift packages and build tools
-        run: make check-tools
+      - name: Identify the tested PR merge
+        id: tested
+        if: github.event_name == 'pull_request'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$(git rev-parse HEAD^2)" == "$PR_HEAD" ]] || exit 1
+          base=$(git rev-parse HEAD^1)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'base=%s\ntree=%s\n' "$base" "$tree" >> "$GITHUB_OUTPUT"
+      - name: Tested PR ${{ github.event.pull_request.number }} ${{ steps.tested.outputs.base }} ${{ steps.tested.outputs.tree }}
+        if: github.event_name == 'pull_request'
+        run: echo "Record the tested tree for a future merge."
 
   check:
     name: Lexvane checks
-    needs: [check-app, check-debug-unit, check-debug-ui, check-tools]
+    needs: [plan, check-services, check-tools, check-macos]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      reports: ${{ needs.check-app.outputs.reports }}
+      reports: ${{ needs.check-services.outputs.reports }}
     steps:
       - name: Require checks for this event to succeed
         env:
-          APP_RESULT: ${{ needs.check-app.result }}
-          UNIT_RESULT: ${{ needs.check-debug-unit.result }}
-          UI_RESULT: ${{ needs.check-debug-ui.result }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SERVICES_RESULT: ${{ needs.check-services.result }}
           TOOLS_RESULT: ${{ needs.check-tools.result }}
+          MACOS_RESULT: ${{ needs.check-macos.result }}
+          REUSE_MACOS: ${{ needs.plan.outputs.reuse-macos }}
         run: |
-          printf 'App checks: %s\nDebug unit tests: %s\nDebug UI tests: %s\nTools checks: %s\n' \
-            "$APP_RESULT" "$UNIT_RESULT" "$UI_RESULT" "$TOOLS_RESULT"
-          [[ "$APP_RESULT" == success && "$UNIT_RESULT" == success && "$TOOLS_RESULT" == success ]] || exit 1
-          case "$GITHUB_EVENT_NAME" in
-            pull_request|push) [[ "$UI_RESULT" == skipped ]] ;;
-            workflow_dispatch) [[ "$UI_RESULT" == success ]] ;;
-            *) exit 1 ;;
-          esac
+          printf 'Plan: %s\nServices: %s\nLinux tools: %s\nmacOS: %s\n' \
+            "$PLAN_RESULT" "$SERVICES_RESULT" "$TOOLS_RESULT" "$MACOS_RESULT"
+          [[ "$PLAN_RESULT" == success && "$SERVICES_RESULT" == success && "$TOOLS_RESULT" == success ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push && "$REUSE_MACOS" == true ]]; then
+            [[ "$MACOS_RESULT" == skipped ]]
+          else
+            [[ "$MACOS_RESULT" == success ]]
+          fi
 
   deploy:
     name: Deploy reports Worker
     needs: check
-    # Without a status function, the skipped UI job upstream would skip this job too.
+    # Without a status function, an upstream macOS skip would skip deployment too.
     if: ${{ !cancelled() && needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.reports == 'true' }}
     permissions:
       contents: read
