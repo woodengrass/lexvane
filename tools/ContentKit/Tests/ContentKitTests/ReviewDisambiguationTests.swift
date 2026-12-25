@@ -207,11 +207,7 @@ final class ReviewDisambiguationTests: XCTestCase {
         try fm.copyItem(at: Self.validRoot.appendingPathComponent("reviews"), to: reviews)
 
         let senseId = "lx:sense:22222222-2222-2222-2222-222222222222"
-        let reviewFile = try fm.contentsOfDirectory(at: reviews, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "jsonl" }
-            .first { url in
-                (try? String(contentsOf: url, encoding: .utf8))?.contains(senseId) ?? false
-            }.unwrap(or: ContractFailure("no_review_for:\(senseId)"))
+        let reviewFile = reviews.appendingPathComponent("reviews.jsonl")
         let all = try String(contentsOf: reviewFile, encoding: .utf8)
             .split(separator: "\n", omittingEmptySubsequences: true).map { Data($0.utf8) }
         let base = try XCTUnwrap(all.first { line in

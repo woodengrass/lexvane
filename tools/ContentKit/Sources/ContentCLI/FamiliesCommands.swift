@@ -310,7 +310,7 @@ public enum FamiliesCommands {
             print("valid=\(report.valid) checks=\(report.checkCount) active_targets=\(report.independentCheckFamiliesByTarget.count) shortages=\(report.shortages?.count ?? 0) acceptance_evaluated=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

@@ -83,13 +83,13 @@ enum VocabularyCommands {
             return 0
         } catch let error as SourceGateFailure {
             if case let .permission(operation, status) = error.reason {
-                fputs("vocabulary blocked: \(error.sourceID) \(operation.rawValue)=\(status.rawValue)\n", stderr)
+                writeStandardError("vocabulary blocked: \(error.sourceID) \(operation.rawValue)=\(status.rawValue)\n")
             } else {
-                fputs("vocabulary blocked: \(error)\n", stderr)
+                writeStandardError("vocabulary blocked: \(error)\n")
             }
             return 65
         } catch {
-            fputs("vocabulary blocked: \(error)\n", stderr)
+            writeStandardError("vocabulary blocked: \(error)\n")
             return 65
         }
     }

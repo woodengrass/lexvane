@@ -604,7 +604,7 @@ public enum CurrentRecheckReport {
             print("valid=true issues=\(issues.count) machine=\(machine) human=\(human) historical=\(historical) human_review_pending=true release_eligible=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

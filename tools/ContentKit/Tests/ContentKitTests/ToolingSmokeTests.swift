@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 
 /// Smoke tests for the isolated ContentKit tooling (Task 1).
-/// Uses a subprocess harness via the Xcode toolchain: expected rejections must
+/// Runs the built CLI in a subprocess: expected rejections must
 /// exit non-zero with a typed reason. Never swallows errors with `|| true`.
 final class ToolingSmokeTests: XCTestCase {
     private static var packagePath: String {
@@ -26,26 +26,14 @@ final class ToolingSmokeTests: XCTestCase {
     @discardableResult
     private static func runContentKit(_ args: [String]) throws -> (exitCode: Int32, output: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        var env = ProcessInfo.processInfo.environment
-        env["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
-        // The child `swift run` takes a per-package lock under TMPDIR. When these
-        // tests themselves run under `swift test`, the outer runner holds that
-        // same lock for the whole session, so the child would block forever.
-        // A private TMPDIR keeps the real `swift run` subprocess while avoiding
-        // the self-deadlock. The shared package build cache is still reused.
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("contentkit-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        env["TMPDIR"] = scratch.path.hasSuffix("/") ? scratch.path : scratch.path + "/"
-        process.environment = env
-        process.arguments = ["xcrun", "swift", "run", "--package-path", packagePath, "contentkit"] + args
+        process.executableURL = URL(fileURLWithPath: packagePath).appendingPathComponent(".build/debug/contentkit")
+        process.arguments = args
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
-        process.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         let output = String(data: data, encoding: .utf8) ?? ""
         return (process.terminationStatus, output)
     }

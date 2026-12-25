@@ -54,9 +54,9 @@ public enum ReviewCommands {
             let description = (error as? ReviewCoverageFailure)?.description ?? "ReviewCoverageFailure(reason=io_or_decode:\(error))"
             if let output {
                 do { try write(ReviewCommandFailure(error: description), to: output) }
-                catch { fputs("ReviewCoverageFailure(reason=evidence_write_failed:\(error))\n", stderr) }
+                catch { writeStandardError("ReviewCoverageFailure(reason=evidence_write_failed:\(error))\n") }
             }
-            fputs("\(description)\n", stderr)
+            writeStandardError("\(description)\n")
             return 65
         }
     }

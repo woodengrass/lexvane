@@ -1,8 +1,21 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Stable helpers for the isolated content tooling (Task 1).
-/// Foundation/CryptoKit only — never SwiftUI/UIKit/PDFKit.
+/// Foundation and SHA-256 only — never SwiftUI/UIKit/PDFKit.
+
+public func writeStandardError(_ text: String) {
+    #if os(Linux)
+    // Swift 6 rejects Glibc's mutable stderr pointer.
+    try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
+    #else
+    fputs(text, stderr)
+    #endif
+}
 
 /// Deterministic SHA-256 helpers. No timestamps or absolute paths are mixed in.
 public enum CKHash {

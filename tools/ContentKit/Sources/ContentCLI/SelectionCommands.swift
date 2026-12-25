@@ -45,9 +45,9 @@ public enum SelectionCommands {
             let description = (error as? SelectionFailure)?.description ?? "SelectionFailure(reason=io_or_decode:\(error))"
             if let output {
                 do { try write(SelectionCommandFailure(error: description), to: output) }
-                catch { fputs("SelectionFailure(reason=evidence_write_failed:\(error))\n", stderr) }
+                catch { writeStandardError("SelectionFailure(reason=evidence_write_failed:\(error))\n") }
             }
-            fputs("\(description)\n", stderr)
+            writeStandardError("\(description)\n")
             return 65
         }
     }

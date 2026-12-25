@@ -2,7 +2,7 @@ import ContentModel
 import Foundation
 
 private func fail(_ message: String) -> Never {
-    fputs("review-disambiguate: \(message)\n", stderr)
+    writeStandardError("review-disambiguate: \(message)\n")
     exit(65)
 }
 

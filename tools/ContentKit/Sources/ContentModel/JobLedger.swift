@@ -1,5 +1,9 @@
 import Foundation
+#if os(macOS)
 import Darwin
+#else
+import Glibc
+#endif
 
 public struct JobFailure: Error, Equatable, CustomStringConvertible {
     public let reason: String
