@@ -1,5 +1,5 @@
 {
-  "caseDistinctHeadwords": {"China": "china", "IT": "it", "March": "march", "May": "may", "PIN": "pin", "STEM": "stem", "WHO": "who"},
+  "caseDistinctHeadwords": {"China": "china", "IT": "it", "March": "march", "May": "may", "PIN": "pin", "Polish": "polish", "STEM": "stem", "Turkey": "turkey", "WHO": "who"},
   "additionalForms": {
     "be": {"am": "verb"},
     "dry": {"dryer": "adjective"},
@@ -50,6 +50,7 @@
     "drier": {"word": "dry", "part": "形容詞"},
     "English": {"word": "English", "meaning": "英語、英文"},
     "english": {"word": "English", "meaning": "英語、英文"},
+    "fitting": {"word": "fit"},
     "found": {"word": "find", "part": "動詞"},
     "Latin": {"word": "Latin", "meaning": "拉丁文、拉丁語"},
     "learned": {"word": "learn"},
