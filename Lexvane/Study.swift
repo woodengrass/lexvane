@@ -839,6 +839,7 @@ enum StudyEvent: Codable {
         let day: StudyDay
         var remaining: [String]
         let elapsed: TimeInterval
+        var total: Int?
     }
     private static let extraRoundSeconds: TimeInterval = 5 * 60
     private var extraRound: ExtraRound?
@@ -877,6 +878,40 @@ enum StudyEvent: Codable {
     }
 
     private var remainingSeconds: Double { Double(dailyMinutes) * 60 - spentSeconds }
+    var todayMinutesLeft: Int {
+        guard remainingSeconds > 0 else { return 0 }
+        return min(dailyMinutes, Int((remainingSeconds / 60).rounded(.up)))
+    }
+    var todayTimeLeftText: String {
+        "剩 \(max(todayMinutesLeft, 1)) 分鐘"
+    }
+    var todayTimeLeftSpokenText: String {
+        "剩下約 \(max(todayMinutesLeft, 1)) 分鐘"
+    }
+    var todayProgressFraction: Double {
+        let target = todayTarget
+        let questionShare = target > 0
+            ? Double(min(completed[today, default: 0], target)) / Double(target) : 0
+        let totalSeconds = Double(dailyMinutes) * 60
+        let timeShare = totalSeconds > 0 ? spentSeconds / totalSeconds : 0
+        return min(max(max(questionShare, timeShare), 0), 1)
+    }
+    var extraProgressFraction: Double {
+        guard let round = extraRound, plan.localStart(round.day) == today else { return 0 }
+        let spent = extraElapsed[today, default: 0] - round.elapsed
+            + (practicingExtra ? activeSeconds(on: today, until: now()) : 0)
+        let timeShare = spent / Self.extraRoundSeconds
+        // The word on screen was removed from `remaining` when it appeared, but
+        // it is not done until answered, so it does not count as progress yet.
+        let current = usesSeparateExtraQueue(presentation) ? 1 : 0
+        let wordShare: Double
+        if let total = round.total, total > 0 {
+            wordShare = Double(max(0, total - round.remaining.count - current)) / Double(total)
+        } else {
+            wordShare = round.remaining.isEmpty && current == 0 ? 1 : 0
+        }
+        return min(max(max(wordShare, timeShare), 0), 1)
+    }
     var todayTarget: Int {
         if let target, target.day == today { return target.count }
         return plannedCount(minutes: dailyMinutes, words: enrolledWords, at: now())
@@ -2925,9 +2960,9 @@ enum StudyEvent: Codable {
             activeExams = nil
             needsPlan = true
         case .extraRound(let day, let remaining, let elapsed):
-            extraRound = ExtraRound(day: day, remaining: remaining, elapsed: elapsed)
+            extraRound = ExtraRound(day: day, remaining: remaining, elapsed: elapsed, total: remaining.count)
         case .retiredExtraRound(let day, let elapsed):
-            extraRound = ExtraRound(day: day, remaining: [], elapsed: elapsed)
+            extraRound = ExtraRound(day: day, remaining: [], elapsed: elapsed, total: nil)
         case .budget(_, let saved?, let count?), .todayBudget(_, let saved, let count?):
             setTarget(count, on: plan.localStart(saved))
         case .added(let ids, let day, let count, _):
