@@ -159,15 +159,42 @@ final class DailyPlanTests: XCTestCase {
                 XCTAssertEqual(session.todayTimeLeftSpokenText, "剩下約 2 分鐘")
             }
             if checkpoint.left == 1 {
-                XCTAssertEqual(session.todayTimeLeftText, "快完成了")
+                XCTAssertEqual(session.todayTimeLeftText, "剩 1 分鐘")
                 XCTAssertEqual(session.todayTimeLeftSpokenText, "剩下約 1 分鐘")
             }
             if checkpoint.left == 0 {
-                XCTAssertEqual(session.todayTimeLeftText, "快完成了")
+                // The underlying count clamps at zero, but the displayed
+                // text floors at one minute while work is unfinished.
+                XCTAssertEqual(session.todayTimeLeftText, "剩 1 分鐘")
+                XCTAssertEqual(session.todayTimeLeftSpokenText, "剩下約 1 分鐘")
                 XCTAssertTrue(session.todayFinished)
             }
         }
         XCTAssertEqual(session.todayMinutesLeft, 0)
+    }
+
+    func testTodayTimeLeftTextFloorsAtOneMinuteWhileUnfinished() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var clock = try Date("2026-12-18T12:00:00Z", strategy: .iso8601)
+        let session = try makeSession(url) { clock }
+        // A one-minute budget reads 剩 1 分鐘 from the start.
+        try session.setDailyMinutes(1)
+        XCTAssertEqual(session.todayMinutesLeft, 1)
+        XCTAssertEqual(session.todayTimeLeftText, "剩 1 分鐘")
+        XCTAssertEqual(session.todayTimeLeftSpokenText, "剩下約 1 分鐘")
+        // The last seconds still read 剩 1 分鐘.
+        try spend(session, advance: { clock.addTimeInterval($0) }, seconds: 59)
+        XCTAssertEqual(session.todayMinutesLeft, 1)
+        XCTAssertEqual(session.todayTimeLeftText, "剩 1 分鐘")
+        // Time spent past the budget with no questions answered yet still
+        // floors at one minute in words; it never reads 0 分鐘.
+        try spend(session, advance: { clock.addTimeInterval($0) }, seconds: 61)
+        XCTAssertEqual(session.todayCompleted, 0)
+        XCTAssertLessThan(session.todayCompleted, session.todayTarget)
+        XCTAssertEqual(session.todayMinutesLeft, 0)
+        XCTAssertEqual(session.todayTimeLeftText, "剩 1 分鐘")
+        XCTAssertEqual(session.todayTimeLeftSpokenText, "剩下約 1 分鐘")
     }
 
     func testTodayMinutesLeftReflectsBudgetChangedDuringTheDay() throws {

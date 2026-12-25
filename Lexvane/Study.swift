@@ -883,10 +883,10 @@ enum StudyEvent: Codable {
         return min(dailyMinutes, Int((remainingSeconds / 60).rounded(.up)))
     }
     var todayTimeLeftText: String {
-        todayMinutesLeft > 1 ? "剩 \(todayMinutesLeft) 分鐘" : "快完成了"
+        "剩 \(max(todayMinutesLeft, 1)) 分鐘"
     }
     var todayTimeLeftSpokenText: String {
-        todayMinutesLeft == 0 ? "快完成了" : "剩下約 \(todayMinutesLeft) 分鐘"
+        "剩下約 \(max(todayMinutesLeft, 1)) 分鐘"
     }
     var todayProgressFraction: Double {
         let target = todayTarget
