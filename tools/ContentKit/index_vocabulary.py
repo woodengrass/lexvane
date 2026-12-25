@@ -52,8 +52,11 @@ EDITORIAL_PHRASE_POS = {
     "BTW": ("prep_phrase", "adverb"),
     "TBA": ("phrase", "adjective"),
 }
-# Everyday school vocabulary Wiktionary labels slang; keys are from the locked S28 snapshot.
-EDITORIAL_ACCEPTED_SLANG = {"S28:4139.7", "S28:4139.8", "S28:55934.1"}
+# Named editorial senses whose SKIP tags are ignored for --additional words only,
+# whatever the labels (school vocabulary Wiktionary labels slang, historical, ...);
+# keys are from the locked S28 snapshot. CEEC entries are never affected.
+EDITORIAL_ACCEPTED_EVIDENCE = {"S28:4139.7", "S28:4139.8", "S28:55934.1",
+                               "S28:40010.1", "S28:503.3", "S28:37635.3", "S28:64273.1"}
 
 
 def abbreviation(word):
@@ -304,8 +307,7 @@ def main(additional=None, variants=None):
         for spelling in [word, *alternatives]:
             for key, text in words[spelling]["evidence"].items():
                 part, *tags = text.split(":", 1)[0].split(", ")
-                accepted = {"slang"} if key in EDITORIAL_ACCEPTED_SLANG else set()
-                if (SKIP - ignored - accepted).intersection(tags):
+                if key not in EDITORIAL_ACCEPTED_EVIDENCE and (SKIP - ignored).intersection(tags):
                     continue
                 matches = {pos for pos in parts if editorial_pos(part, pos, spelling)}
                 if matches:

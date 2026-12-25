@@ -65,15 +65,25 @@ class PhraseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"missing editorial evidence: French \(adverb\)"):
             self.extract([], rows, options=options + ["--additional", "adverb", "French"])
 
-    def test_editorial_word_keeps_named_slang_senses_but_not_other_slang(self):
+    def test_editorial_word_keeps_named_senses_but_not_other_slang_or_historical(self):
         senses = [{"glosses": ["A slang sense."], "tags": ["slang"]}]
         senses += [{"glosses": ["An obsolete sense."], "tags": ["obsolete"]}] * 5
         senses += [{"glosses": ["Gain unauthorized access to a computer."], "tags": ["slang"]},
                    {"glosses": ["Gain unauthorized access to an account."], "tags": ["slang"]}]
-        rows = [{"word": "filler", "pos": "noun", "senses": [{"glosses": ["Filler."]}]}] * 4138
+        abolition = [{"glosses": ["The act of abolishing."]},
+                     {"glosses": ["An amnesty."], "tags": ["obsolete"]},
+                     {"glosses": ["The ending of the slave trade or of slavery."],
+                      "tags": ["UK", "US", "capitalized", "historical", "often"]},
+                     {"glosses": ["The ending of convict transportation."],
+                      "tags": ["Australia", "capitalized", "historical", "often"]}]
+        filler = {"word": "filler", "pos": "noun", "senses": [{"glosses": ["Filler."]}]}
+        rows = [filler] * 502
+        rows.append({"word": "abolition", "pos": "noun", "senses": abolition})
+        rows += [filler] * (4139 - len(rows) - 1)
         rows.append({"word": "hack", "pos": "verb", "senses": senses})
-        entry = self.extract([], rows, additional={"hack": "verb"})["additional"]["hack"]
-        self.assertEqual({"S28:4139.7", "S28:4139.8"}, set(entry["evidence"]))
+        additional = self.extract([], rows, additional={"hack": "verb", "abolition": "noun"})["additional"]
+        self.assertEqual({"S28:4139.7", "S28:4139.8"}, set(additional["hack"]["evidence"]))
+        self.assertEqual({"S28:503.1", "S28:503.3"}, set(additional["abolition"]["evidence"]))
 
     def test_editorial_noun_uses_only_selected_pos_evidence_and_forms(self):
         data = self.extract(["light"], [
