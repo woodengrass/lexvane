@@ -35,7 +35,7 @@ let writingTeachings: Set<String> = [
 let writingSubjects = writingTargets.union(writingQuestions).union(writingTeachings)
 
 func fail(_ message: String) -> Never {
-    fputs("WritingExclusion: \(message)\n", stderr)
+    writeStandardError("WritingExclusion: \(message)\n")
     exit(65)
 }
 

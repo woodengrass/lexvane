@@ -91,9 +91,9 @@ public enum IdentityCommands {
             }
             if let output {
                 do { try write(IdentityCommandFailure(error: description), to: output) }
-                catch { fputs("IdentityFailure(reason=evidence_write_failed:\(error))\n", stderr) }
+                catch { writeStandardError("IdentityFailure(reason=evidence_write_failed:\(error))\n") }
             }
-            fputs("\(description)\n", stderr)
+            writeStandardError("\(description)\n")
             return 65
         }
     }
@@ -131,7 +131,7 @@ public enum IdentityCommands {
         let report = try PDFExtractor.extract(file: fileURL, rule: rule)
         try write(report, to: destination)
         guard report.complete else {
-            fputs("\(PDFExtractionFailure(reason: "manual_line_review_required", page: nil))\n", stderr)
+            writeStandardError("\(PDFExtractionFailure(reason: "manual_line_review_required", page: nil))\n")
             return 65
         }
         if initialize {

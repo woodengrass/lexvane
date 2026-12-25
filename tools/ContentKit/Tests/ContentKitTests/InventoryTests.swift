@@ -120,13 +120,10 @@ final class InventoryTests: XCTestCase {
         try encoder.encode(discovery(rows, cutoff: 112)).write(to: discoveryURL)
         let inputHash = try CKHash.sha256Hex(ofFileAt: inventory)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        var environment = ProcessInfo.processInfo.environment
-        environment["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
-        environment["TMPDIR"] = directory.path + "/"
-        process.environment = environment
-        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
-        process.arguments = ["xcrun", "swift", "run", "--package-path", package, "contentkit", "sources", "audit-inventory",
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        process.executableURL = package.appendingPathComponent(".build/debug/contentkit")
+        process.arguments = ["sources", "audit-inventory",
                              "--inventory", inventory.path, "--discovery", discoveryURL.path, "--from", "111", "--evidence", evidence.path]
         let pipe = Pipe()
         process.standardOutput = pipe

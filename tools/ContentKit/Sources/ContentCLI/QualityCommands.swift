@@ -198,7 +198,7 @@ public enum QualityCommands {
             }
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

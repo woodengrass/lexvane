@@ -155,13 +155,9 @@ final class SourceRegistryTests: XCTestCase {
         try JSONEncoder().encode(source("leaf", status: .pending)).write(to: registry)
         let evidence = directory.appendingPathComponent("report.json")
         func run() throws -> (Int32, String) {
-            let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            var environment = ProcessInfo.processInfo.environment
-            environment["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
-            environment["TMPDIR"] = directory.path + "/"
-            process.environment = environment
-            process.arguments = ["xcrun", "swift", "run", "--package-path", package.path, "contentkit",
-                                 "sources", "validate", "--registry", registry.path, "--evidence", evidence.path]
+            let process = Process()
+            process.executableURL = package.appendingPathComponent(".build/debug/contentkit")
+            process.arguments = ["sources", "validate", "--registry", registry.path, "--evidence", evidence.path]
             let pipe = Pipe(); process.standardOutput = pipe; process.standardError = pipe
             try process.run()
             let output = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()

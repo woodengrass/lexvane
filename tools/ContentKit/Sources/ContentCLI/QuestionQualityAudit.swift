@@ -153,7 +153,7 @@ public enum QuestionQualityAuditCommands {
             print("total=\(items.count) mcqs=\(report.totalMCQs) eligible=\(usable) not_usable=\(report.notUsableQuestions) pending=\(report.pendingQuestions) needs_author=\(report.needsAuthor) needs_review=\(report.needsReview) approved_eligible=\(report.approvedEligibleQuestions) release_eligible=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

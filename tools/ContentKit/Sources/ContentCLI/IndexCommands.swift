@@ -122,7 +122,7 @@ public enum IndexCommands {
                 "index_sha256=\(digest) acceptance_evaluated=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }
@@ -151,7 +151,7 @@ public enum IndexCommands {
                 "ambiguous=\(resolution.ambiguous) entries=\(resolution.entryIds.count) ids=\(ids)")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

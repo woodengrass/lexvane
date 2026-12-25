@@ -222,7 +222,7 @@ public enum IdentityLedger {
         let descriptor = open(url.path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else { throw IdentityFailure("open_failed") }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { do { try handle.close() } catch { fputs("IdentityFailure(reason=close_failed)\n", stderr) } }
+        defer { do { try handle.close() } catch { writeStandardError("IdentityFailure(reason=close_failed)\n") } }
         guard flock(handle.fileDescriptor, LOCK_EX) == 0 else { throw IdentityFailure("lock_failed") }
         let events = try read(at: url)
         return try action(events, replay(events), handle)

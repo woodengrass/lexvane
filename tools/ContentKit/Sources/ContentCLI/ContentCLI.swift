@@ -69,7 +69,7 @@ public enum CKCLI {
         }
         guard let first = arguments.first else {
             let error = CKError.noCommand
-            fputs("\(error)\n\(usage)\n", stderr)
+            writeStandardError("\(error)\n\(usage)\n")
             return error.exitCode
         }
         if first == "validate" {
@@ -81,7 +81,7 @@ public enum CKCLI {
                 print("valid=true stage=\(report.stage) records=\(report.recordCount) acceptance_evaluated=\(report.acceptanceEvaluated)")
                 return 0
             } catch {
-                fputs("\(error)\n", stderr)
+                writeStandardError("\(error)\n")
                 return 65
             }
         }
@@ -106,7 +106,7 @@ public enum CKCLI {
                     print(String(decoding: try ContractJSON.bytes(ReviewCoverage.checklistIDs), as: UTF8.self))
                     return 0
                 } catch {
-                    fputs("\(error)\n", stderr)
+                    writeStandardError("\(error)\n")
                     return 65
                 }
             }
@@ -145,7 +145,7 @@ public enum CKCLI {
             return SourceCommands.run(Array(arguments.dropFirst()))
         }
         let error = CKError.unknownCommand(first)
-        fputs("\(error)\n\(usage)\n", stderr)
+        writeStandardError("\(error)\n\(usage)\n")
         return error.exitCode
     }
 

@@ -39,10 +39,10 @@ public enum SourceCommands {
                     let data = try JSONSerialization.data(withJSONObject: ["valid": false, "error": failure.description], options: [.prettyPrinted, .sortedKeys])
                     try data.write(to: evidenceURL, options: .atomic)
                 } catch {
-                    fputs("SourceRegistryFailure(source_id=evidence, purpose=registry_validation, reason=write:\(error))\n", stderr)
+                    writeStandardError("SourceRegistryFailure(source_id=evidence, purpose=registry_validation, reason=write:\(error))\n")
                 }
             }
-            fputs("\(failure)\n", stderr)
+            writeStandardError("\(failure)\n")
             return 65
         }
     }

@@ -141,7 +141,7 @@ public enum JobCommands {
             }
             return report.valid ? 0 : 65
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }
@@ -186,7 +186,7 @@ public enum JobCommands {
             }
             return 0
         } catch {
-            fputs("\((error as? JobFailure)?.description ?? "JobFailure(reason=io_or_decode:\(error))")\n", stderr)
+            writeStandardError("\((error as? JobFailure)?.description ?? "JobFailure(reason=io_or_decode:\(error))")\n")
             return 65
         }
     }

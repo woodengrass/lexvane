@@ -7,7 +7,8 @@ let package = Package(
     dependencies: [.package(name: "ContentKit", path: "../ContentKit")],
     targets: [
         .target(name: "ProvenanceRepairCore", dependencies: [.product(name: "ContentModel", package: "ContentKit")]),
-        .executableTarget(name: "ProvenanceRepair", dependencies: ["ProvenanceRepairCore"]),
+        .executableTarget(name: "ProvenanceRepair",
+            dependencies: ["ProvenanceRepairCore", .product(name: "ContentModel", package: "ContentKit")]),
         .testTarget(name: "ProvenanceRepairTests", dependencies: ["ProvenanceRepairCore", .product(name: "ContentModel", package: "ContentKit")]),
     ]
 )

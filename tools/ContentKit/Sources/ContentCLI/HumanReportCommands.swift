@@ -257,7 +257,7 @@ public enum HumanReportCommands {
             print("valid=true selected=\(entries.count) high_risk=\(risks.count) human_review_pending=true release_eligible=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

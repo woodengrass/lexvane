@@ -1,8 +1,9 @@
+import ContentModel
 import Foundation
 import ProvenanceRepairCore
 
 guard CommandLine.arguments.count == 2 else {
-    fputs("usage: ProvenanceRepair <repository-root>\n", stderr)
+    writeStandardError("usage: ProvenanceRepair <repository-root>\n")
     exit(64)
 }
 do {
@@ -11,6 +12,6 @@ do {
     print(String(decoding: try encoder.encode(result), as: UTF8.self))
     print("changed_rows=\(result.changedRows)")
 } catch {
-    fputs("ProvenanceRepair: \(error)\n", stderr)
+    writeStandardError("ProvenanceRepair: \(error)\n")
     exit(65)
 }

@@ -48,7 +48,7 @@ public enum PackageCommands {
             print("valid=true command=pack-\(command) release_eligible=false")
             return 0
         } catch {
-            fputs("\(error)\n", stderr)
+            writeStandardError("\(error)\n")
             return 65
         }
     }

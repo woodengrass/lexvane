@@ -1,15 +1,23 @@
 SHELL := /bin/bash
+
+UNAME := $(shell uname -s)
+SWIFT := swift
+ifeq ($(UNAME),Darwin)
 export DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
+SWIFT := xcrun swift
+endif
 
 DERIVED_DATA ?= .agent/build
 XCODEBUILD := xcodebuild -scheme Lexvane -derivedDataPath "$(DERIVED_DATA)" CODE_SIGNING_ALLOWED=NO
 TOOLS := CurrentRecheck QuestionQualityAudit QuestionRevision ReviewDisambiguate WritingExclusion ContentKit/Migrations
+# The vocabulary integration fixtures also extract a real synthetic PDF.
+PDF_TESTS := VocabularyCommandsTests|VocabularyRevisionTests|IdentityCoverageTests/test(InvalidPDFUsesTypedFailure|LocalSyntheticPDFExtractsWithByteHash)
 
 # Stream test output; Swift Testing can report zero after a successful XCTest run.
 XCTEST := awk '{ print; fflush() } /^[[:space:]]*Executed [1-9][0-9]* tests?([ ,]|$$)/ { ran=1 } \
 	END { if (!ran) { print "Missing nonzero XCTest summary" > "/dev/stderr"; exit 1 } }'
 
-.PHONY: check check-reports check-site check-debug check-debug-unit check-debug-ui check-release-simulator check-tools
+.PHONY: check check-reports check-site check-debug check-debug-unit check-debug-ui check-release-simulator check-tools check-swift-tools check-pdf-tests check-python-tools
 check: check-reports check-site
 	@$(MAKE) --no-print-directory check-debug
 	@$(MAKE) --no-print-directory check-release-simulator
@@ -34,13 +42,26 @@ check-debug check-debug-unit check-debug-ui:
 check-release-simulator:
 	$(XCODEBUILD) -configuration Release -destination 'generic/platform=iOS Simulator' build
 
-check-tools:
-	set -o pipefail; xcrun swift test --package-path tools/ContentKit 2>&1 | $(XCTEST)
-	set -o pipefail; xcrun swift test --package-path tools/ProvenanceRepair 2>&1 | $(XCTEST)
+check-tools: check-swift-tools check-python-tools
+ifeq ($(UNAME),Darwin)
+check-tools: check-pdf-tests
+endif
+
+check-swift-tools:
+	set -o pipefail; $(SWIFT) test --package-path tools/ContentKit --skip '$(PDF_TESTS)' 2>&1 | $(XCTEST)
+	set -o pipefail; $(SWIFT) test --package-path tools/ProvenanceRepair 2>&1 | $(XCTEST)
 	set -e; for tool in $(TOOLS); do \
 		echo "Building tools/$$tool"; \
-		xcrun swift build --package-path "tools/$$tool"; \
+		$(SWIFT) build --package-path "tools/$$tool"; \
 	done
+
+check-pdf-tests:
+	set -o pipefail; $(SWIFT) test --package-path tools/ContentKit --filter '$(PDF_TESTS)' 2>&1 | $(XCTEST)
+
+check-python-tools:
+	set -o pipefail; python3 -m unittest discover -v -s tools/ContentKit 2>&1 | \
+		awk '{ print } /^Ran [1-9][0-9]* tests? in / { ran=1 } \
+			END { if (!ran) { print "No Python tool tests ran" > "/dev/stderr"; exit 1 } }'
 
 check-reports:
 	set -o pipefail; npm --prefix services/reports test | awk '{ print } /^# pass [1-9][0-9]*$$/ { ran=1 } \
