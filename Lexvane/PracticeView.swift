@@ -217,7 +217,7 @@ struct PracticeView: View {
     private var progress: some View {
         let target = session.todayTarget
         let completed = session.regularCompleted
-        let fraction = finished ? 1 : Double(min(completed, target)) / Double(max(1, target))
+        let fraction = finished ? 1 : session.todayProgressFraction
         return ZStack {
             Circle().strokeBorder(Color.accentColor.opacity(0.17), lineWidth: 18)
             Circle()
@@ -230,7 +230,7 @@ struct PracticeView: View {
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
             } else {
-                Text("\(completed)/\(target)")
+                Text(session.todayTimeLeftText)
                     .font(.largeTitle.weight(.semibold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
@@ -239,7 +239,7 @@ struct PracticeView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(finished ? "已完成今天的安排" : "今日學習進度")
-        .accessibilityValue("已完成 \(completed) 題，共 \(target) 題")
+        .accessibilityValue(finished ? "已完成 \(completed) 題，共 \(target) 題" : session.todayTimeLeftSpokenText)
     }
 
     private var startButton: some View {
@@ -560,6 +560,7 @@ private struct QuizView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.showingShakeReport) private var showingShakeReport
     @State private var automaticAdvance: UUID?
     @State private var showingActions = false
@@ -567,6 +568,7 @@ private struct QuizView: View {
     @State private var report: Report?
     @State private var failed = false
     @State private var needsRetry = false
+    @State private var displayedFraction = 0.0
 
     private var studyDay: Date { session.plan.day(containing: session.now()) }
     private var extraDay: Date? {
@@ -575,7 +577,6 @@ private struct QuizView: View {
     }
     private var isExtra: Bool { extraDay != nil }
     private var number: Int { mode.questionNumber(in: session) }
-    private var showTotal: Bool { !isExtra && number <= session.todayTarget }
     private var finished: Bool { !isExtra && session.presentation == nil && session.todayFinished }
 
     private var studying: Bool {
@@ -601,11 +602,6 @@ private struct QuizView: View {
         let wrongID = session.correctionTapID(studying: studying)
         VStack(spacing: 0) {
             if let shown = session.presentation {
-                if showTotal {
-                    ProgressView(value: Double(number), total: Double(session.todayTarget))
-                        .padding(.horizontal)
-                        .accessibilityHidden(true)
-                }
                 ExerciseView(exercise: shown.exercise, revealed: session.revealed, feedback: session.feedback,
                              cardDetail: session.cardDetail,
                              choiceUnavailable: shown.choiceUnavailable,
@@ -659,11 +655,12 @@ private struct QuizView: View {
             if session.presentation != nil {
                 ToolbarItem(placement: .principal) {
                     let prefix = session.isRetry ? "再練一次 · " : ""
-                    let title = isExtra ? "加練 · 第 \(number) 題" : "今日第 \(number) 題"
-                    Text(prefix + (showTotal ? "\(number) / \(session.todayTarget)" : title))
-                        .font(.headline.monospacedDigit())
-                        .accessibilityLabel(prefix + (showTotal ? "今日第 \(number) 題，共 \(session.todayTarget) 題"
-                                                                : title))
+                    ProgressView(value: displayedFraction, total: 1)
+                        .progressViewStyle(.linear)
+                        .frame(width: 200, height: 12)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: displayedFraction)
+                        .accessibilityLabel(prefix + (isExtra ? "加練進度" : "今日學習進度"))
+                        .accessibilityValue("\(Int((displayedFraction * 100).rounded()))%")
                 }
             }
             if session.presentation != nil || previous != nil {
@@ -687,6 +684,9 @@ private struct QuizView: View {
             if studying, session.feedback?.correct == true, !voiceOver {
                 automaticAdvance = session.presentation?.id
             }
+        }
+        .onChange(of: session.presentation?.id, initial: true) {
+            displayedFraction = isExtra ? session.extraProgressFraction : session.todayProgressFraction
         }
         .onChange(of: studying, initial: true) {
             save {
