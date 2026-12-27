@@ -990,6 +990,41 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try session(delay: 1, url: otherURL).todayTarget, long.todayTarget)
     }
 
+    func testOptionSelectionIgnoresFirst100Milliseconds() throws {
+        func check(_ shown: Presentation, in study: StudySession, revealedAt: Date) throws {
+            let completed = study.answerCount
+            let option = shown.exercise.entry.id
+            try study.selectOption(option, for: shown.id, visibleFor: .milliseconds(99))
+            XCTAssertEqual(study.answerCount, completed)
+            XCTAssertNil(study.feedback)
+            XCTAssertEqual(study.presentation?.id, shown.id)
+            XCTAssertEqual(study.phase, .choosing)
+
+            now.addTimeInterval(0.001)
+            try study.selectOption(option, for: shown.id, visibleFor: .milliseconds(100))
+            XCTAssertEqual(study.answerCount, completed + 1)
+            XCTAssertEqual(study.feedback?.option.id, option)
+            XCTAssertEqual(study.feedback?.date, now)
+            XCTAssertEqual(study.feedback?.reveal.date, revealedAt)
+        }
+
+        let (original, ordinary) = try openChoice()
+        XCTAssertEqual(ordinary.exercise.mode, .choice)
+        now.addTimeInterval(0.099)
+        try check(ordinary, in: original, revealedAt: ordinary.date)
+        try original.next(ordinary.id)
+
+        let delayed = try show(original)
+        XCTAssertEqual(delayed.exercise.mode, .delayed)
+        now.addTimeInterval(Double(delayed.delaySeconds))
+        try original.reveal(false, for: delayed.id)
+        let revealedAt = now
+        now.addTimeInterval(90)
+        let restored = try session()
+        XCTAssertTrue(restored.revealed)
+        try check(delayed, in: restored, revealedAt: revealedAt)
+    }
+
     func testDelayUpgradeKeepsOpenQuestionAndRestoresEarlyRevealThroughRelaunch() throws {
         let (original, choice) = try openChoice()
         try original.answer(choice.exercise.entry.id, for: choice.id)
