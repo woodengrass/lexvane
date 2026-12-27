@@ -58,3 +58,12 @@ python3 -I tools/ContentKit/select_vocabulary.py compare \
   --selection content/word-selection/selected.tsv --dictionary content/vocabulary/dictionary.jsonl \
   --out content/word-selection/comparison.tsv
 ```
+
+本次用 Python 3.15.3 獨立執行選詞兩次，`cmp` 確認輸出完全相同。比較所用詞庫為 `origin/main` 的 `6b8883b` 版本，沒有改寫詞庫。
+
+| 檔案 | SHA-256 |
+| --- | --- |
+| `exams.tsv` | `c3934d04731a5eb4fefe658e5fe5b63bb954444b5342c4d8dc99d6c824bdd535` |
+| `selected.tsv` | `cfa39d3c75fe18a50b6df119b427401ec9e2048ddfa50b4d80fe7539d123ba1e` |
+| `content/vocabulary/dictionary.jsonl`（僅比較） | `4f4ef0d5874f0eabbec060c26a2d8b2f818cd4fc6da4ebcc958dcc5c4c1e9a68` |
+| `comparison.tsv` | `c29235993fb93aa86ea5d97c7b7c32c804f8d8d5b71c65254daa75cfbe64efb9` |
