@@ -9,6 +9,12 @@
 - **Open English WordNet Team 與 Princeton University**，[Open English WordNet 2026](https://github.com/globalwordnet/english-wordnet/releases/tag/2026-edition)，由 Lexvane 選編、翻譯及改寫。[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 及[完整 Princeton WordNet 版權與免責聲明](../content/sources/licenses/S17.md)適用。
 - **大考中心**：多數收錄單字依[高中英文參考詞彙表（111 學年度起適用）](https://www.ceec.edu.tw/xmdoc?xsmsid=0K213553204833715309)選定，其餘由 Lexvane 補充；釋義、例句和搭配詞由 Lexvane 另行編寫。Lexvane 不是大考中心的官方產品。
 
+另行發布的[選詞紀錄](../content/word-selection/)採 CC BY-SA 4.0。Lexvane 取用 **Robyn Speer 等人**的
+[wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/) 英語頻率資料（[CC BY-SA 4.0；原始資料致謝](https://github.com/rspeer/wordfreq#license)），
+截取前 25,000 名、對應詞形，再與歷屆試題的詞彙證據合併。wordfreq 所用的 [SUBTLEX](https://crr.ugent.be/programs-data/subtitle-frequencies) 是 Marc Brysbaert 等人提供的免費資料；
+亦致謝 [Google Books Ngram Viewer](https://books.google.com/ngrams)、[Leeds Internet Corpus](http://corpus.leeds.ac.uk/list.html)、
+[Wikipedia](https://www.wikipedia.org/)、[ParaCrawl](https://paracrawl.eu/) 及 [OpenSubtitles](https://www.opensubtitles.org/)（經 OPUS）。
+
 ## 不包含的權利
 
 Lexvane 只就自己有權授權的內容提供 CC BY-SA 4.0，**不授予原詞表的任何權利**，包括該詞表對單字的選擇與編排可能享有的權利。
