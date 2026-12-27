@@ -56,7 +56,8 @@ EDITORIAL_PHRASE_POS = {
 # whatever the labels (school vocabulary Wiktionary labels slang, historical, ...);
 # keys are from the locked S28 snapshot. CEEC entries are never affected.
 EDITORIAL_ACCEPTED_EVIDENCE = {"S28:4139.7", "S28:4139.8", "S28:55934.1",
-                               "S28:40010.1", "S28:503.3", "S28:37635.3", "S28:64273.1"}
+                               "S28:40010.1", "S28:503.3", "S28:37635.3", "S28:64273.1",
+                               "S28:126844.1", "S28:29683.5", "S28:91566.6", "S28:91566.8"}
 
 
 def abbreviation(word):
