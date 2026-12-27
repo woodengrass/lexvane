@@ -2334,6 +2334,7 @@ enum StudyEvent: Codable {
     }
 
     func selectOption(_ optionID: String, for id: UUID, visibleFor: Duration) throws {
+        guard visibleFor >= .milliseconds(100) else { return }
         try answer(optionID, for: id)
     }
 

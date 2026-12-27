@@ -606,7 +606,7 @@ private struct QuizView: View {
                              cardDetail: session.cardDetail,
                              choiceUnavailable: shown.choiceUnavailable,
                              phase: session.phase, studying: studying,
-                             select: { answer($0, for: shown.id) },
+                             select: { option, visibleFor in answer(option, for: shown.id, visibleFor: visibleFor) },
                              reveal: { manual in save { try session.reveal(manual, for: shown.id) } },
                              cardPhase: { phase in save { try session.cardPhase(phase, for: shown.id) } },
                              rate: { familiar in
@@ -759,10 +759,10 @@ private struct QuizView: View {
         report = Report(target: target, version: shown.version)
     }
 
-    private func answer(_ option: String, for id: UUID) {
+    private func answer(_ option: String, for id: UUID, visibleFor: Duration) {
         guard session.presentation?.id == id, session.feedback == nil else { return }
         save {
-            try session.answer(option, for: id)
+            try session.selectOption(option, for: id, visibleFor: visibleFor)
             if session.feedback?.correct == true && !voiceOver && phase == .active {
                 automaticAdvance = id
             }
