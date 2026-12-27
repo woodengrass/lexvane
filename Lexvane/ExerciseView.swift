@@ -8,7 +8,7 @@ struct ExerciseView: View {
     let choiceUnavailable: Bool
     let phase: StudyPhase?
     let studying: Bool
-    let select: (String) -> Void
+    let select: (String, Duration) -> Void
     let reveal: (Bool) -> Void
     let cardPhase: (StudyPhase) -> Void
     let rate: (Bool) -> Void
@@ -18,6 +18,7 @@ struct ExerciseView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var feedbackFocused: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var promptSize: CGFloat = 46
+    @State private var optionsShownAt: ContinuousClock.Instant?
 
     var body: some View {
         Group {
@@ -178,6 +179,10 @@ struct ExerciseView: View {
                                 choice(option, height: rowHeight)
                             }
                         }
+                        // A restored question still needs a fresh window when its options come back onscreen.
+                        .onAppear { optionsShownAt = studying ? .now : nil }
+                        .onChange(of: studying) { optionsShownAt = studying ? .now : nil }
+                        .onDisappear { optionsShownAt = nil }
                     }
                 }
             }
@@ -246,7 +251,7 @@ struct ExerciseView: View {
         let color: Color = correct ? .green : incorrect ? .red : .clear
         let shape = RoundedRectangle(cornerRadius: 18)
         return Button {
-            select(option.id)
+            select(option.id, optionsShownAt?.duration(to: .now) ?? .zero)
         } label: {
             HStack(spacing: 12) {
                 Text(exercise.label(for: option))

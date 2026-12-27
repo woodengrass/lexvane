@@ -2333,6 +2333,11 @@ enum StudyEvent: Codable {
         return false
     }
 
+    func selectOption(_ optionID: String, for id: UUID, visibleFor: Duration) throws {
+        guard visibleFor >= .milliseconds(100) else { return }
+        try answer(optionID, for: id)
+    }
+
     func answer(_ optionID: String, for id: UUID) throws {
         guard let presentation, presentation.id == id, revealed, feedback == nil,
               let option = presentation.exercise.options.first(where: { $0.id == optionID }) else { return }
