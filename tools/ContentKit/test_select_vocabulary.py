@@ -18,7 +18,7 @@ class SelectionTest(unittest.TestCase):
             script = root / "select_vocabulary.py"
             shutil.copyfile(Path(__file__).with_name(script.name), script)
             ranked = ["went", "read", "Alice", "Acme", "42", "un", "jump", "glowzz",
-                      "BadGear", "iii", "three"]
+                      "BadGear", "iii", "three", "TE"]
             ranked.extend(f"noise{number}" for number in range(len(ranked) + 1, 25000))
             ranked.extend(["brisk", "lantern"])
             (root / "frequency.tsv").write_text(
@@ -55,6 +55,7 @@ class SelectionTest(unittest.TestCase):
                 ("Alice", "name", {"glosses": ["A given name."]}),
                 ("Acme", "noun", {"glosses": ["A product."], "tags": ["trademark"]}),
                 ("BadGear", "noun", {"glosses": ["A shoe made by the brand BadGear."]}),
+                ("TE", "noun", {"glosses": ["French initialism of a foreign organization."]}),
                 ("42", "num", {"glosses": ["A number."]}),
             ]
             with gzip.open(root / "S28", "wt", encoding="utf-8") as wiktionary:

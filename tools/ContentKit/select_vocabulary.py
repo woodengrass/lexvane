@@ -38,7 +38,8 @@ NONLEXICAL = {
 NONLEXICAL_GLOSS = re.compile(
     r"^(?:\([^)]*\)\s*)?(?:(?:an?|the|registered)\s+)*"
     r"(?:trade ?mark|trade name|brand name|abbreviation|initialism|acronym|"
-    r"given name|surname|\w+(?:-| )letter of the)\b", re.IGNORECASE
+    r"given name|surname|\w+(?:-| )letter of the)\b"
+    r"|\b(?:abbreviation|initialism|acronym) of\b", re.IGNORECASE
 )
 
 
@@ -67,7 +68,7 @@ def wordnet(path, forms):
                 continue
             for key, synset in json.loads(archive.read(name)).items():
                 if not synset.get("instance_hypernym") and any(
-                    not NONLEXICAL_GLOSS.match(gloss) for gloss in synset.get("definition", [])
+                    not NONLEXICAL_GLOSS.search(gloss) for gloss in synset.get("definition", [])
                 ):
                     ordinary.add(key)
                     if any(member.isdecimal() for member in synset.get("members", [])):
@@ -107,7 +108,7 @@ def wiktionary(path, forms, observed):
                             reverse[normalize(base["word"]), pos].add(word)
                 elif not ordinary and not sense.get("alt_of") and "alt-of" not in tags:
                     ordinary = any(
-                        not NONLEXICAL_GLOSS.match(gloss)
+                        not NONLEXICAL_GLOSS.search(gloss)
                         and not any(brand.casefold() == word.casefold()
                                     for brand in BRAND_REFERENCE.findall(gloss))
                         for gloss in sense.get("glosses", [])
